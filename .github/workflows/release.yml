@@ -64,6 +64,18 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          body: |
+            ## ECEngine ${{ github.ref_name }}
+
+            ### Downloads
+            - **Windows:** `ECEngine Setup *.exe` (NSIS installer)
+            - **macOS (Apple Silicon):** `ECEngine-*-arm64.dmg`
+            - **Linux:** `ECEngine-*.AppImage` (`chmod +x` and run)
+
+            ### Notes
+            - **Fresh Install:** Starts with a clean, empty local SQLite database (`ecengine.sqlite`) — no personal study data is bundled. Use in-app import/backup to load decks.
+            - **Unsigned Installers:** Windows SmartScreen and macOS Gatekeeper may display a warning on first launch because these builds are currently unsigned.
+            - **Platform Support:** Linux `AppImage` is verified locally; Windows and macOS installers are built via GitHub Actions and have not yet been tested on physical hardware. Piper neural TTS is currently Linux-only.
           files: |
             dist/*.exe
             dist/*.dmg
