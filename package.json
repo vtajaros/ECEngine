@@ -9,7 +9,10 @@
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "preview": "electron-vite preview",
-    "package": "electron-builder",
+    "package": "npm run build && electron-builder",
+    "package:win": "npm run build && electron-builder --win",
+    "package:mac": "npm run build && electron-builder --mac",
+    "package:linux": "npm run build && electron-builder --linux",
     "seed": "ts-node scripts/seed-db.ts",
     "test": "vitest run",
     "postinstall": "electron-rebuild -f"
@@ -67,8 +70,36 @@
     "appId": "com.ecengine.app",
     "productName": "ECEngine",
     "directories": {
-      "buildResources": "resources"
+      "buildResources": "resources",
+      "output": "dist"
     },
+    "files": [
+      "out/**/*",
+      "package.json"
+    ],
+    "asarUnpack": [
+      "node_modules/better-sqlite3/**",
+      "node_modules/sharp/**",
+      "node_modules/@img/**"
+    ],
+    "extraResources": [
+      {
+        "from": "electron/db/schema.sql",
+        "to": "schema.sql"
+      },
+      {
+        "from": "resources/ecengine_icon.ico",
+        "to": "ecengine_icon.ico"
+      },
+      {
+        "from": "resources/ecengine_icon.png",
+        "to": "ecengine_icon.png"
+      },
+      {
+        "from": "scripts/classify_database_tos.py",
+        "to": "scripts/classify_database_tos.py"
+      }
+    ],
     "win": {
       "icon": "resources/ecengine_icon.ico",
       "target": [

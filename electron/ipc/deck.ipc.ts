@@ -76,6 +76,7 @@ const FolderRenameSchema = z.object({
 
 function getPythonScriptPath(): string {
   const possiblePaths = [
+    ...(app?.isPackaged ? [path.join(process.resourcesPath, 'scripts', 'classify_database_tos.py')] : []),
     path.join(app ? app.getAppPath() : process.cwd(), 'scripts', 'classify_database_tos.py'),
     path.join(process.cwd(), 'scripts', 'classify_database_tos.py'),
     path.join(__dirname, '../../scripts/classify_database_tos.py'),
@@ -105,6 +106,7 @@ function runPythonClassifier(args: string[], stdinData?: string): Promise<{ stdo
 
     let stdout = ''
     let stderr = ''
+    let settled = false
 
     child.stdout.on('data', (chunk) => {
       stdout += chunk.toString()
@@ -116,10 +118,17 @@ function runPythonClassifier(args: string[], stdinData?: string): Promise<{ stdo
 
     child.on('error', (err) => {
       stderr += err.message
+      if (!settled) {
+        settled = true
+        resolve({ stdout, stderr, code: 1 })
+      }
     })
 
     child.on('close', (code) => {
-      resolve({ stdout, stderr, code: code ?? 0 })
+      if (!settled) {
+        settled = true
+        resolve({ stdout, stderr, code: code ?? 1 })
+      }
     })
 
     if (stdinData !== undefined) {

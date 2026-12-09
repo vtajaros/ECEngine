@@ -794,9 +794,24 @@ wget https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/ryan/medi
 | `npm run dev` | Launch Electron app in development mode with Hot Module Replacement (HMR) |
 | `npm run build` | Compile TypeScript and bundle renderer & main process assets |
 | `npm run preview` | Preview production build locally |
-| `npm run package` | Generate distributable installers (`.exe`, `.AppImage`, `.dmg`) via `electron-builder` |
+| `npm run package` | Build and generate a distributable installer for the current OS via `electron-builder` |
+| `npm run package:win` | Build and package Windows NSIS installer (`.exe`) — run on Windows |
+| `npm run package:mac` | Build and package macOS disk image (`.dmg`) — run on macOS |
+| `npm run package:linux` | Build and package Linux `AppImage` — run on Linux |
 | `npm run seed` | Parse `content/` JSON files and populate `ecengine.sqlite` |
 | `npm run test` | Run test suite with Vitest |
+
+---
+
+### 📦 Releases & Packaging (Windows, macOS, Linux)
+
+ECEngine is packaged with `electron-builder` and bundles Electron (Chromium + Node.js) along with its native dependencies (`better-sqlite3`, `sharp`). End users do **not** need Node.js installed.
+
+* **Automated Cross-Platform Builds:** Pushing a version tag (e.g., `git tag v0.1.0 && git push origin v0.1.0`) or manually triggering the **Release** workflow (`.github/workflows/release.yml`) in GitHub Actions builds native installers on `windows-latest` (`.exe`), `macos-latest` (`.dmg`), and `ubuntu-latest` (`.AppImage`) and publishes them to GitHub Releases.
+* **Fresh Install Behavior:** Packaged releases start with a clean, empty SQLite database (`ecengine.sqlite` in the OS user-data directory) and do not bundle personal study data. You can import decks/backups from inside the app.
+* **Platform Notes:**
+  * **Windows & macOS:** Builds are produced via GitHub Actions and have not yet been tested on physical Windows or macOS hardware. Installers are currently unsigned, so Windows SmartScreen or macOS Gatekeeper may show a warning on first launch.
+  * **Linux:** Verified locally as an `AppImage` (`chmod +x ECEngine-*.AppImage && ./ECEngine-*.AppImage`). Piper neural TTS is currently Linux-only.
 
 ---
 

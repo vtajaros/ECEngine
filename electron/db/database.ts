@@ -348,17 +348,18 @@ export function closeDB() {
 
 function initSchema() {
   if (!db) return;
-  const schemaPath = path.join(__dirname, 'schema.sql');
-  // Handle paths depending on whether we're running from the packaged app or a script.
-  const resolvedSchemaPath = fs.existsSync(schemaPath)
-    ? schemaPath
-    : path.join(process.cwd(), 'electron/db/schema.sql');
+  const candidatePaths = [
+    ...(app?.isPackaged ? [path.join(process.resourcesPath, 'schema.sql')] : []),
+    path.join(__dirname, 'schema.sql'),
+    path.join(process.cwd(), 'electron/db/schema.sql'),
+  ];
+  const resolvedSchemaPath = candidatePaths.find((p) => fs.existsSync(p));
 
-  if (fs.existsSync(resolvedSchemaPath)) {
+  if (resolvedSchemaPath) {
     const schema = fs.readFileSync(resolvedSchemaPath, 'utf8');
     db.exec(schema);
   } else {
-    throw new Error(`schema.sql not found. Tried:\n  ${schemaPath}\n  ${resolvedSchemaPath}`);
+    throw new Error(`schema.sql not found. Tried:\n  ${candidatePaths.join('\n  ')}`);
   }
 }
 

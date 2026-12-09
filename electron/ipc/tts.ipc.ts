@@ -71,6 +71,10 @@ function createVolumeTransform(getVol: () => number): Transform {
  */
 function checkPiperAvailable(): boolean {
   if (piperAvailable !== null) return piperAvailable
+  if (process.platform !== 'linux') {
+    piperAvailable = false
+    return false
+  }
   try {
     execFileSync('which', ['piper'], { stdio: 'ignore' })
     piperAvailable = true

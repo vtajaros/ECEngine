@@ -16,9 +16,10 @@ export function registerPrintHandlers(getMainWindow: () => Electron.BrowserWindo
       const encodedTitle = encodeURIComponent(title)
 
       // Resolve icon — works both in dev (project root) and packaged (resources/)
+      const iconExt = process.platform === 'win32' ? 'ico' : 'png'
       const iconPath = app.isPackaged
-        ? join(process.resourcesPath, 'ecengine_icon.ico')
-        : join(__dirname, '../../resources/ecengine_icon.ico')
+        ? join(process.resourcesPath, `ecengine_icon.${iconExt}`)
+        : join(__dirname, `../../resources/ecengine_icon.${iconExt}`)
 
       const parent = getMainWindow() ?? undefined
 

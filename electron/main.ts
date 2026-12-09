@@ -33,7 +33,9 @@ function createWindow() {
   }
 
   const iconExt = process.platform === 'win32' ? 'ico' : 'png'
-  const iconPath = join(__dirname, `../../resources/ecengine_icon.${iconExt}`)
+  const iconPath = app.isPackaged
+    ? join(process.resourcesPath, `ecengine_icon.${iconExt}`)
+    : join(__dirname, `../../resources/ecengine_icon.${iconExt}`)
   const appIcon = nativeImage.createFromPath(iconPath)
 
   const mainWindowState = windowStateKeeper({
