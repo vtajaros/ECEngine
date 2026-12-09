@@ -156,7 +156,7 @@ export const AppShell: React.FC = () => {
             {!isCollapsedEffective && (
               <div className="flex items-center gap-2 pl-1">
                 <img
-                  src="/ecengine_icon.png"
+                  src="./ecengine_icon.png"
                   alt="ECEngine"
                   className="w-4 h-4 object-contain"
                   onError={(e) => {

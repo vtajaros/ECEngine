@@ -67,7 +67,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({ isCollapsed, onToggleSidebar
 
       {/* Centered Brand */}
       <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 flex items-center gap-2">
-        <img src="/ecengine_icon.png" alt="Logo" className="w-4 h-4 object-contain" />
+        <img src="./ecengine_icon.png" alt="Logo" className="w-4 h-4 object-contain" />
         <span className="font-rajdhani font-bold tracking-wider text-white text-xs">
           <span className="text-accent">ECE</span>ngine
           <span className="text-gray-400 font-normal"> · </span>

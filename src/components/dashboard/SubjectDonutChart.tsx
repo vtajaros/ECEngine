@@ -17,12 +17,13 @@ export const SubjectDonutChart = React.memo(function SubjectDonutChart({ subject
   const [hoveredSubject, setHoveredSubject] = useState<string | null>(null)
 
   const { total, slices, circumference, cx, cy, r, stroke } = useMemo(() => {
-    const total = subjectCounts.reduce((s, r) => s + r.count, 0) || 1
+    const total = subjectCounts.reduce((s, r) => s + r.count, 0)
+    const divisor = total || 1
     const cx = 48, cy = 48, r = 36, stroke = 9
     const circumference = 2 * Math.PI * r
     let offset = 0
     const slices = subjectCounts.map(item => {
-      const pct = item.count / total
+      const pct = item.count / divisor
       const dash = pct * circumference
       const slice = {
         subject: item.subject,

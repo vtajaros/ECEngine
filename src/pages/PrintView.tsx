@@ -953,7 +953,7 @@ export default function PrintView() {
       {/* Left side spacer to balance the right controls or put logo */}
       <div className="flex items-center [-webkit-app-region:no-drag] pl-3">
         <img
-          src="/ecengine_icon.png"
+          src="./ecengine_icon.png"
           alt="Logo"
           className="w-4 h-4 object-contain"
           onError={(e) => {
