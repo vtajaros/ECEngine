@@ -15,9 +15,9 @@
   <p>
     <a href="#features">Features</a> •
     <a href="#quick-reference">Cheatsheet &amp; Hotkeys</a> •
-    <a href="#getting-started">Getting Started</a> •
-    <a href="#architecture">Architecture</a> •
-    <a href="#releases--packaging">Packaging</a>
+    <a href="#download--first-launch">Download</a> •
+    <a href="#getting-started">Development</a> •
+    <a href="#architecture">Architecture</a>
   </p>
 </div>
 
@@ -564,13 +564,11 @@ CREATE TABLE gauntlet_daily_review_elo (
 
 ---
 
-## Releases & Packaging
+## Download & First Launch
 
-ECEngine is packaged via `electron-builder` with Electron and native dependencies (`better-sqlite3`, `sharp`) bundled—end users do **not** need Node.js installed.
-
-- **Automated Builds**: Pushing a tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`) or triggering `.github/workflows/release.yml` builds native installers for Windows (`.exe`), macOS (`.dmg`), and Linux (`.AppImage`) and publishes them to GitHub Releases.
-- **Clean First Launch**: Packaged releases initialize an empty SQLite database in the OS user-data directory; import decks or backups inside the app.
-- **Platform Notes**: Linux `AppImage` is verified locally (`chmod +x ECEngine-*.AppImage && ./ECEngine-*.AppImage`). Windows and macOS installers are built via GitHub Actions and are currently unsigned (SmartScreen / Gatekeeper may prompt on first run).
+- **Standalone Installers**: Download the installer for **Windows** (`.exe`), **macOS** (`.dmg`), or **Linux** (`.AppImage`) from [GitHub Releases](https://github.com/vtajaros/ECEngine/releases)—no Node.js installation required.
+- **Clean First Launch**: Packaged builds initialize a fresh local SQLite database in your OS user-data directory; import decks or backups directly inside the app.
+- **Platform Notes**: On Linux, make the `AppImage` executable before running (`chmod +x ECEngine-*.AppImage && ./ECEngine-*.AppImage`). Windows and macOS installers are currently unsigned, so SmartScreen or Gatekeeper may prompt on first launch.
 
 ---
 
