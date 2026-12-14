@@ -4,7 +4,8 @@
   <p><strong>Offline-first study command center for the Philippine Electronics Engineering (ECE) &amp; ECT Licensure Exams.</strong></p>
 
   <p>
-    <img src="https://img.shields.io/badge/version-0.1.0-00FF41.svg?style=flat-square" alt="version" />
+    <img src="https://img.shields.io/badge/version-0.1.1-00FF41.svg?style=flat-square" alt="version" />
+    <img src="https://img.shields.io/badge/license-MIT-00FF41.svg?style=flat-square" alt="MIT License" />
     <img src="https://img.shields.io/badge/Electron-31.0-47848F.svg?style=flat-square&logo=electron" alt="Electron" />
     <img src="https://img.shields.io/badge/React-18.3-61DAFB.svg?style=flat-square&logo=react" alt="React" />
     <img src="https://img.shields.io/badge/TypeScript-5.5-3178C6.svg?style=flat-square&logo=typescript" alt="TypeScript" />
@@ -146,7 +147,7 @@
 </table>
 
 - **Official 2022 PRC Taxonomy**: Covers all **34 parent topics** (`x.0`) and **181 decimal subtopics** (`x.x`) across MATH, ELECS, GEAS, and EST with difficulty distributions and cognitive level badges (*Knowledge → Evaluation*).
-- **Weighted Review Checklist**: Track progress across *Review* (10%), *Refresher* (20%), and *Self Review* (70%) with offline persistence, alongside a 6-month activity heatmap and Board Exam countdown clock.
+- **Weighted Review Checklist**: Track progress across *Review* (10%), *Refresher* (20%), and *Self Review* (70%) with offline persistence, alongside a 12+ month scrollable activity heatmap (with today's glow and Exam Target / Preboard calendar markers) and Board Exam countdown clock.
 - **Batch Auto-Tagging**: Assign default TOS codes per deck or run the built-in AI/regex batch classifier to tag your database automatically.
 
 ### 🔬 Data Lab & Performance Analytics
@@ -192,15 +193,16 @@
   </tr>
 </table>
 
-- **Rich Deck Editor**: Author MCQ, Flashcard, and Formula decks with drag-and-drop reordering, nested folders, favorite decks, diagram attachments, collapsible solutions, and per-choice LaTeX toggles.
+- **Rich Deck Editor**: Author MCQ, Flashcard, and Formula decks with drag-and-drop reordering, Obsidian-style nested folders, favorite decks, diagram attachments, collapsible solutions, and per-choice LaTeX toggles.
 - **Fast LaTeX & ECE Math Engine**: Hybrid KaTeX + plain-text parser with flush-left display equations, interactive **MathLive** equation editor, ECE symbol normalization (`\phase{}`, `\SI{}{}`, `\ang{}`), and an in-memory render cache.
 - **PrintView & Themed PDF Export**: Turn any deck into printable **Glossary**, **Table**, or **Q&A** sheets in **Dark**, **Sepia**, or **Light** themes, complete with answer/solution toggles, `Ctrl+F` search highlighting, image lightbox, and multi-page PDF export.
 
 ### 📥 Import, Offline Sync & Android Companion
 
 - **Quizlet & Plain-Text Import**: Paste Quizlet exports directly or bulk-import questions with simple text blocks (`Q:`, `A:`–`D:`, `ANS:`).
-- **One-Click Companion Export**: Export your active `ecengine.sqlite` database and zipped diagrams (`ece-images.zip`) for offline backup or syncing to the **ECEngine Android Companion App** (matching dark cyberpunk UI, LaTeX rendering, and ToS Topics navigation).
-- **System Customization**: Custom images folder, KaTeX scale & bold toggle, global app zoom (`80%`–`130%`), master SFX volume, and cross-platform TTS controls.
+- **Deck-Only JSON Export & Import Wizard**: Export selected decks by card type (Flashcards, MCQ, Formulas) without leaking study progress or mastery. Importing previews detected decks, skips identical ones, and lets you choose **Overwrite** or **Keep both (copy)** on conflicts.
+- **One-Click Companion Export**: Export your active `ecengine.sqlite` database and zipped diagrams (`ece-images.zip`) for offline backup or syncing to the **[ECEngine Companion Mobile App](https://github.com/vtajaros/ECEngine-companion-app)** (matching dark cyberpunk UI, LaTeX rendering, and ToS Topics navigation).
+- **System Customization & Updates**: Custom images folder, KaTeX scale & bold toggle, global app zoom (`80%`–`130%`), master SFX volume, cross-platform TTS controls, auto-hiding titlebar window controls on Hyprland / Linux tiling WMs, and built-in GitHub update checks.
 
 ---
 
@@ -566,9 +568,16 @@ CREATE TABLE gauntlet_daily_review_elo (
 
 ## Download & First Launch
 
-- **Standalone Installers**: Download the installer for **Windows** (`.exe`), **macOS** (`.dmg`), or **Linux** (`.AppImage`) from [GitHub Releases](https://github.com/vtajaros/ECEngine/releases)—no Node.js installation required.
+- **Standalone Installers**: Download the installer for **Windows** (`.exe`), **macOS** (`.dmg`), or **Linux** (`.AppImage`) from [GitHub Releases](https://github.com/vtajaros/ECEngine/releases)—no Node.js installation required. See [CHANGELOG.md](CHANGELOG.md) for release notes.
 - **Clean First Launch**: Packaged builds initialize a fresh local SQLite database in your OS user-data directory; import decks or backups directly inside the app.
+- **Updates**: ECEngine checks GitHub for new releases on launch (configurable in **Settings → About**). Packaged Windows (NSIS) and Linux (AppImage) builds support in-app download progress and automatic restart; macOS opens the GitHub release page.
 - **Platform Notes**: On Linux, make the `AppImage` executable before running (`chmod +x ECEngine-*.AppImage && ./ECEngine-*.AppImage`). Windows and macOS installers are currently unsigned, so SmartScreen or Gatekeeper may prompt on first launch.
+
+---
+
+## License
+
+Licensed under the [MIT License](LICENSE) — © 2026 vtajaros.
 
 ---
 
