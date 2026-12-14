@@ -5,6 +5,7 @@ import { registerDBHandlers } from './ipc/db.ipc'
 import { registerImageHandlers, registerImageProtocolScheme, handleImageProtocol } from './ipc/image.ipc'
 import { registerAIHandlers } from './ipc/ai.ipc'
 import { registerFileHandlers } from './ipc/file.ipc'
+import { registerUpdaterHandlers } from './ipc/updater.ipc'
 import { registerConfigHandlers, resolveZoomIndex, persistZoomIndex, flushPendingConfigWrites, ZOOM_STEPS, DEFAULT_ZOOM_INDEX, initDBPathResolver } from './ipc/config.ipc'
 import { registerPrintHandlers } from './ipc/print.ipc'
 import { registerTTSHandlers, killAllTTSChildren } from './ipc/tts.ipc'
@@ -193,6 +194,7 @@ app.whenReady().then(() => {
   registerAIHandlers()
   registerFileHandlers()
   registerConfigHandlers()
+  registerUpdaterHandlers()
   registerPrintHandlers(() => mainWindow)
   registerTTSHandlers()
   registerGauntletHandlers()

@@ -2,7 +2,9 @@
   "name": "ecengine",
   "productName": "ECEngine",
   "title": "ECEngine",
-  "version": "0.1.0",
+  "version": "0.1.1",
+  "releaseDate": "2026-12-14",
+  "license": "MIT",
   "description": "ECE Board Exam Review App — Philippines",
   "main": "./out/main/index.js",
   "scripts": {
@@ -27,6 +29,7 @@
     "clsx": "^2.1.1",
     "date-fns": "^3.6.0",
     "dompurify": "^3.4.2",
+    "electron-updater": "^6.8.11",
     "electron-window-state": "^5.0.3",
     "framer-motion": "^11.3.0",
     "katex": "^0.16.10",
@@ -117,7 +120,14 @@
       "target": [
         "AppImage"
       ]
-    }
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "vtajaros",
+        "repo": "ECEngine"
+      }
+    ]
   },
   "allowScripts": {
     "better-sqlite3@12.11.1": true,

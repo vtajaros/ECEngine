@@ -15,6 +15,7 @@ import {
 import { TitleBar } from './TitleBar'
 import { ZoomIndicator } from '../ui/ZoomIndicator'
 import { Tooltip } from '../ui/Tooltip'
+import { UpdateNotifier } from '../ui/UpdateNotifier'
 import { dbService } from '../../services/db.service'
 import { useLayoutStore } from '../../store/useLayoutStore'
 import { GauntletBackdrop } from '../gauntlet/GauntletBackdrop'
@@ -43,6 +44,10 @@ const ROUTE_BACKDROP_INTENSITY: Record<string, BackdropIntensity> = {
 }
 
 export const AppShell: React.FC = () => {
+  const [appInfo, setAppInfo] = useState({ version: '', copyright: '' })
+  useEffect(() => {
+    window.electron.app?.getInfo().then(setAppInfo).catch(() => {})
+  }, [])
   const [isCollapsed, setIsCollapsed] = useState(() =>
     localStorage.getItem('ecengine:sidebar-collapsed') === 'true'
   )
@@ -56,19 +61,6 @@ export const AppShell: React.FC = () => {
   const [reduceBgEffects, setReduceBgEffects] = useState(() =>
     localStorage.getItem('ecengine:reduce-bg-effects') === 'true'
   )
-  const [prefersReducedMotion, setPrefersReducedMotion] = useState(() => {
-    if (typeof window === 'undefined' || !window.matchMedia) return false
-    return window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  })
-
-  useEffect(() => {
-    if (typeof window === 'undefined' || !window.matchMedia) return
-    const mq = window.matchMedia('(prefers-reduced-motion: reduce)')
-    const handler = (e: MediaQueryListEvent) => setPrefersReducedMotion(e.matches)
-    mq.addEventListener('change', handler)
-    return () => mq.removeEventListener('change', handler)
-  }, [])
-
   useEffect(() => {
     const handleSettingsChange = () => {
       setReduceBgEffects(localStorage.getItem('ecengine:reduce-bg-effects') === 'true')
@@ -92,7 +84,10 @@ export const AppShell: React.FC = () => {
     return matchedKey ? ROUTE_BACKDROP_INTENSITY[matchedKey] : 'dimmed'
   }, [location.pathname, gauntletPhase])
 
-  const isBackdropDisabled = reduceBgEffects || prefersReducedMotion
+  // The in-app "Reduce Background Effects" toggle is the single control. The OS-level
+  // prefers-reduced-motion flag is intentionally NOT used: fresh installs/VMs often report it
+  // as enabled, which silently hid the backdrop even though the setting was off.
+  const isBackdropDisabled = reduceBgEffects
 
   useEffect(() => {
     if (window.electron?.windowControls?.onFullscreenChanged) {
@@ -238,7 +233,7 @@ export const AppShell: React.FC = () => {
 
           {!isCollapsedEffective && (
             <div className="text-[10px] text-gray-400 text-center pb-4 w-full font-rajdhani tracking-widest opacity-60">
-              V1.0.0
+              v{appInfo.version} © vtajaros
             </div>
           )}
         </aside>
@@ -255,6 +250,7 @@ export const AppShell: React.FC = () => {
         {/* Main Content */}
         <main className="relative z-10 flex-1 min-w-0 overflow-y-auto overflow-x-hidden bg-transparent">
           <Outlet />
+          <UpdateNotifier />
         </main>
       </div>
 

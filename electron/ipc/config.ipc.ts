@@ -3,6 +3,9 @@ import fs from 'fs'
 import fsp from 'fs/promises'
 import path from 'path'
 import { setDBPathResolver, getActiveDatabasePath } from '../db/database'
+import { detectShouldHideWindowControls } from './windowControlsDetect'
+
+const cachedWindowControlsEnv = detectShouldHideWindowControls()
 
 let cachedGroqApiKey: string | undefined | null = null // null = not yet loaded
 
@@ -16,6 +19,8 @@ export interface AppConfig {
   katexScale?: number
   katexBold?: boolean
   sidebarCollapsed?: boolean
+  windowControlsMode?: 'auto' | 'show' | 'hide'
+  autoCheckUpdates?: boolean
 }
 
 export const ZOOM_STEPS = [0.8, 0.9, 1.0, 1.1, 1.2, 1.3] as const
@@ -179,6 +184,10 @@ export function registerConfigHandlers(): void {
       katexScale: config.katexScale,
       katexBold: config.katexBold,
       sidebarCollapsed: config.sidebarCollapsed,
+      windowControlsMode: config.windowControlsMode ?? 'auto',
+      windowControlsAutoHide: cachedWindowControlsEnv.shouldHide,
+      windowControlsAutoReason: cachedWindowControlsEnv.reason,
+      autoCheckUpdates: config.autoCheckUpdates ?? true,
     }
   })
 
@@ -188,6 +197,8 @@ const SAFE_SETTINGS_KEYS: readonly (keyof AppConfig)[] = [
   'katexScale',
   'katexBold',
   'sidebarCollapsed',
+  'windowControlsMode',
+  'autoCheckUpdates',
 ] as const
 
   /**

@@ -5,15 +5,21 @@ interface ReviewHeatmapProps {
   activityHistory: Record<string, { count: number; timeSpent: number }>
   /** The calendar year to display (e.g. 2026). Starts from the first month with study activity in that year. */
   year?: number
-  /** Number of months to show starting from the first active month. Defaults to 6. */
+  /** Number of months to show starting from the first active month. Defaults to 12. */
   monthsToShow?: number
+  /** Optional exam target date (YYYY-MM-DD) highlighted in red on the calendar. */
+  examDate?: string | null
+  /** Optional preboard date (YYYY-MM-DD) highlighted in amber on the calendar. */
+  preboardDate?: string | null
 }
 
-function ReviewHeatmap({ activityHistory, year, monthsToShow = 6 }: ReviewHeatmapProps) {
+function ReviewHeatmap({ activityHistory, year, monthsToShow = 12, examDate, preboardDate }: ReviewHeatmapProps) {
   const scrollRef = useRef<HTMLDivElement>(null)
 
-  const { grid, monthLabels, startDateStr, endDateStr, firstActiveWeekIndex } = useMemo(() => {
+  const { grid, monthLabels, startDateStr, endDateStr, todayStr, todayWeekIndex, firstActiveWeekIndex } = useMemo(() => {
     const today = new Date()
+    const pad = (n: number) => String(n).padStart(2, '0')
+    const tStr = `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`
     const targetYear = year ?? today.getFullYear()
     const isCurrentYear = targetYear === today.getFullYear()
 
@@ -65,16 +71,27 @@ function ReviewHeatmap({ activityHistory, year, monthsToShow = 6 }: ReviewHeatma
       }
     }
 
-    // In the current year, also ensure today's month is included if it's beyond minEndDate
+    // In the current year, also ensure at least 12 months ahead of today are included
     if (isCurrentYear) {
-      const currentMonthEnd = new Date(today.getFullYear(), today.getMonth() + 1, 0)
-      if (currentMonthEnd > endDate) {
-        endDate = currentMonthEnd
+      const yearAheadMonthEnd = new Date(today.getFullYear(), today.getMonth() + monthsToShow, 0)
+      if (yearAheadMonthEnd > endDate) {
+        endDate = yearAheadMonthEnd
+      }
+    }
+
+    // Extend endDate to include examDate / preboardDate if they fall further out
+    for (const markerDate of [examDate, preboardDate]) {
+      if (markerDate && /^\d{4}-\d{2}-\d{2}$/.test(markerDate)) {
+        const my = parseInt(markerDate.slice(0, 4), 10)
+        const mm = parseInt(markerDate.slice(5, 7), 10) - 1
+        const markerMonthEnd = new Date(my, mm + 1, 0)
+        if (markerMonthEnd > endDate) {
+          endDate = markerMonthEnd
+        }
       }
     }
 
     // Date formatting helper
-    const pad = (n: number) => String(n).padStart(2, '0')
     const sDateStr = `${startDate.getFullYear()}-${pad(startDate.getMonth() + 1)}-${pad(startDate.getDate())}`
     const eDateStr = `${endDate.getFullYear()}-${pad(endDate.getMonth() + 1)}-${pad(endDate.getDate())}`
 
@@ -113,11 +130,17 @@ function ReviewHeatmap({ activityHistory, year, monthsToShow = 6 }: ReviewHeatma
 
       const weekIndex = weeks.findIndex(week => week.includes(targetDayStr))
       if (weekIndex !== -1) {
-        labels.push({ name: monthNames[m], weekIndex })
+        const labelName = m === 0 && y !== startDate.getFullYear()
+          ? `${monthNames[m]} '${String(y).slice(2)}`
+          : monthNames[m]
+        labels.push({ name: labelName, weekIndex })
       }
 
       iterDate.setMonth(iterDate.getMonth() + 1)
     }
+
+    // Find today's week index
+    const tWeekIndex = weeks.findIndex(week => week.includes(tStr))
 
     // Find first week with any activity in this range
     let firstActiveWeekIndex = -1
@@ -133,18 +156,23 @@ function ReviewHeatmap({ activityHistory, year, monthsToShow = 6 }: ReviewHeatma
       }
     }
 
-    return { grid: weeks, monthLabels: labels, startDateStr: sDateStr, endDateStr: eDateStr, firstActiveWeekIndex }
-  }, [year, monthsToShow, activityHistory])
+    return { grid: weeks, monthLabels: labels, startDateStr: sDateStr, endDateStr: eDateStr, todayStr: tStr, todayWeekIndex: tWeekIndex, firstActiveWeekIndex }
+  }, [year, monthsToShow, activityHistory, examDate, preboardDate])
 
-  // Auto-scroll so the first active week is visible on the left
+  // Auto-scroll so today's date is visible on load (or first active week if viewing another year)
   useEffect(() => {
     const el = scrollRef.current
     if (!el) return
     const CELL = 20, GAP = 8
-    const targetWeek = firstActiveWeekIndex >= 0 ? Math.max(0, firstActiveWeekIndex - 1) : 0
-    const scrollLeft = targetWeek * (CELL + GAP)
-    el.scrollLeft = scrollLeft
-  }, [firstActiveWeekIndex, year])
+    const step = CELL + GAP
+    if (todayWeekIndex >= 0) {
+      const centerOffset = Math.max(0, Math.floor((el.clientWidth || 0) / 2) - step * 2)
+      el.scrollLeft = Math.max(0, todayWeekIndex * step - centerOffset)
+    } else {
+      const targetWeek = firstActiveWeekIndex >= 0 ? Math.max(0, firstActiveWeekIndex - 1) : 0
+      el.scrollLeft = targetWeek * step
+    }
+  }, [todayWeekIndex, firstActiveWeekIndex, year])
 
   const dayNames = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT']
 
@@ -209,15 +237,35 @@ function ReviewHeatmap({ activityHistory, year, monthsToShow = 6 }: ReviewHeatma
                     )
                   }
 
+                  const isToday = day === todayStr
+                  const isExamTarget = Boolean(examDate && day === examDate)
+                  const isPreboard = Boolean(preboardDate && day === preboardDate)
+
+                  const baseClass = isExamTarget
+                    ? 'bg-red-500/80 border-red-400 shadow-[0_0_14px_rgba(239,68,68,0.85)]'
+                    : isPreboard
+                      ? 'bg-amber-500/80 border-amber-400 shadow-[0_0_14px_rgba(245,158,11,0.85)]'
+                      : getLevel(data.timeSpent, data.count)
+
+                  const todayRingClass = isToday
+                    ? 'ring-2 ring-accent shadow-[0_0_14px_rgba(0,255,65,0.9)] animate-pulse'
+                    : ''
+
+                  const tooltipParts = [`${day}${isToday ? ' (Today)' : ''}: ${timeH}h ${timeM}m study time`]
+                  if (isExamTarget) tooltipParts.push('Exam Target')
+                  if (isPreboard) tooltipParts.push('Preboard')
+
                   return (
                     <Tooltip
                       key={day}
-                      content={`${day}: ${timeH}h ${timeM}m study time`}
+                      content={tooltipParts.join(' • ')}
                       position="top"
                     >
                       <div
                         data-date={day}
-                        className={`w-5 h-5 rounded-[2.5px] ${getLevel(data.timeSpent, data.count)} transition-all hover:scale-125 cursor-help border shadow-sm`}
+                        data-today={isToday ? 'true' : undefined}
+                        data-marker={isExamTarget ? 'exam' : isPreboard ? 'preboard' : undefined}
+                        className={`w-5 h-5 rounded-[2.5px] ${baseClass} ${todayRingClass} transition-all hover:scale-125 cursor-help border shadow-sm`}
                       />
                     </Tooltip>
                   )

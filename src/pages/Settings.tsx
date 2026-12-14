@@ -1,24 +1,77 @@
-import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react'
+import React, { useState, useRef, useEffect, useCallback } from 'react'
 import { Settings as SettingsIcon, Monitor, Bell, Database, Shield, CheckCircle, AlertTriangle, X, RefreshCw, Info, Sparkles } from 'lucide-react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { dbService } from '../services/db.service'
 import { gauntletService } from '../services/gauntlet.service'
 import { useGauntletStore } from '../store/useGauntletStore'
 import { getCustomWrongSoundEnabled, setCustomWrongSoundEnabled } from '../hooks/useSound'
-import { SUBJECT_MAP, getSubjectBadgeClasses } from '../lib/subjectColors'
 import { Tooltip } from '../components/ui/Tooltip'
+import { ExportDecksModal } from '../components/ui/ExportDecksModal'
+import { ImportDecksModal, DetectedDeck } from '../components/ui/ImportDecksModal'
 import { OperationProgressModal } from '../components/ui/OperationProgressModal'
 
-function topicHasType(topic: { types?: string }, filter: 'ALL' | 'FC' | 'MCQ'): boolean {
-  if (filter === 'ALL') return true
-  if (!topic.types) return false
-  const types = topic.types.split(',')
-  if (filter === 'FC') return types.includes('flashcard') || types.includes('formula')
-  if (filter === 'MCQ') return types.includes('mcq')
-  return true
-}
-
 export default function Settings() {
+  const [appVersion, setAppVersion] = useState('')
+  const [appReleaseDate, setAppReleaseDate] = useState('')
+  const [autoCheckUpdates, setAutoCheckUpdates] = useState(true)
+  const [checkingUpdates, setCheckingUpdates] = useState(false)
+  const [updateCheckStatus, setUpdateCheckStatus] = useState<{
+    type: 'up-to-date' | 'available' | 'error'
+    message: string
+    url?: string
+  } | null>(null)
+  const [windowControlsMode, setWindowControlsMode] = useState<'auto' | 'show' | 'hide'>('auto')
+  const [windowControlsAutoHide, setWindowControlsAutoHide] = useState(false)
+  const [windowControlsAutoReason, setWindowControlsAutoReason] = useState<string | null>(null)
+  useEffect(() => {
+    window.electron.app?.getInfo().then((i) => {
+      setAppVersion(i.version)
+      if (i.releaseDate) setAppReleaseDate(i.releaseDate)
+    }).catch(() => {})
+    window.electron.config?.getSettings().then((s) => {
+      if (s.windowControlsMode) setWindowControlsMode(s.windowControlsMode)
+      setWindowControlsAutoHide(Boolean(s.windowControlsAutoHide))
+      setWindowControlsAutoReason(s.windowControlsAutoReason ?? null)
+      if (s.autoCheckUpdates !== undefined) setAutoCheckUpdates(s.autoCheckUpdates)
+    }).catch(() => {})
+  }, [])
+
+  const handleCheckForUpdates = async () => {
+    if (checkingUpdates) return
+    setCheckingUpdates(true)
+    setUpdateCheckStatus(null)
+    try {
+      const r = await window.electron.app.checkForUpdate()
+      if (r.error) {
+        setUpdateCheckStatus({ type: 'error', message: `Could not check for updates (${r.error}).` })
+      } else if (r.updateAvailable && r.latestVersion && r.releaseUrl) {
+        setUpdateCheckStatus({
+          type: 'available',
+          message: `ECEngine v${r.latestVersion} is available!`,
+          url: r.releaseUrl,
+        })
+        window.dispatchEvent(
+          new CustomEvent('ecengine:open-update-modal', {
+            detail: {
+              version: r.latestVersion,
+              url: r.releaseUrl,
+              current: r.currentVersion,
+              supportsAutoUpdate: Boolean(r.supportsAutoUpdate),
+            },
+          })
+        )
+      } else {
+        setUpdateCheckStatus({
+          type: 'up-to-date',
+          message: `You are on the latest version (v${r.currentVersion}).`,
+        })
+      }
+    } catch {
+      setUpdateCheckStatus({ type: 'error', message: 'Could not check for updates.' })
+    } finally {
+      setCheckingUpdates(false)
+    }
+  }
 
   const [resetResetMenuOpen, setResetResetMenuOpen] = useState(false);
   const [resetEloModalOpen, setResetEloModalOpen] = useState(false);
@@ -43,11 +96,7 @@ export default function Settings() {
   )
 
   const [showExportModal, setShowExportModal] = useState(false);
-  const [allTopics, setAllTopics] = useState<{ id: string; name: string; subject: string; types?: string }[]>([]);
-  const [selectedTopicIds, setSelectedTopicIds] = useState<Set<string>>(new Set());
-  const [exportMode, setExportMode] = useState<'all' | 'select'>('all');
-  const [exportSubjectFilter, setExportSubjectFilter] = useState<string>('ALL');
-  const [exportTypeFilter, setExportTypeFilter] = useState<'ALL' | 'FC' | 'MCQ'>('ALL');
+  const [importPreview, setImportPreview] = useState<{ raw: string; decks: DetectedDeck[] } | null>(null);
 
   // TTS voice selection
   const isLinux = window.electron?.platform === 'linux'
@@ -279,44 +328,30 @@ export default function Settings() {
     setTimeout(() => setToastMessage(null), 3000);
   };
 
-  const handleConfirmExport = async () => {
-    try {
-      let dataStr = '';
-      if (exportMode === 'all') {
-        dataStr = await dbService.exportDecks();
-      } else {
-        if (selectedTopicIds.size === 0) return;
-        dataStr = await dbService.exportSelectedDecks(Array.from(selectedTopicIds));
-      }
-
-      const res = await window.electron.file.export(dataStr);
-      if (res.success) {
-        setToastMessage('Database exported successfully!');
-        setShowExportModal(false);
-        setExportSubjectFilter('ALL');
-        setExportTypeFilter('ALL');
-        setTimeout(() => setToastMessage(null), 3000);
-      } else if (!res.canceled) {
-        setToastMessage(res.error || 'Export failed.');
-        setTimeout(() => setToastMessage(null), 3000);
-      }
-    } catch (e) {
-      console.error(e);
-      setToastMessage('Export failed.');
-      setTimeout(() => setToastMessage(null), 3000);
-    }
-  };
-
   const handleImportDecks = async () => {
     try {
       const res = await window.electron.file.import();
       if (res.success && res.data) {
-        const result = await dbService.importDecks(res.data);
-        setToastMessage(result.message);
-        setTimeout(() => setToastMessage(null), 3000);
-        if (result.success) {
-          setTimeout(() => window.location.reload(), 1500);
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(res.data);
+        } catch {
+          setToastMessage('That file is not valid JSON.');
+          setTimeout(() => setToastMessage(null), 3000);
+          return;
         }
+        const analysis = await window.electron.data.analyzeImport(parsed);
+        if (!analysis.success || !analysis.data) {
+          setToastMessage(analysis.error || 'Import failed.');
+          setTimeout(() => setToastMessage(null), 3000);
+          return;
+        }
+        if (analysis.data.length === 0) {
+          setToastMessage('No decks found in this file.');
+          setTimeout(() => setToastMessage(null), 3000);
+          return;
+        }
+        setImportPreview({ raw: res.data, decks: analysis.data });
       } else if (!res.canceled) {
         setToastMessage(res.error || 'Import failed.');
         setTimeout(() => setToastMessage(null), 3000);
@@ -370,14 +405,6 @@ export default function Settings() {
     }
   };
 
-  const filteredTopics = useMemo(() => {
-    const filteredBySubject = exportSubjectFilter === 'ALL'
-      ? allTopics
-      : allTopics.filter(t => (SUBJECT_MAP[t.subject] ?? t.subject) === exportSubjectFilter);
-
-    return filteredBySubject.filter(t => topicHasType(t, exportTypeFilter));
-  }, [allTopics, exportSubjectFilter, exportTypeFilter]);
-
   const sections = [
     {
       title: 'Appearance',
@@ -405,6 +432,14 @@ export default function Settings() {
           description: 'Turn off the animated background grid and particles for better performance on lower-end hardware.',
           type: 'custom-toggle',
           actionId: 'reduce-background-effects-toggle'
+        },
+        {
+          label: 'Titlebar Window Controls',
+          description: windowControlsAutoHide && windowControlsAutoReason
+            ? `Auto hides minimize/maximize/close buttons (detected: ${windowControlsAutoReason}).`
+            : 'Auto hides minimize/maximize/close buttons on tiling WMs (e.g. Hyprland) or when disabled in Linux.',
+          type: 'custom-segment',
+          actionId: 'window-controls-mode'
         }
       ]
     },
@@ -466,11 +501,11 @@ export default function Settings() {
         <div className="space-y-12">
           {/* AI Integration Section */}
           <section>
-            <h2 className="font-['Orbitron'] font-bold text-lg text-text-primary mb-6 uppercase tracking-wider flex items-center border-b border-surface-2 pb-4">
+            <h2 className="font-['Orbitron'] font-bold text-lg text-text-primary mb-6 uppercase tracking-wider flex items-center border-b border-[#333] pb-4">
               <Shield size={20} className="text-accent" />
               <span className="ml-3">AI Integration</span>
             </h2>
-            <div className="bg-[#111111] p-6 lg:p-8 rounded-lg border border-surface-2 shadow-lg space-y-4">
+            <div className="bg-[#181818] p-6 lg:p-8 rounded-xl border border-[#333] shadow-lg space-y-4">
               <div className="flex flex-col gap-2">
                 <label className="font-['JetBrains_Mono'] text-text-primary text-sm font-medium">Groq API Key</label>
 
@@ -574,7 +609,7 @@ export default function Settings() {
                         }
 
                         return (
-                          <div className="bg-[#161616] border border-surface-2 rounded-xl p-4 flex flex-col gap-3">
+                          <div className="bg-[#202020] border border-[#3a3a3a] rounded-xl p-4 flex flex-col gap-3">
                             <div className="flex items-center justify-between">
                               <div className="flex items-center gap-2">
                                 <span className="font-['JetBrains_Mono'] text-sm text-text-primary font-medium">
@@ -626,7 +661,7 @@ export default function Settings() {
                           : 0
 
                         return (
-                          <div className="bg-[#161616] border border-surface-2 rounded-xl p-4 flex flex-col gap-3">
+                          <div className="bg-[#202020] border border-[#3a3a3a] rounded-xl p-4 flex flex-col gap-3">
                             <div className="flex items-center justify-between">
                               <div className="flex items-center gap-2">
                                 <span className="font-['JetBrains_Mono'] text-sm text-text-primary font-medium">
@@ -671,14 +706,14 @@ export default function Settings() {
                       })()}
                     </div>
                   ) : loadingUsage ? (
-                    <div className="bg-[#161616] border border-surface-2 rounded-xl p-5 text-center">
+                    <div className="bg-[#202020] border border-[#3a3a3a] rounded-xl p-5 text-center">
                       <span className="font-['JetBrains_Mono'] text-xs text-[#777] flex items-center justify-center gap-2">
                         <RefreshCw size={13} className="animate-spin text-accent" />
                         Loading Groq rate limits...
                       </span>
                     </div>
                   ) : (
-                    <div className="bg-[#161616] border border-surface-2 rounded-xl p-4 text-center">
+                    <div className="bg-[#202020] border border-[#3a3a3a] rounded-xl p-4 text-center">
                       <span className="font-['JetBrains_Mono'] text-xs text-[#666]">
                         {usageError ? `Error: ${usageError}` : 'Click Refresh to check live Groq rate limits.'}
                       </span>
@@ -691,11 +726,11 @@ export default function Settings() {
 
           {/* Sound & Feedback Section */}
           <section>
-            <h2 className="font-['Orbitron'] font-bold text-lg text-text-primary mb-6 uppercase tracking-wider flex items-center border-b border-surface-2 pb-4">
+            <h2 className="font-['Orbitron'] font-bold text-lg text-text-primary mb-6 uppercase tracking-wider flex items-center border-b border-[#333] pb-4">
               <Bell size={20} className="text-accent" />
               <span className="ml-3">Sound & Feedback</span>
             </h2>
-            <div className="bg-[#111111] p-6 lg:p-8 rounded-lg border border-surface-2 shadow-lg space-y-6">
+            <div className="bg-[#181818] p-6 lg:p-8 rounded-xl border border-[#333] shadow-lg space-y-6">
               {isLinux ? (
                 /* ── Linux: Piper TTS configuration ─────────────────────────── */
                 <div className="flex flex-col gap-4">
@@ -916,7 +951,7 @@ export default function Settings() {
 
           {sections.map((section, idx) => (
             <section key={idx}>
-              <h2 className="font-['Orbitron'] font-bold text-lg text-text-primary mb-6 uppercase tracking-wider flex items-center justify-between border-b border-surface-2 pb-4">
+              <h2 className="font-['Orbitron'] font-bold text-lg text-text-primary mb-6 uppercase tracking-wider flex items-center justify-between border-b border-[#333] pb-4">
                 <div className="flex items-center">
                   {section.icon}
                   <span className="ml-3">{section.title}</span>
@@ -934,7 +969,7 @@ export default function Settings() {
                 )}
               </h2>
 
-              <div className="bg-[#111111] p-6 lg:p-8 rounded-lg border border-surface-2 shadow-lg space-y-8">
+              <div className="bg-[#181818] p-6 lg:p-8 rounded-xl border border-[#333] shadow-lg space-y-8">
                 {section.options.map((opt, idy) => {
                   const isAdvanced = (opt as any).advanced;
                   const isDisabled = isAdvanced && section.title === 'Advanced Settings' && !advancedSyncEnabled;
@@ -1008,6 +1043,31 @@ export default function Settings() {
                         >
                           <span className={`block w-5 h-5 rounded-full shadow-md transform transition-transform ${reduceBgEffects ? 'bg-accent translate-x-7 shadow-[0_0_8px_rgba(0,255,65,0.8)]' : 'bg-[#555] translate-x-0'}`} />
                         </button>
+                      )}
+
+                      {opt.type === 'custom-segment' && (opt as any).actionId === 'window-controls-mode' && (
+                        <div className="flex bg-[#111] border border-[#333] rounded-lg p-0.5 shrink-0">
+                          {(['auto', 'show', 'hide'] as const).map((mode) => (
+                            <button
+                              key={mode}
+                              onClick={() => {
+                                setWindowControlsMode(mode)
+                                const shouldHide = mode === 'hide' || (mode === 'auto' && windowControlsAutoHide)
+                                localStorage.setItem('ecengine:window-controls-hidden', String(shouldHide))
+                                window.electron.config.updateSettings({ windowControlsMode: mode }).then(() => {
+                                  window.dispatchEvent(new Event('ecengine:settings-changed'))
+                                }).catch(() => {})
+                              }}
+                              className={`px-3 py-1.5 text-xs font-['Rajdhani'] font-bold uppercase tracking-widest rounded-md transition-colors ${
+                                windowControlsMode === mode
+                                  ? 'bg-[rgba(0,255,65,0.15)] text-accent border border-accent/40'
+                                  : 'text-gray-400 hover:text-white border border-transparent'
+                              }`}
+                            >
+                              {mode}
+                            </button>
+                          ))}
+                        </div>
                       )}
 
                       {opt.type === 'custom-slider' && (opt as any).actionId === 'katex-scale' && (
@@ -1132,13 +1192,6 @@ export default function Settings() {
                             } else if ((opt as any).actionId === 'clear-all') {
                               setShowClearModal(true);
                             } else if ((opt as any).actionId === 'export') {
-                              const fetchTopics = async () => {
-                                const res = await window.electron.decks.getTopicsWithCardCounts();
-                                if (res.success && res.data) {
-                                  setAllTopics(res.data);
-                                }
-                              };
-                              fetchTopics();
                               setShowExportModal(true);
                             } else if ((opt as any).actionId === 'import') {
                               handleImportDecks();
@@ -1161,6 +1214,106 @@ export default function Settings() {
               </div>
             </section>
           ))}
+
+          {/* About Section */}
+          <section>
+            <h2 className="font-['Orbitron'] font-bold text-lg text-text-primary mb-6 uppercase tracking-wider flex items-center border-b border-[#333] pb-4">
+              <Info size={20} className="text-accent" />
+              <span className="ml-3">About</span>
+            </h2>
+            <div className="bg-[#181818] p-6 lg:p-8 rounded-xl border border-[#333] shadow-lg space-y-5">
+              <div className="space-y-3">
+                <p className="font-['JetBrains_Mono'] text-sm text-[#ccc]">
+                  ECEngine v{appVersion}
+                  {appReleaseDate && (
+                    <span className="text-[#888]"> ({appReleaseDate})</span>
+                  )}{' '}
+                  © vtajaros
+                </p>
+                <div className="flex items-center gap-2 font-['JetBrains_Mono'] text-sm">
+                  <span className="text-[#888]">Repo:</span>
+                  <button
+                    type="button"
+                    onClick={() => window.electron.app.openReleasePage('https://github.com/vtajaros/ECEngine')}
+                    className="text-accent hover:underline"
+                  >
+                    github.com/vtajaros/ECEngine
+                  </button>
+                </div>
+                <div className="flex items-center gap-2 font-['JetBrains_Mono'] text-sm">
+                  <span className="text-[#888]">Companion Mobile App:</span>
+                  <button
+                    type="button"
+                    onClick={() => window.electron.app.openReleasePage('https://github.com/vtajaros/ECEngine-companion-app')}
+                    className="text-accent hover:underline"
+                  >
+                    github.com/vtajaros/ECEngine-companion-app
+                  </button>
+                </div>
+              </div>
+
+              <div className="border-t border-[#2a2a2a] pt-5 flex flex-col gap-5">
+                <div className="flex flex-row items-center justify-between gap-4">
+                  <div className="font-['JetBrains_Mono'] text-text-primary text-sm font-medium">
+                    Auto-Check Updates on Start
+                    <div className="text-[#888] text-xs font-['Rajdhani'] tracking-wide mt-0.5">
+                      Automatically check GitHub for new ECEngine releases when the app launches.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !autoCheckUpdates
+                      setAutoCheckUpdates(next)
+                      window.electron.config.updateSettings({ autoCheckUpdates: next }).catch(() => {})
+                    }}
+                    className={`w-14 h-7 rounded-full p-1 transition-colors shrink-0 ${autoCheckUpdates ? 'bg-[rgba(0,255,65,0.2)] border border-accent' : 'bg-surface-2 border border-border-base'} focus:outline-none relative shadow-inner`}
+                  >
+                    <span className={`block w-5 h-5 rounded-full shadow-md transform transition-transform ${autoCheckUpdates ? 'bg-accent translate-x-7 shadow-[0_0_8px_rgba(0,255,65,0.8)]' : 'bg-[#555] translate-x-0'}`} />
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div className="font-['JetBrains_Mono'] text-xs text-[#999] flex items-center gap-2">
+                    {updateCheckStatus ? (
+                      <>
+                        <span className={
+                          updateCheckStatus.type === 'available'
+                            ? 'text-accent'
+                            : updateCheckStatus.type === 'error'
+                              ? 'text-amber-400'
+                              : 'text-[#aaa]'
+                        }>
+                          {updateCheckStatus.message}
+                        </span>
+                        {updateCheckStatus.url && (
+                          <button
+                            type="button"
+                            onClick={() => window.electron.app.openReleasePage(updateCheckStatus.url!)}
+                            className="text-accent underline hover:opacity-80"
+                          >
+                            View release
+                          </button>
+                        )}
+                      </>
+                    ) : (
+                      <span>Check GitHub for a newer release.</span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={checkingUpdates}
+                    onClick={handleCheckForUpdates}
+                    className="px-4 py-2 border border-accent/40 text-accent hover:bg-[rgba(0,255,65,0.1)] disabled:opacity-50 rounded font-['Rajdhani'] uppercase tracking-wider text-xs md:text-sm font-bold transition-all flex items-center gap-2"
+                  >
+                    <RefreshCw size={14} className={checkingUpdates ? 'animate-spin' : ''} />
+                    {checkingUpdates ? 'Checking...' : 'Check for Updates'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </section>
+
         </div>
       </div>
 
@@ -1289,170 +1442,30 @@ export default function Settings() {
         )}
       </AnimatePresence>
 
-      {/* Export Decks Modal */}
+      {/* Export / Import Decks Modals */}
       <AnimatePresence>
         {showExportModal && (
-          <div className="fixed inset-0 z-[999] flex items-center justify-center p-4">
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              onClick={() => {
-                setShowExportModal(false);
-                setExportSubjectFilter('ALL');
-                setExportTypeFilter('ALL');
-              }}
-              className="absolute inset-0 bg-black/80 backdrop-blur-md"
-            />
-            <motion.div
-              initial={{ scale: 0.9, opacity: 0, y: 20 }}
-              animate={{ scale: 1, opacity: 1, y: 0 }}
-              exit={{ scale: 0.9, opacity: 0, y: 20 }}
-              className="relative w-full max-w-lg bg-[#111] border border-[#333] rounded-xl shadow-[0_0_50px_rgba(0,0,0,0.5)] flex flex-col overflow-hidden max-h-[80vh]"
-            >
-              <div className="h-1 w-full shrink-0 bg-gradient-to-r from-transparent via-[var(--accent-primary)] to-transparent" />
-              <div className="p-8 flex flex-col flex-1 overflow-hidden">
-                <h3 className="text-2xl font-['Orbitron'] font-bold text-white mb-6 tracking-widest uppercase text-center shrink-0">
-                  EXPORT DECKS
-                </h3>
-                
-                <div className="flex bg-[#222] rounded-lg p-1 mb-6 shrink-0">
-                  <button
-                    onClick={() => setExportMode('all')}
-                    className={`flex-1 py-2 text-sm font-['Rajdhani'] font-bold uppercase tracking-widest rounded-md transition-colors ${exportMode === 'all' ? 'bg-[var(--accent-primary)] text-black shadow-md' : 'text-gray-400 hover:text-white'}`}
-                  >
-                    EXPORT ALL
-                  </button>
-                  <button
-                    onClick={() => setExportMode('select')}
-                    className={`flex-1 py-2 text-sm font-['Rajdhani'] font-bold uppercase tracking-widest rounded-md transition-colors ${exportMode === 'select' ? 'bg-[var(--accent-primary)] text-black shadow-md' : 'text-gray-400 hover:text-white'}`}
-                  >
-                    SELECT DECKS
-                  </button>
-                </div>
-
-                {exportMode === 'all' ? (
-                  <div className="flex-1 flex items-center justify-center min-h-[150px]">
-                    <p className="text-gray-400 font-['JetBrains_Mono'] text-center px-4">
-                      This will export all decks, flashcards, and your entire study progress into a single JSON file.
-                    </p>
-                  </div>
-                ) : (
-                  <div className="flex-1 flex flex-col overflow-hidden">
-                    <div className="flex gap-2 mb-2 shrink-0 flex-wrap">
-                      {['ALL', 'MATH', 'GEAS', 'ELECS', 'EST'].map((filter) => (
-                        <button
-                          key={filter}
-                          onClick={() => setExportSubjectFilter(filter)}
-                          className={`font-['Rajdhani'] text-[11px] uppercase tracking-widest px-3 py-1 rounded-full transition-colors ${
-                            exportSubjectFilter === filter
-                              ? 'bg-[var(--accent-primary)] text-black'
-                              : 'border border-[#333] text-gray-400 hover:border-accent hover:text-accent'
-                          }`}
-                        >
-                          {filter}
-                        </button>
-                      ))}
-                    </div>
-                    <div className="flex gap-2 mb-4 shrink-0 flex-wrap">
-                      {['ALL', 'FC', 'MCQ'].map((filter) => (
-                        <button
-                          key={filter}
-                          onClick={() => setExportTypeFilter(filter as 'ALL' | 'FC' | 'MCQ')}
-                          className={`font-['Rajdhani'] text-[11px] uppercase tracking-widest px-3 py-1 rounded-full transition-colors ${
-                            exportTypeFilter === filter
-                              ? 'bg-[var(--accent-primary)] text-black'
-                              : 'border border-[#333] text-gray-400 hover:border-accent hover:text-accent'
-                          }`}
-                        >
-                          {filter}
-                        </button>
-                      ))}
-                    </div>
-
-                    <div className="flex justify-between items-center mb-4 shrink-0">
-                      <span className="text-gray-400 text-sm font-['JetBrains_Mono']">
-                        {selectedTopicIds.size} deck{selectedTopicIds.size !== 1 ? 's' : ''} selected
-                      </span>
-                      <button
-                        onClick={() => {
-                          const allFilteredSelected = filteredTopics.length > 0 && filteredTopics.every(t => selectedTopicIds.has(t.id));
-                          if (allFilteredSelected) {
-                            const next = new Set(selectedTopicIds);
-                            filteredTopics.forEach(t => next.delete(t.id));
-                            setSelectedTopicIds(next);
-                          } else {
-                            const next = new Set(selectedTopicIds);
-                            filteredTopics.forEach(t => next.add(t.id));
-                            setSelectedTopicIds(next);
-                          }
-                        }}
-                        className="text-[var(--accent-primary)] text-sm font-['Rajdhani'] uppercase tracking-widest hover:underline"
-                      >
-                        {(filteredTopics.length > 0 && filteredTopics.every(t => selectedTopicIds.has(t.id))) ? 'Deselect All' : 'Select All'}
-                      </button>
-                    </div>
-                    <div className="flex-1 overflow-y-auto show-scrollbar border border-[#333] rounded-lg p-2 space-y-1">
-                      {filteredTopics.map(topic => {
-                        const shortCode = SUBJECT_MAP[topic.subject] ?? topic.subject;
-                        return (
-                          <label key={topic.id} className="flex items-center gap-3 p-3 hover:bg-[#222] rounded-lg cursor-pointer transition-colors group">
-                            <input
-                              type="checkbox"
-                              checked={selectedTopicIds.has(topic.id)}
-                              onChange={(e) => {
-                                const next = new Set(selectedTopicIds);
-                                if (e.target.checked) next.add(topic.id);
-                                else next.delete(topic.id);
-                                setSelectedTopicIds(next);
-                              }}
-                              className="w-4 h-4 rounded border-gray-600 bg-black text-[var(--accent-primary)] focus:ring-[var(--accent-primary)] focus:ring-offset-black"
-                            />
-                            <div className="flex items-center gap-2 flex-1 min-w-0">
-                              <span className="text-white font-['JetBrains_Mono'] text-sm truncate">{topic.name}</span>
-                              <span className={`px-2 py-0.5 rounded text-[10px] font-['Rajdhani'] font-bold uppercase tracking-widest border ${getSubjectBadgeClasses(shortCode)}`}>
-                                {shortCode}
-                              </span>
-                            </div>
-                          </label>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                <div className="flex gap-3 mt-8 shrink-0">
-                  <button
-                    onClick={() => {
-                      setShowExportModal(false);
-                      setExportSubjectFilter('ALL');
-                      setExportTypeFilter('ALL');
-                    }}
-                    className="flex-1 py-3 bg-surface border border-[#333] hover:border-[#555] text-text-muted hover:text-white rounded font-['Rajdhani'] font-bold uppercase tracking-widest transition-all"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    onClick={handleConfirmExport}
-                    disabled={exportMode === 'select' && selectedTopicIds.size === 0}
-                    className="flex-1 py-3 bg-[rgba(0,255,65,0.1)] border border-accent text-accent hover:bg-[rgba(0,255,65,0.2)] hover:shadow-[0_0_15px_rgba(0,255,65,0.4)] disabled:opacity-50 disabled:cursor-not-allowed rounded font-['Rajdhani'] font-bold uppercase tracking-widest transition-all"
-                  >
-                    Export
-                  </button>
-                </div>
-              </div>
-              <button
-                onClick={() => {
-                  setShowExportModal(false);
-                  setExportSubjectFilter('ALL');
-                  setExportTypeFilter('ALL');
-                }}
-                className="absolute top-4 right-4 text-[#444] hover:text-white transition-colors p-1"
-              >
-                <X size={20} />
-              </button>
-            </motion.div>
-          </div>
+          <ExportDecksModal
+            onClose={() => setShowExportModal(false)}
+            onDone={(msg) => {
+              setShowExportModal(false);
+              setToastMessage(msg);
+              setTimeout(() => setToastMessage(null), 3000);
+            }}
+          />
+        )}
+        {importPreview && (
+          <ImportDecksModal
+            rawJson={importPreview.raw}
+            decks={importPreview.decks}
+            onClose={() => setImportPreview(null)}
+            onDone={(msg, ok) => {
+              setImportPreview(null);
+              setToastMessage(msg);
+              setTimeout(() => setToastMessage(null), 3000);
+              if (ok) setTimeout(() => window.location.reload(), 1500);
+            }}
+          />
         )}
       </AnimatePresence>
 

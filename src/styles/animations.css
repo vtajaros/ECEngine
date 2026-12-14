@@ -231,26 +231,6 @@
   animation: gauntlet-timer-shake 250ms ease-in-out infinite;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .gauntlet-animated-grid,
-  .gauntlet-drift-square,
-  .gauntlet-glitch-title,
-  .gauntlet-scanline-bar,
-  .gauntlet-scanline-sweep,
-  .gauntlet-particle,
-  .gauntlet-glyph,
-  .gauntlet-trace-line,
-  .gauntlet-border-spinner,
-  .gauntlet-hand-sweep,
-  .gauntlet-flame-flicker,
-  .gauntlet-card-shake,
-  .gauntlet-edge-flash,
-  .gauntlet-heart-pulse,
-  .gauntlet-timer-shake {
-    animation: none !important;
-  }
-}
-
 .gauntlet-anim-paused * {
   animation-play-state: paused !important;
 }

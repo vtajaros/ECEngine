@@ -28,7 +28,7 @@ describe('ReviewHeatmap', () => {
     vi.useRealTimers()
   })
 
-  it('starts from September when first study data is in September and continues for 6 months', () => {
+  it('starts from September when first study data is in September and continues for 12 months with year label', () => {
     const history = {
       '2026-09-10': { count: 10, timeSpent: 30 },
       '2026-09-15': { count: 5, timeSpent: 45 },
@@ -39,21 +39,11 @@ describe('ReviewHeatmap', () => {
     })
 
     const text = container?.textContent || ''
-    // Starts at SEP and continues for 6 months (SEP, OCT, NOV, DEC, JAN, FEB)
+    // Starts at SEP 2026 and continues for 12 months (through AUG 2027)
     expect(text).toContain('SEP')
     expect(text).toContain('OCT')
-    expect(text).toContain('NOV')
-    expect(text).toContain('DEC')
-    expect(text).toContain('JAN')
-    expect(text).toContain('FEB')
-
-    // Preceding months of the year before study started are excluded
-    expect(text).not.toContain('MAR')
-    expect(text).not.toContain('APR')
-    expect(text).not.toContain('MAY')
-    expect(text).not.toContain('JUN')
-    expect(text).not.toContain('JUL')
-    expect(text).not.toContain('AUG')
+    expect(text).toContain("JAN '27")
+    expect(text).toContain('AUG')
 
     const cells = container?.querySelectorAll('[data-date*="2026-09-10"]')
     expect(cells?.length).toBe(1)
@@ -73,8 +63,7 @@ describe('ReviewHeatmap', () => {
     const text = container?.textContent || ''
     expect(text).toContain('MAR')
     expect(text).toContain('SEP')
-    expect(text).not.toContain('JAN')
-    expect(text).not.toContain('FEB')
+    expect(text).toContain("JAN '27")
   })
 
   it('starts from January when first study data is in January', () => {
@@ -92,7 +81,7 @@ describe('ReviewHeatmap', () => {
     expect(text).toContain('SEP')
   })
 
-  it('defaults to current month and continues for 6 months when no study data exists in current year', () => {
+  it('defaults to current month and continues for 12 months when no study data exists in current year', () => {
     const history = {}
 
     act(() => {
@@ -100,43 +89,33 @@ describe('ReviewHeatmap', () => {
     })
 
     const text = container?.textContent || ''
-    // Defaults to SEP and shows 6 months
     expect(text).toContain('SEP')
-    expect(text).toContain('OCT')
-    expect(text).toContain('NOV')
-    expect(text).toContain('DEC')
-    expect(text).toContain('JAN')
-    expect(text).toContain('FEB')
-
-    // Preceding months of the year are excluded
-    expect(text).not.toContain('MAR')
-    expect(text).not.toContain('APR')
-    expect(text).not.toContain('MAY')
-    expect(text).not.toContain('JUN')
-    expect(text).not.toContain('JUL')
-    expect(text).not.toContain('AUG')
+    expect(text).toContain("JAN '27")
+    expect(text).toContain('AUG')
   })
 
-  it('displays 6 months starting from April when study data begins in April', () => {
-    const history = {
-      '2026-04-10': { count: 8, timeSpent: 25 },
-    }
-
+  it('highlights today with glow and marks examDate and preboardDate', () => {
     act(() => {
-      root!.render(<ReviewHeatmap activityHistory={history} year={2026} />)
+      root!.render(
+        <ReviewHeatmap
+          activityHistory={{}}
+          year={2026}
+          examDate="2027-04-17"
+          preboardDate="2027-02-10"
+        />
+      )
     })
 
-    const text = container?.textContent || ''
-    // April + 6 months -> APR, MAY, JUN, JUL, AUG, SEP
-    expect(text).toContain('APR')
-    expect(text).toContain('MAY')
-    expect(text).toContain('JUN')
-    expect(text).toContain('JUL')
-    expect(text).toContain('AUG')
-    expect(text).toContain('SEP')
-    expect(text).not.toContain('JAN')
-    expect(text).not.toContain('FEB')
-    expect(text).not.toContain('MAR')
-    expect(text).not.toContain('OCT')
+    const todayCell = container?.querySelector('[data-date="2026-09-24"]')
+    expect(todayCell?.getAttribute('data-today')).toBe('true')
+    expect(todayCell?.className).toContain('ring-accent')
+
+    const examCell = container?.querySelector('[data-date="2027-04-17"]')
+    expect(examCell?.getAttribute('data-marker')).toBe('exam')
+    expect(examCell?.className).toContain('bg-red-500/80')
+
+    const preboardCell = container?.querySelector('[data-date="2027-02-10"]')
+    expect(preboardCell?.getAttribute('data-marker')).toBe('preboard')
+    expect(preboardCell?.className).toContain('bg-amber-500/80')
   })
 })

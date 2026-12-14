@@ -102,9 +102,11 @@ declare global {
         getGlobalStats: () => Promise<{ success: boolean; data?: any; error?: string }>
         clearAllData: () => Promise<{ success: boolean; error?: string }>
         resetProgress: () => Promise<{ success: boolean; error?: string }>
-        exportDecks: () => Promise<{ success: boolean; data?: string; error?: string }>
+        exportDecks: (opts?: { topicIds?: string[]; types?: string[] }) => Promise<{ success: boolean; data?: string; error?: string }>
+        getDeckCatalog: () => Promise<{ success: boolean; data?: Array<{ id: string; name: string; subject: string; flashcard: number; mcq: number; formula: number; concept: number }>; error?: string }>
+        analyzeImport: (parsed: unknown) => Promise<{ success: boolean; data?: Array<{ id: string; name: string; subject: string; total: number; counts: Record<string, number>; status: 'new' | 'identical' | 'conflict' }>; error?: string }>
         exportSelectedDecks: (topicIds: string[]) => Promise<{ success: boolean; data?: string; error?: string }>
-        importDecks: (parsed: unknown) => Promise<{ success: boolean; data?: string; error?: string }>
+        importDecks: (parsed: unknown, opts?: { topicIds?: string[]; resolutions?: Record<string, 'overwrite' | 'copy'> }) => Promise<{ success: boolean; data?: string; error?: string }>
         getAllCardsByTopic: (topicId: string) => Promise<{ success: boolean; data?: any; error?: string }>
         getCardsPrioritized: (topicId: string) => Promise<{ success: boolean; data?: any; error?: string }>
         getDueCards: (topicId: string) => Promise<{ success: boolean; data?: any; error?: string }>
@@ -300,11 +302,27 @@ declare global {
         } | null
         error?: string
       }>
+      app: {
+        getInfo: () => Promise<{ version: string; releaseDate?: string; copyright: string; supportsAutoUpdate?: boolean }>
+        checkForUpdate: () => Promise<{ currentVersion: string; updateAvailable: boolean; latestVersion?: string; releaseUrl?: string; supportsAutoUpdate?: boolean; error?: string }>
+        downloadUpdate: () => Promise<{ success: boolean; error?: string }>
+        installUpdate: () => Promise<{ success: boolean; error?: string }>
+        onUpdateStatus: (
+          callback: (
+            status:
+              | { state: 'checking' }
+              | { state: 'downloading'; percent: number; bytesPerSecond: number; transferred: number; total: number }
+              | { state: 'downloaded'; version?: string }
+              | { state: 'error'; message: string }
+          ) => void
+        ) => () => void
+        openReleasePage: (url: string) => Promise<{ success: boolean }>
+      }
       config: {
         setApiKey: (key: string) => Promise<{ success: boolean; error?: string }>
         getApiKeyStatus: () => Promise<{ configured: boolean }>
-        getSettings: () => Promise<{ examDate?: string; preboardDate?: string | null; katexScale?: number; katexBold?: boolean; sidebarCollapsed?: boolean }>
-        updateSettings: (settings: { examDate?: string; preboardDate?: string | null; katexScale?: number; katexBold?: boolean; sidebarCollapsed?: boolean }) => Promise<{ success: boolean; error?: string }>
+        getSettings: () => Promise<{ examDate?: string; preboardDate?: string | null; katexScale?: number; katexBold?: boolean; sidebarCollapsed?: boolean; windowControlsMode?: 'auto' | 'show' | 'hide'; windowControlsAutoHide?: boolean; windowControlsAutoReason?: string | null; autoCheckUpdates?: boolean }>
+        updateSettings: (settings: { examDate?: string; preboardDate?: string | null; katexScale?: number; katexBold?: boolean; sidebarCollapsed?: boolean; windowControlsMode?: 'auto' | 'show' | 'hide'; autoCheckUpdates?: boolean }) => Promise<{ success: boolean; error?: string }>
         getImagesPath: () => Promise<{ imagesPath: string }>
         selectImagesPath: () => Promise<{ success: boolean; canceled?: boolean; imagesPath?: string; error?: string }>
         setImagesPath: (imagesPath: string) => Promise<{ success: boolean; imagesPath?: string; error?: string }>

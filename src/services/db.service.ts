@@ -362,8 +362,8 @@ export const dbService = {
     useDataVersionStore.getState().bump()
   },
 
-  exportDecks: async (): Promise<string> => {
-    const r = await window.electron.data.exportDecks()
+  exportDecks: async (opts?: { topicIds?: string[]; types?: string[] }): Promise<string> => {
+    const r = await window.electron.data.exportDecks(opts)
     if (!r.success || !r.data) throw new Error(`Database Operation Failed: ${r.error || 'Failed to export decks'}`)
     return r.data
   },
@@ -374,13 +374,16 @@ export const dbService = {
     return r.data
   },
 
-  importDecks: async (jsonData: string): Promise<{ success: boolean; message: string }> => {
+  importDecks: async (
+    jsonData: string,
+    opts?: { topicIds?: string[]; resolutions?: Record<string, 'overwrite' | 'copy'> }
+  ): Promise<{ success: boolean; message: string }> => {
     try {
       const parsed = JSON.parse(jsonData)
-      const r = await window.electron.data.importDecks(parsed)
+      const r = await window.electron.data.importDecks(parsed, opts)
       if (!r.success) throw new Error(`Database Operation Failed: ${r.error || 'Failed to import decks'}`)
       useDataVersionStore.getState().bump()
-      return { success: true, message: r.data || 'Decks and progress imported successfully' }
+      return { success: true, message: r.data || 'Decks imported successfully' }
     } catch (e: unknown) {
       const message = e instanceof Error ? e.message : 'Failed to parse backup file'
       return { success: false, message }

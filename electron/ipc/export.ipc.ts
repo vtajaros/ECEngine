@@ -2,6 +2,7 @@ import { ipcMain, dialog, BrowserWindow, app } from 'electron'
 import { queryAll, execute, getDB, getActiveDatabasePath } from '../db/database'
 import { resolveOrCreateFolderId } from '../db/folderHelpers'
 import { upsertImportedTopic } from '../db/importHelpers'
+import { buildDeckExport, analyzeImport, applyImport, ImportSummary } from '../db/deckTransfer'
 import { clearGauntletData } from '../db/gauntlet'
 import { serializeMcqCard } from './mcq.serializer'
 import * as fs from 'fs'
@@ -42,22 +43,10 @@ const CardSchema = z.object({
   order_index: z.number().optional().nullable(),
 })
 
-const ProgressSchema = z.object({
-  card_id: z.string(),
-  ease_factor: z.number().optional(),
-  interval: z.number().optional(),
-  repetitions: z.number().optional(),
-  next_review: z.string().optional().nullable(),
-  last_reviewed: z.string().optional().nullable(),
-  correct_count: z.number().optional(),
-  total_count: z.number().optional(),
-  last_result: z.string().optional().nullable(),
-})
-
 const ImportPayloadSchema = z.object({
   topics: z.array(TopicSchema),
   cards: z.array(CardSchema),
-  progress: z.array(ProgressSchema).optional(),
+  // `progress` (if present in older backups) is deliberately not parsed — decks only.
 })
 
 
@@ -137,18 +126,15 @@ export function registerExportHandlers(): void {
     }
   })
 
-  ipcMain.handle('data:exportDecks', async () => {
+  // Deck-only export: topics + cards. Study progress/usage data is never exported.
+  ipcMain.handle('data:exportDecks', async (_, opts?: { topicIds?: string[]; types?: string[] }) => {
     try {
-      const topics = queryAll('SELECT * FROM topics')
-      const cards = queryAll('SELECT * FROM cards')
-      const progress = queryAll('SELECT * FROM progress')
-      const exportData = {
-        version: 1,
-        topics: topics || [],
-        cards: cards || [],
-        progress: progress || []
-      }
-      return { success: true, data: JSON.stringify(exportData, null, 2) }
+      const payload = buildDeckExport(getDB(), {
+        topicIds: Array.isArray(opts?.topicIds) ? opts!.topicIds : undefined,
+        types: Array.isArray(opts?.types) ? opts!.types : undefined,
+      })
+      if (payload.topics.length === 0) return { success: false, error: 'Nothing to export for this selection.' }
+      return { success: true, data: JSON.stringify(payload, null, 2) }
     } catch (error) {
       return { success: false, error: (error as Error).message }
     }
@@ -159,61 +145,78 @@ export function registerExportHandlers(): void {
       if (!Array.isArray(topicIds) || topicIds.length === 0) {
         return { success: false, error: 'No decks selected' }
       }
-      const placeholders = topicIds.map(() => '?').join(',')
-      const topics = queryAll(`SELECT * FROM topics WHERE id IN (${placeholders})`, topicIds)
-      const cards = queryAll(`SELECT * FROM cards WHERE topic_id IN (${placeholders})`, topicIds)
-      const progress = queryAll(`SELECT p.* FROM progress p INNER JOIN cards c ON p.card_id = c.id WHERE c.topic_id IN (${placeholders})`, topicIds)
-      
-      const exportData = {
-        version: 1,
-        topics: topics || [],
-        cards: cards || [],
-        progress: progress || []
-      }
-      return { success: true, data: JSON.stringify(exportData, null, 2) }
+      const payload = buildDeckExport(getDB(), { topicIds })
+      return { success: true, data: JSON.stringify(payload, null, 2) }
     } catch (error) {
       return { success: false, error: (error as Error).message }
     }
   })
 
-  ipcMain.handle('data:importDecks', async (_, parsed: unknown) => {
+  // Decks with per-type card counts for the export picker.
+  ipcMain.handle('data:getDeckCatalog', async () => {
     try {
-      const result = ImportPayloadSchema.safeParse(parsed)
-      if (!result.success) {
-        const message = result.error.issues
-          .map(i => `${i.path.join('.')}: ${i.message}`)
-          .join('; ')
-        return { success: false, error: `Invalid backup format — ${message}` }
-      }
-      const { topics, cards, progress } = result.data
+      const rows = queryAll(`
+        SELECT t.id, t.name, t.subject,
+          SUM(CASE WHEN c.type='flashcard' THEN 1 ELSE 0 END) AS flashcard,
+          SUM(CASE WHEN c.type='mcq' THEN 1 ELSE 0 END) AS mcq,
+          SUM(CASE WHEN c.type='formula' THEN 1 ELSE 0 END) AS formula,
+          SUM(CASE WHEN c.type='concept' THEN 1 ELSE 0 END) AS concept
+        FROM topics t LEFT JOIN cards c ON c.topic_id = t.id
+        GROUP BY t.id ORDER BY t.name`)
+      return { success: true, data: rows }
+    } catch (error) {
+      return { success: false, error: (error as Error).message }
+    }
+  })
+
+  const parseImportPayload = (parsed: unknown) => {
+    const result = ImportPayloadSchema.safeParse(parsed)
+    if (!result.success) {
+      const message = result.error.issues.map(i => `${i.path.join('.')}: ${i.message}`).join('; ')
+      return { error: `Invalid backup format — ${message}` } as const
+    }
+    return { data: result.data } as const
+  }
+
+  // Lists the decks found in a file and how each compares to the local library.
+  ipcMain.handle('data:analyzeImport', async (_, parsed: unknown) => {
+    try {
+      const r = parseImportPayload(parsed)
+      if ('error' in r) return { success: false, error: r.error }
+      return { success: true, data: analyzeImport(getDB(), r.data as any) }
+    } catch (error) {
+      return { success: false, error: (error as Error).message }
+    }
+  })
+
+  // Imports decks only. Any `progress` in the file is intentionally ignored.
+  ipcMain.handle('data:importDecks', async (_, parsed: unknown, opts?: { topicIds?: string[]; resolutions?: Record<string, 'overwrite' | 'copy'> }) => {
+    try {
+      const r = parseImportPayload(parsed)
+      if ('error' in r) return { success: false, error: r.error }
       const db = getDB()
+      let summary!: ImportSummary
       db.transaction(() => {
-        for (const t of topics) {
-          const importFolderId = resolveOrCreateFolderId(db, t.folder_name ?? 'Uncategorized', null, 'study')
-          const folderExists = t.folder_id
-            ? db.prepare('SELECT id FROM folders WHERE id = ? LIMIT 1').get(t.folder_id)
-            : null
-          const targetFolderId = folderExists ? t.folder_id : importFolderId
-          upsertImportedTopic(db, t, targetFolderId ?? null)
-        }
-        for (const c of cards) {
-          execute(
-            `INSERT OR REPLACE INTO cards (id, topic_id, type, data, difficulty, tags, is_custom, created_at, order_index)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [c.id, c.topic_id, c.type, c.data, c.difficulty ?? 'medium', c.tags ?? '[]', c.is_custom ? 1 : 0, c.created_at ?? Date.now()/1000, c.order_index ?? null]
-          )
-        }
-        if (progress) {
-          for (const p of progress) {
-            execute(
-              `INSERT OR REPLACE INTO progress (card_id, ease_factor, interval, repetitions, next_review, last_reviewed, correct_count, total_count, last_result)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-              [p.card_id, p.ease_factor ?? 2.5, p.interval ?? 1, p.repetitions ?? 0, p.next_review, p.last_reviewed, p.correct_count ?? 0, p.total_count ?? 0, p.last_result ?? null]
-            )
-          }
-        }
+        summary = applyImport(db, r.data as any, {
+          topicIds: opts?.topicIds,
+          resolutions: opts?.resolutions,
+          insertTopic: (t, newId, newName) => {
+            const importFolderId = resolveOrCreateFolderId(db, (t.folder_name as string) ?? 'Uncategorized', null, 'study')
+            const folderExists = t.folder_id
+              ? db.prepare('SELECT id FROM folders WHERE id = ? LIMIT 1').get(t.folder_id as string)
+              : null
+            const targetFolderId = folderExists ? (t.folder_id as string) : importFolderId
+            upsertImportedTopic(db, { ...(t as any), id: newId, name: newName }, targetFolderId ?? null)
+          },
+        })
       })()
-      return { success: true, data: 'Decks and progress imported successfully' }
+      const parts = [
+        summary.imported && `${summary.imported} new`,
+        summary.overwritten && `${summary.overwritten} overwritten`,
+        summary.copied && `${summary.copied} copied`,
+        summary.skipped && `${summary.skipped} already up to date`,
+      ].filter(Boolean)
+      return { success: true, data: parts.length ? `Decks imported: ${parts.join(', ')}` : 'No decks imported', summary }
     } catch (error) {
       return { success: false, error: (error as Error).message }
     }

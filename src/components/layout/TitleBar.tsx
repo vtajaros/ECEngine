@@ -14,6 +14,24 @@ export const TitleBar: React.FC<TitleBarProps> = ({ isCollapsed, onToggleSidebar
   const location = useLocation()
   
   const [zoomLevel, setZoomLevel] = useState<number>(100)
+  const [hideWindowControls, setHideWindowControls] = useState<boolean>(() => {
+    const cached = localStorage.getItem('ecengine:window-controls-hidden')
+    return cached === 'true'
+  })
+
+  useEffect(() => {
+    const syncWindowControls = () => {
+      window.electron?.config?.getSettings().then((s) => {
+        const mode = s.windowControlsMode ?? 'auto'
+        const shouldHide = mode === 'hide' || (mode === 'auto' && Boolean(s.windowControlsAutoHide))
+        setHideWindowControls(shouldHide)
+        localStorage.setItem('ecengine:window-controls-hidden', String(shouldHide))
+      }).catch(() => {})
+    }
+    syncWindowControls()
+    window.addEventListener('ecengine:settings-changed', syncWindowControls)
+    return () => window.removeEventListener('ecengine:settings-changed', syncWindowControls)
+  }, [])
   
   useEffect(() => {
     if (window.electron?.zoom) {
@@ -76,7 +94,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({ isCollapsed, onToggleSidebar
       </div>
 
       {/* Right Side: Window Controls */}
-      <WindowControls />
+      {!hideWindowControls && <WindowControls />}
     </div>
   )
 }

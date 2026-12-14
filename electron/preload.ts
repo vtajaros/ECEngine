@@ -52,9 +52,11 @@ contextBridge.exposeInMainWorld('electron', {
     getGlobalStats: () => ipcRenderer.invoke('data:getGlobalStats'),
     clearAllData: () => ipcRenderer.invoke('data:clearAllData'),
     resetProgress: () => ipcRenderer.invoke('data:resetProgress'),
-    exportDecks: () => ipcRenderer.invoke('data:exportDecks'),
+    exportDecks: (opts?: { topicIds?: string[]; types?: string[] }) => ipcRenderer.invoke('data:exportDecks', opts),
+    getDeckCatalog: () => ipcRenderer.invoke('data:getDeckCatalog'),
+    analyzeImport: (parsed: any) => ipcRenderer.invoke('data:analyzeImport', parsed),
     exportSelectedDecks: (topicIds: string[]) => ipcRenderer.invoke('data:exportSelectedDecks', topicIds),
-    importDecks: (parsed: any) => ipcRenderer.invoke('data:importDecks', parsed),
+    importDecks: (parsed: any, opts?: { topicIds?: string[]; resolutions?: Record<string, 'overwrite' | 'copy'> }) => ipcRenderer.invoke('data:importDecks', parsed, opts),
     getAllCardsByTopic: (topicId: string) => ipcRenderer.invoke('data:getAllCardsByTopic', topicId),
     getCardsPrioritized: (topicId: string) => ipcRenderer.invoke('data:getCardsPrioritized', topicId),
     getDueCards: (topicId: string) => ipcRenderer.invoke('data:getDueCards', topicId),
@@ -147,6 +149,30 @@ contextBridge.exposeInMainWorld('electron', {
     ipcRenderer.invoke('ai:getUsageLimits'),
   refreshUsageLimits: (): Promise<{ success: boolean; isConfigured: boolean; usage: any; error?: string }> =>
     ipcRenderer.invoke('ai:refreshUsageLimits'),
+  app: {
+    getInfo: (): Promise<{ version: string; releaseDate?: string; copyright: string; supportsAutoUpdate?: boolean }> =>
+      ipcRenderer.invoke('app:getInfo'),
+    checkForUpdate: (): Promise<{ currentVersion: string; updateAvailable: boolean; latestVersion?: string; releaseUrl?: string; supportsAutoUpdate?: boolean; error?: string }> =>
+      ipcRenderer.invoke('app:checkForUpdate'),
+    downloadUpdate: (): Promise<{ success: boolean; error?: string }> =>
+      ipcRenderer.invoke('app:downloadUpdate'),
+    installUpdate: (): Promise<{ success: boolean; error?: string }> =>
+      ipcRenderer.invoke('app:installUpdate'),
+    onUpdateStatus: (
+      callback: (
+        status:
+          | { state: 'checking' }
+          | { state: 'downloading'; percent: number; bytesPerSecond: number; transferred: number; total: number }
+          | { state: 'downloaded'; version?: string }
+          | { state: 'error'; message: string }
+      ) => void
+    ): (() => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, payload: any) => callback(payload)
+      ipcRenderer.on('app:updateStatus', listener)
+      return () => ipcRenderer.removeListener('app:updateStatus', listener)
+    },
+    openReleasePage: (url: string): Promise<{ success: boolean }> => ipcRenderer.invoke('app:openReleasePage', url),
+  },
   config: {
     /** Save the API key to userData/config.json in the main process */
     setApiKey: (key: string): Promise<{ success: boolean; error?: string }> =>
@@ -154,9 +180,9 @@ contextBridge.exposeInMainWorld('electron', {
     /** Returns whether an API key is configured — never returns the key value */
     getApiKeyStatus: (): Promise<{ configured: boolean }> =>
       ipcRenderer.invoke('config:getApiKey'),
-    getSettings: (): Promise<{ examDate?: string; preboardDate?: string | null; katexScale?: number; katexBold?: boolean; sidebarCollapsed?: boolean }> =>
+    getSettings: (): Promise<{ examDate?: string; preboardDate?: string | null; katexScale?: number; katexBold?: boolean; sidebarCollapsed?: boolean; windowControlsMode?: 'auto' | 'show' | 'hide'; windowControlsAutoHide?: boolean; windowControlsAutoReason?: string | null; autoCheckUpdates?: boolean }> =>
       ipcRenderer.invoke('config:getSettings'),
-    updateSettings: (settings: { examDate?: string; preboardDate?: string | null; katexScale?: number; katexBold?: boolean; sidebarCollapsed?: boolean }): Promise<{ success: boolean; error?: string }> =>
+    updateSettings: (settings: { examDate?: string; preboardDate?: string | null; katexScale?: number; katexBold?: boolean; sidebarCollapsed?: boolean; windowControlsMode?: 'auto' | 'show' | 'hide'; autoCheckUpdates?: boolean }): Promise<{ success: boolean; error?: string }> =>
       ipcRenderer.invoke('config:updateSettings', settings),
     getImagesPath: (): Promise<{ imagesPath: string }> =>
       ipcRenderer.invoke('config:getImagesPath'),

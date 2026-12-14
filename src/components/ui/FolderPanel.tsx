@@ -6,8 +6,8 @@ import {
   AlertCircle,
 } from 'lucide-react'
 import {
-  DndContext, closestCenter, PointerSensor,
-  useSensor, useSensors, DragEndEvent, DragOverEvent,
+  DndContext, closestCenter, pointerWithin, PointerSensor,
+  useSensor, useSensors, DragEndEvent, DragOverEvent, DragMoveEvent,
   DragStartEvent, DragOverlay, useDroppable,
 } from '@dnd-kit/core'
 import {
@@ -120,34 +120,57 @@ const TOP_LEVEL_DROP_ID = '__TOP_LEVEL_DROP__'
 // the async state updates from the last onDragOver have committed.
 // ─────────────────────────────────────────────────────────────────────────────
 
-function computeDropInfo(
-  active: { id: unknown; rect: { current: { translated: DOMRect | null | undefined } } },
-  over: { id: unknown; rect: DOMRect } | null | undefined,
-  folderRows: FolderRow[]
+export function computeDropInfo(
+  active: { id: unknown; rect?: { current?: { translated?: DOMRect | null | undefined } } },
+  over: { id: unknown; rect: { top: number; height: number } } | null | undefined,
+  folderRows: FolderRow[],
+  pointerY?: number | null
 ): { targetId: string | null; intent: DropIntent | null; isTopLevel: boolean } {
   if (!over) return { targetId: null, intent: null, isTopLevel: false }
 
+  const activeId = active.id as string
   const overId = over.id as string
 
   if (overId === TOP_LEVEL_DROP_ID) {
     return { targetId: null, intent: null, isTopLevel: true }
   }
 
-  // Only root-level folders are valid positional drop targets
-  const overNode = folderRows.find(r => r.id === overId)
-  if (!overNode || overNode.parent_id !== null) {
+  if (overId === activeId) {
     return { targetId: null, intent: null, isTopLevel: false }
   }
 
+  const overNode = folderRows.find(r => r.id === overId)
+  if (!overNode) {
+    return { targetId: null, intent: null, isTopLevel: false }
+  }
+
+  const activeHasChildren = folderRows.some(r => r.parent_id === activeId)
+
+  // Dropping over a subfolder resolves to nesting into its parent root folder
+  // (max folder depth is 1, so subfolders can't have children of their own).
+  if (overNode.parent_id !== null) {
+    if (activeHasChildren || overNode.parent_id === activeId) {
+      return { targetId: null, intent: null, isTopLevel: false }
+    }
+    return { targetId: overNode.parent_id, intent: 'into', isTopLevel: false }
+  }
+
   const overRect = over.rect
-  const activeRect = active.rect.current.translated
-  let intent: DropIntent = 'into'
-  if (overRect && activeRect) {
-    // The visual center of the dragged row (ignoring its children) is ~16px down from the top.
-    // Using full activeRect.height would skew the center for expanded folders.
-    const activeVisualCenterY = activeRect.top + 16
-    const relativeY = (activeVisualCenterY - overRect.top) / overRect.height
-    intent = relativeY < 0.15 ? 'before' : relativeY > 0.85 ? 'after' : 'into'
+  const refY =
+    typeof pointerY === 'number'
+      ? pointerY
+      : active.rect?.current?.translated
+        ? active.rect.current.translated.top + 16
+        : null
+
+  let intent: DropIntent = activeHasChildren ? 'after' : 'into'
+  if (overRect && overRect.height > 0 && refY !== null) {
+    const relativeY = (refY - overRect.top) / overRect.height
+    if (activeHasChildren) {
+      intent = relativeY < 0.5 ? 'before' : 'after'
+    } else {
+      intent = relativeY < 0.2 ? 'before' : relativeY > 0.8 ? 'after' : 'into'
+    }
   }
 
   return { targetId: overId, intent, isTopLevel: false }
@@ -242,13 +265,13 @@ const FolderRowItem: React.FC<{
 
   const {
     attributes, listeners, setNodeRef,
-    transform, transition, isDragging,
+    isDragging,
   } = useSortable({ id: node.id, disabled: isUncategorized || Boolean(readOnly) })
 
-  const style = {
-    transform: CSS.Transform.toString(transform),
-    transition,
-    opacity: isDragging ? 0.3 : 1,
+  // Keep rows rock-solid in place during drag (Obsidian-style) so target folders
+  // never slide away from the cursor when hovering to nest inside them.
+  const style: React.CSSProperties = {
+    opacity: isDragging ? 0.35 : 1,
   }
 
   const indent = depth * 14
@@ -298,8 +321,10 @@ const FolderRowItem: React.FC<{
 
   if (isEditing) {
     return (
-      <div ref={setNodeRef} style={style}>
+      <>
         <div
+          ref={setNodeRef}
+          style={{ ...style, paddingLeft: `${10 + indent}px`, paddingRight: '8px' }}
           className={`relative flex items-center gap-2 w-full py-1.5 rounded-md border hover:bg-slate-800/50 ${
             isDropTarget && dropIntent === 'into'
               ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)]/10'
@@ -309,7 +334,6 @@ const FolderRowItem: React.FC<{
               ? 'border-transparent border-b-[2px] border-b-[var(--accent-primary)]'
               : 'border-transparent'
           }`}
-          style={{ paddingLeft: `${10 + indent}px`, paddingRight: '8px' }}
         >
           {/* Grip handle — all non-uncategorized rows, any depth */}
           {!isUncategorized ? (
@@ -374,7 +398,7 @@ const FolderRowItem: React.FC<{
           )}
         </div>
 
-        {/* Children in edit mode — always shown expanded */}
+        {/* Children in edit mode — rendered outside setNodeRef so parent's droppable rect is only the parent row */}
         {node.children.map(child => (
           <FolderRowItem
             key={child.id}
@@ -394,7 +418,7 @@ const FolderRowItem: React.FC<{
             onRenameFolder={onRenameFolder}
           />
         ))}
-      </div>
+      </>
     )
   }
 
@@ -684,12 +708,12 @@ const TopLevelDropZone: React.FC<{ isOver: boolean }> = ({ isOver }) => {
   return (
     <div
       ref={setNodeRef}
-      className={`mx-1 my-1 h-6 rounded border-dashed border transition-colors flex items-center justify-center text-[9px] font-['Rajdhani'] uppercase tracking-wider ${isOver
-          ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)]/10 text-[var(--accent-primary)]'
-          : 'border-[var(--bg-elevated)] text-[var(--text-secondary)]/40'
+      className={`mx-1 mt-2 min-h-[52px] rounded-md border-dashed border transition-colors flex items-center justify-center text-[10px] font-['Rajdhani'] font-bold uppercase tracking-wider ${isOver
+          ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)]/15 text-[var(--accent-primary)]'
+          : 'border-[#333] bg-[#141414]/60 text-gray-400'
         }`}
     >
-      Drop to top level
+      Drop here for top level
     </div>
   )
 }
@@ -892,6 +916,10 @@ const FolderPanel: React.FC<FolderPanelProps> = ({
 
   const toggleCollapse = () => {
     const next = !isCollapsed
+    if (next && isEditing) {
+      setIsEditing(false)
+      setCreatingUnder(undefined)
+    }
     setIsCollapsed(next)
     localStorage.setItem('ecengine:folder-sidebar-collapsed', String(next))
   }
@@ -961,23 +989,31 @@ const FolderPanel: React.FC<FolderPanelProps> = ({
       setActiveDragDepth(node?.parent_id ? 1 : 0)
     }
 
-    const handleDragOver = (e: DragOverEvent) => {
-      // computeDropInfo for the visual highlight state only.
-      // handleDragEnd recomputes fresh — never reads this state for its action.
+    const getLivePointerY = (e: { activatorEvent: Event; delta: { y: number } }): number | null => {
+      const ev = e.activatorEvent as Partial<PointerEvent & TouchEvent> | null
+      if (!ev) return null
+      if (typeof ev.clientY === 'number') return ev.clientY + e.delta.y
+      const touchY = ev.touches?.[0]?.clientY
+      return typeof touchY === 'number' ? touchY + e.delta.y : null
+    }
+
+    const updateDropPreview = (e: DragOverEvent | DragMoveEvent) => {
+      const pointerY = getLivePointerY(e)
       const { targetId, intent, isTopLevel } = computeDropInfo(
-        e.active as any, e.over as any, folderRows
+        e.active as any, e.over as any, folderRows, pointerY
       )
-      console.log('[DEBUG] DRAG_OVER -> over?.id:', e.over?.id, '| compute:', { targetId, intent, isTopLevel }, '| overNode.parent_id:', folderRows.find(r => r.id === e.over?.id)?.parent_id)
       setOverTopLevel(isTopLevel)
       setDropTargetId(targetId)
       setDropIntent(intent)
     }
 
+    const handleDragOver = (e: DragOverEvent) => updateDropPreview(e)
+    const handleDragMove = (e: DragMoveEvent) => updateDropPreview(e)
+
     const handleDragEnd = (e: DragEndEvent) => {
       const { active, over } = e
       const activeId = active.id as string
-
-      console.log('[DEBUG] DRAG_END -> over?.id:', over?.id, '| activeId:', activeId)
+      const pointerY = getLivePointerY(e)
 
       // ── Clear all visual highlight state first ────────────────────────────
       setActiveDragId(null)
@@ -986,32 +1022,21 @@ const FolderPanel: React.FC<FolderPanelProps> = ({
       setDropIntent(null)
       setOverTopLevel(false)
 
-      if (!over) {
-        console.log('[DEBUG] DRAG_END -> BAIL: !over')
-        return
-      }
+      if (!over) return
       const overId = over.id as string
 
       // Dropped on TOP_LEVEL_DROP_ID → promote to root
       if (overId === TOP_LEVEL_DROP_ID) {
-        console.log('[DEBUG] DRAG_END -> PROMOTING to root')
         onPromoteFolder?.(activeId).catch(handleError)
         return
       }
 
       // ── Recompute intent FRESH from the event — never from React state ────
-      // State written by onDragOver may not have committed by the time
-      // onDragEnd fires (async batching), so reading dropTargetId/dropIntent
-      // state here would often return stale null values and silently bail.
       const { targetId, intent } = computeDropInfo(
-        active as any, over as any, folderRows
+        active as any, over as any, folderRows, pointerY
       )
-      console.log('[DEBUG] DRAG_END -> computeDropInfo:', { targetId, intent }, '| overNode.parent_id:', folderRows.find(r => r.id === overId)?.parent_id)
-      
-      if (!targetId) {
-        console.log('[DEBUG] DRAG_END -> BAIL: !targetId (computeDropInfo returned null)')
-        return
-      }
+
+      if (!targetId) return
 
       const activeIsSubfolder =
         activeDragDepth === 1 ||
@@ -1173,6 +1198,15 @@ const FolderPanel: React.FC<FolderPanelProps> = ({
             )}
           </AnimatePresence>
 
+          {/* DndContext wraps All row (for top-level drop overlay) + folder tree */}
+          <DndContext
+            sensors={readOnly ? [] : sensors}
+            collisionDetection={pointerWithin}
+            onDragStart={handleDragStart}
+            onDragMove={handleDragMove}
+            onDragOver={handleDragOver}
+            onDragEnd={handleDragEnd}
+          >
           {/* All row */}
           <Tooltip content={`All (${totalDeckCount})`} position="left" className="w-full">
             <motion.button
@@ -1207,22 +1241,9 @@ const FolderPanel: React.FC<FolderPanelProps> = ({
             />
           )}
 
-          {/* DndContext wraps entire tree */}
-          <DndContext
-            sensors={readOnly ? [] : sensors}
-            collisionDetection={closestCenter}
-            onDragStart={handleDragStart}
-            onDragOver={handleDragOver}
-            onDragEnd={handleDragEnd}
-          >
             {/* Flat SortableContext: all root + subfolder ids so dnd-kit knows about them */}
             <SortableContext items={allSortableIds} strategy={verticalListSortingStrategy}>
               <div className="flex flex-col gap-0.5 mt-0.5">
-
-                {/* Top-level drop zone — only visible while dragging */}
-                {activeDragId && (
-                  <TopLevelDropZone isOver={overTopLevel} />
-                )}
 
                 {roots.map(node => (
                   <React.Fragment key={node.id}>
@@ -1256,6 +1277,11 @@ const FolderPanel: React.FC<FolderPanelProps> = ({
                 ))}
               </div>
             </SortableContext>
+
+            {/* Top-level drop zone at the bottom of the folder list — zero layout shift for rows above */}
+            {activeDragId && activeDragDepth === 1 && (
+              <TopLevelDropZone isOver={overTopLevel} />
+            )}
 
             {/* DragOverlay for visual preview during drag */}
             <DragOverlay>

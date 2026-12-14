@@ -191,7 +191,7 @@ export default function Dashboard() {
             {/* Heatmap Area - Centered in remaining space */}
             <div className="flex-1 w-full flex flex-col justify-center items-center py-2 min-h-0">
               <div className="w-full overflow-hidden flex items-center justify-center">
-                <ReviewHeatmap activityHistory={history} year={heatmapYear} />
+                <ReviewHeatmap activityHistory={history} year={heatmapYear} examDate={examDate} preboardDate={preboardDate} />
               </div>
             </div>
 
