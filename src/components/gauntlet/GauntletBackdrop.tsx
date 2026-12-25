@@ -66,9 +66,9 @@ interface GauntletBackdropProps {
 
 export const GauntletBackdrop: React.FC<GauntletBackdropProps> = ({ dimmed = false, intensity }) => {
   const [isTabHidden, setIsTabHidden] = useState(false)
-  const [parallax, setParallax] = useState({ x: 0, y: 0 })
   const rAFRef = useRef<number | null>(null)
   const containerRef = useRef<HTMLDivElement>(null)
+  const parallaxRef = useRef<HTMLDivElement>(null)
 
   // Document visibility pause
   useEffect(() => {
@@ -79,20 +79,20 @@ export const GauntletBackdrop: React.FC<GauntletBackdropProps> = ({ dimmed = fal
     return () => document.removeEventListener('visibilitychange', handleVisibility)
   }, [])
 
-  // Mouse parallax throttled via rAF
+  // Mouse parallax throttled via rAF — mutates DOM transform directly (zero React re-renders)
   useEffect(() => {
     const handleMouseMove = (e: MouseEvent) => {
       if (rAFRef.current !== null) return
       rAFRef.current = requestAnimationFrame(() => {
         rAFRef.current = null
+        if (!parallaxRef.current) return
         const cx = window.innerWidth / 2
         const cy = window.innerHeight / 2
         const normX = (e.clientX - cx) / cx
         const normY = (e.clientY - cy) / cy
-        setParallax({
-          x: Math.round(normX * BACKDROP_CONFIG.parallaxMaxPx * 10) / 10,
-          y: Math.round(normY * BACKDROP_CONFIG.parallaxMaxPx * 10) / 10,
-        })
+        const x = Math.round(normX * BACKDROP_CONFIG.parallaxMaxPx * 10) / 10
+        const y = Math.round(normY * BACKDROP_CONFIG.parallaxMaxPx * 10) / 10
+        parallaxRef.current.style.transform = `translate3d(${x}px, ${y}px, 0)`
       })
     }
 
@@ -117,6 +117,7 @@ export const GauntletBackdrop: React.FC<GauntletBackdropProps> = ({ dimmed = fal
       className={`absolute inset-0 pointer-events-none select-none overflow-hidden bg-[#0D0D0D] transition-opacity duration-300 ${
         isTabHidden ? 'gauntlet-anim-paused' : ''
       } ${opacityClass}`}
+      style={{ contain: 'strict' }}
     >
       {/* 2. Vignette Layer: center slightly lighter, edges dark so center content stays legible */}
       <div
@@ -128,9 +129,10 @@ export const GauntletBackdrop: React.FC<GauntletBackdropProps> = ({ dimmed = fal
 
       {/* Parallax Container */}
       <div
+        ref={parallaxRef}
         className="absolute inset-0 will-change-transform transition-transform duration-100 ease-out"
         style={{
-          transform: `translate3d(${parallax.x}px, ${parallax.y}px, 0)`,
+          transform: 'translate3d(0px, 0px, 0)',
         }}
       >
         {/* 1. Perspective Grid Floor on bottom ~45% */}
@@ -139,7 +141,7 @@ export const GauntletBackdrop: React.FC<GauntletBackdropProps> = ({ dimmed = fal
           style={{ height: `${BACKDROP_CONFIG.gridHeightPct}%` }}
         >
           <div
-            className="gauntlet-animated-grid absolute -inset-x-1/2 -bottom-10 h-[160%] origin-bottom"
+            className="gauntlet-animated-grid absolute -inset-x-1/2 -bottom-10 h-[160%] origin-bottom will-change-transform"
             style={{
               backgroundImage: `
                 linear-gradient(to right, ${BACKDROP_CONFIG.gridLineColor} 1px, transparent 1px),
@@ -148,7 +150,6 @@ export const GauntletBackdrop: React.FC<GauntletBackdropProps> = ({ dimmed = fal
               backgroundSize: '40px 40px',
               transform: 'perspective(400px) rotateX(60deg) translateY(0)',
               animation: `gauntlet-grid-scroll ${BACKDROP_CONFIG.gridDurationSec}s linear infinite`,
-              filter: 'drop-shadow(0 0 4px rgba(0,255,65,0.4))',
               maskImage: 'linear-gradient(to top, black 20%, transparent 95%)',
               WebkitMaskImage: 'linear-gradient(to top, black 20%, transparent 95%)',
             }}
@@ -161,8 +162,7 @@ export const GauntletBackdrop: React.FC<GauntletBackdropProps> = ({ dimmed = fal
           style={{
             bottom: `${BACKDROP_CONFIG.gridHeightPct - 5}%`,
             height: '25%',
-            background: `linear-gradient(to top, transparent 0%, rgba(0, 255, 65, ${BACKDROP_CONFIG.horizonGlowAlpha}) 30%, transparent 100%)`,
-            filter: 'blur(8px)',
+            background: `linear-gradient(to top, transparent 0%, rgba(0, 255, 65, ${BACKDROP_CONFIG.horizonGlowAlpha}) 30%, rgba(0, 255, 65, 0.08) 60%, transparent 100%)`,
           }}
         />
 
@@ -197,7 +197,6 @@ export const GauntletBackdrop: React.FC<GauntletBackdropProps> = ({ dimmed = fal
               className="gauntlet-trace-line"
               style={{
                 animation: 'gauntlet-trace-pulse 8s linear infinite',
-                filter: 'drop-shadow(0 0 4px #00FF41)',
               }}
             />
             <path
@@ -208,7 +207,6 @@ export const GauntletBackdrop: React.FC<GauntletBackdropProps> = ({ dimmed = fal
               style={{
                 animation: 'gauntlet-trace-pulse 11s linear infinite',
                 animationDelay: '3.5s',
-                filter: 'drop-shadow(0 0 4px #00FF41)',
               }}
             />
             <path
@@ -219,7 +217,6 @@ export const GauntletBackdrop: React.FC<GauntletBackdropProps> = ({ dimmed = fal
               style={{
                 animation: 'gauntlet-trace-pulse 9.5s linear infinite',
                 animationDelay: '1.8s',
-                filter: 'drop-shadow(0 0 4px #00FF41)',
               }}
             />
           </g>
@@ -244,7 +241,6 @@ export const GauntletBackdrop: React.FC<GauntletBackdropProps> = ({ dimmed = fal
               style={{
                 animation: 'gauntlet-trace-pulse 10s linear infinite',
                 animationDelay: '2s',
-                filter: 'drop-shadow(0 0 4px #00FF41)',
               }}
             />
             <path
@@ -255,7 +251,6 @@ export const GauntletBackdrop: React.FC<GauntletBackdropProps> = ({ dimmed = fal
               style={{
                 animation: 'gauntlet-trace-pulse 12s linear infinite',
                 animationDelay: '6s',
-                filter: 'drop-shadow(0 0 4px #00FF41)',
               }}
             />
             <path
@@ -266,7 +261,6 @@ export const GauntletBackdrop: React.FC<GauntletBackdropProps> = ({ dimmed = fal
               style={{
                 animation: 'gauntlet-trace-pulse 8.5s linear infinite',
                 animationDelay: '4.5s',
-                filter: 'drop-shadow(0 0 4px #00FF41)',
               }}
             />
           </g>
@@ -277,7 +271,7 @@ export const GauntletBackdrop: React.FC<GauntletBackdropProps> = ({ dimmed = fal
           {GLYPHS.map((g, i) => (
             <div
               key={i}
-              className="gauntlet-glyph absolute font-['JetBrains_Mono'] font-bold text-[#00FF41] select-none"
+              className="gauntlet-glyph absolute font-['JetBrains_Mono'] font-bold text-[#00FF41] select-none will-change-transform"
               style={
                 {
                   left: g.left,
@@ -287,7 +281,7 @@ export const GauntletBackdrop: React.FC<GauntletBackdropProps> = ({ dimmed = fal
                   '--glyph-rot': g.rot,
                   animation: `gauntlet-glyph-drift ${g.duration} linear infinite`,
                   animationDelay: g.delay,
-                  filter: 'drop-shadow(0 0 6px rgba(0,255,65,0.4))',
+                  textShadow: '0 0 6px rgba(0,255,65,0.4)',
                 } as React.CSSProperties
               }
             >
@@ -301,7 +295,7 @@ export const GauntletBackdrop: React.FC<GauntletBackdropProps> = ({ dimmed = fal
           {PARTICLES.map((p, i) => (
             <div
               key={i}
-              className="gauntlet-particle absolute rounded-full bg-[#00FF41]"
+              className="gauntlet-particle absolute rounded-full bg-[#00FF41] will-change-transform"
               style={
                 {
                   left: p.left,
@@ -309,7 +303,7 @@ export const GauntletBackdrop: React.FC<GauntletBackdropProps> = ({ dimmed = fal
                   width: `${p.size}px`,
                   height: `${p.size}px`,
                   '--dot-opacity': p.opacity,
-                  boxShadow: '0 0 8px #00FF41, 0 0 16px rgba(0,255,65,0.5)',
+                  boxShadow: '0 0 6px rgba(0,255,65,0.65)',
                   animation: `gauntlet-particle-drift ${p.duration} linear infinite`,
                   animationDelay: p.delay,
                 } as React.CSSProperties

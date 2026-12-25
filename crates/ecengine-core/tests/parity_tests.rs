@@ -1,0 +1,554 @@
+use ecengine_core::{
+    analytics::{
+        get_answer_position_by_subject, get_answer_position_counts, get_cards_by_tos_topic,
+        get_content_coverage, get_question_length_distribution, get_response_time_distribution,
+        get_tos_coverage_matrix, GetCardsByTosTopicInput,
+    },
+    db::open_in_memory,
+    deck_transfer::{analyze_import, build_deck_export, get_deck_catalog, import_decks, ImportStatus, Resolution},
+    decks::{
+        add_deck_with_cards, create_folder, delete_folder, delete_tag, delete_topic,
+        get_bookmark_counts_by_topic, get_folders, get_formula_mastery, get_topics_with_card_counts,
+        set_folder_parent, toggle_favorite, update_deck_with_cards, AddDeckPayload, CardInput,
+        UpdateDeckPayload,
+    },
+    gauntlet::{
+        flag_question, get_excluded_gauntlet_questions, get_gauntlet_eda_stats, get_pool_sizes,
+        get_ratings, get_run_answers, get_runs, get_tos_topic_performance_stats,
+        get_weak_tos_topics, reinsert_questions, reward_review_elo, sample_questions, save_run,
+        unflag_question, ExcludedQuestionsOptions, GauntletAnswerInput, GauntletRunInput,
+        PoolSizesOptions, RatingEntryInput,
+    },
+    progress::{
+        get_exam_sessions, record_card_results_batch, save_exam_session, save_progress,
+        RecordCardResultInput, SaveExamSessionInput, SaveProgressInput,
+    },
+    stats::{
+        get_accuracy_trend_all, get_dashboard_stats, get_global_stats, get_subject_breakdown,
+        get_subject_progress,
+    },
+};
+use std::collections::HashMap;
+
+fn seed_sample_deck(conn: &mut rusqlite::Connection) {
+    add_deck_with_cards(
+        conn,
+        &AddDeckPayload {
+            topic_id: "topic-elecs-1".into(),
+            name: "Semiconductors".into(),
+            subject: "Electronics Engineering".into(),
+            description: "Diodes and BJTs".into(),
+            tags: r#"["board","high-yield"]"#.into(),
+            folder_name: "Core".into(),
+            folder_id: None,
+            scope: Some("study".into()),
+            default_tos_topic_id: Some("ELECS-1.1".into()),
+            cards: vec![
+                CardInput {
+                    id: "c-mcq-1".into(),
+                    card_type: "mcq".into(),
+                    data: r#"{"question":"What is a diode?","choices":["Semiconductor","Resistor","Inductor","Capacitor"],"answer":0}"#.into(),
+                    is_custom: Some(0),
+                    is_new: None,
+                    tos_topic_id: Some("ELECS-1.1".into()),
+                },
+                CardInput {
+                    id: "c-mcq-calc".into(),
+                    card_type: "mcq".into(),
+                    data: r#"{"question":"Calculate the voltage drop","choices":["1.2 V","2.4 V","3.6 V","4.8 V"],"answer":1}"#.into(),
+                    is_custom: Some(0),
+                    is_new: None,
+                    tos_topic_id: Some("ELECS-1.2".into()),
+                },
+                CardInput {
+                    id: "c-fc-1".into(),
+                    card_type: "flashcard".into(),
+                    data: r#"{"front":"BJT","back":"Bipolar Junction Transistor"}"#.into(),
+                    is_custom: Some(1),
+                    is_new: None,
+                    tos_topic_id: Some("ELECS-1.1".into()),
+                },
+            ],
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn decks_folders_progress_and_stats_roundtrip() {
+    let mut conn = open_in_memory().unwrap();
+    seed_sample_deck(&mut conn);
+
+    let topics = get_topics_with_card_counts(&conn).unwrap();
+    assert_eq!(topics.len(), 1);
+    assert_eq!(topics[0].card_count, 3);
+
+    assert!(toggle_favorite(&conn, "topic-elecs-1").unwrap());
+    assert!(!toggle_favorite(&conn, "topic-elecs-1").unwrap());
+
+    let bookmarks = get_bookmark_counts_by_topic(&conn, &["c-mcq-1".into(), "c-fc-1".into()]).unwrap();
+    assert_eq!(bookmarks.get("topic-elecs-1"), Some(&2));
+
+    // Folders max-depth = 1 enforcement
+    let f1 = create_folder(&conn, "Parent", None, "study").unwrap();
+    let f2 = create_folder(&conn, "Child", None, "study").unwrap();
+    set_folder_parent(&conn, &f2.id, Some(&f1.id), "study").unwrap();
+    let f3 = create_folder(&conn, "Grandchild", None, "study").unwrap();
+    assert!(set_folder_parent(&conn, &f3.id, Some(&f2.id), "study").is_err());
+
+    let folders = get_folders(&conn, "study").unwrap();
+    assert!(folders.iter().any(|f| f.name == "Core"));
+
+    delete_folder(&mut conn, &f2.id, "study").unwrap();
+
+    // Tag deletion
+    let affected = delete_tag(&mut conn, "board").unwrap();
+    assert_eq!(affected, 1);
+
+    // Batch MCQ progress + SM-2 flashcard progress
+    record_card_results_batch(
+        &mut conn,
+        &[RecordCardResultInput {
+            card_id: "c-mcq-1".into(),
+            is_correct: true,
+            last_reviewed: "2026-12-25".into(),
+            mode: "learn".into(),
+            response_ms: Some(2500.0),
+            answered_at: Some(1_766_620_000_000.0),
+        }],
+    )
+    .unwrap();
+
+    save_progress(
+        &mut conn,
+        &SaveProgressInput {
+            card_id: "c-fc-1".into(),
+            ease_factor: 2.6,
+            interval: 6,
+            repetitions: 2,
+            next_review: "2026-12-31".into(),
+            last_reviewed: "2026-12-25".into(),
+            correct_increment: 1,
+            last_result: "good".into(),
+            quality: Some(4),
+            response_ms: Some(1800.0),
+            answered_at: Some(1_766_620_100_000.0),
+            mode: "flashcard".into(),
+        },
+    )
+    .unwrap();
+
+    let mastery = get_formula_mastery(&conn).unwrap();
+    assert_eq!(mastery.len(), 1);
+    assert!((mastery[0].mastery.unwrap() - 0.5).abs() < 1e-6);
+
+    let global = get_global_stats(&conn).unwrap();
+    assert_eq!(global.total_decks, 1);
+    assert_eq!(global.total_cards, 3);
+    assert_eq!(global.mcq_count, 2);
+    assert_eq!(global.internalized, 2);
+
+    let breakdown = get_subject_breakdown(&conn).unwrap();
+    assert_eq!(breakdown[0].subject, "ELECS");
+    let sub_prog = get_subject_progress(&conn).unwrap();
+    assert_eq!(sub_prog[0].subject, "ELECS");
+    let dash = get_dashboard_stats(&conn).unwrap();
+    assert_eq!(dash.total_studied, 1);
+    let trend = get_accuracy_trend_all(&conn, None).unwrap();
+    assert!(!trend.is_empty());
+
+    // Exam sessions
+    let sess_id = save_exam_session(
+        &conn,
+        &SaveExamSessionInput {
+            id: None,
+            topic_id: Some("topic-elecs-1".into()),
+            mode: "timed".into(),
+            started_at: None,
+            finished_at: None,
+            score: 8,
+            total: 10,
+            answers: Some("{}".into()),
+        },
+    )
+    .unwrap();
+    let sessions = get_exam_sessions(&conn, 10).unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].id, sess_id);
+
+    // Update deck + delete one card
+    update_deck_with_cards(
+        &mut conn,
+        &UpdateDeckPayload {
+            deck_id: "topic-elecs-1".into(),
+            title: "Semiconductors Updated".into(),
+            subject: "Electronics Engineering".into(),
+            description: "Updated".into(),
+            tags: "[]".into(),
+            folder_name: "Core".into(),
+            folder_id: None,
+            scope: Some("study".into()),
+            default_tos_topic_id: None,
+            cards: vec![CardInput {
+                id: "c-mcq-1".into(),
+                card_type: "mcq".into(),
+                data: r#"{"question":"What is a diode?","choices":["Semiconductor","Resistor","Inductor","Capacitor"],"answer":0}"#.into(),
+                is_custom: None,
+                is_new: Some(false),
+                tos_topic_id: Some("ELECS-1.1".into()),
+            }],
+            deleted_card_ids: vec!["c-fc-1".into()],
+        },
+    )
+    .unwrap();
+
+    delete_topic(&mut conn, "topic-elecs-1").unwrap();
+    assert_eq!(get_topics_with_card_counts(&conn).unwrap().len(), 0);
+}
+
+#[test]
+fn analytics_and_deck_transfer_parity() {
+    let mut conn = open_in_memory().unwrap();
+    seed_sample_deck(&mut conn);
+
+    let cov = get_content_coverage(&conn).unwrap();
+    assert_eq!(cov["ELECS"].topics, 1);
+    assert_eq!(cov["ELECS"].cards, 3);
+
+    let qlen = get_question_length_distribution(&conn).unwrap();
+    assert_eq!(qlen.len(), 2);
+
+    let pos = get_answer_position_counts(&conn).unwrap();
+    assert_eq!(pos[0].count, 1);
+    assert_eq!(pos[1].count, 1);
+
+    let pos_sub = get_answer_position_by_subject(&conn).unwrap();
+    assert!(pos_sub.iter().any(|r| r.subject == "ELECS" && r.position == Some(0) && r.count == 1));
+
+    let matrix = get_tos_coverage_matrix(&conn).unwrap();
+    assert_eq!(matrix.total_cards, 3);
+    assert_eq!(matrix.total_classified, 3);
+
+    let paged = get_cards_by_tos_topic(
+        &conn,
+        &GetCardsByTosTopicInput {
+            tos_topic_id: Some("ELECS-1.1".into()),
+            subject: Some("ELECS".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(paged.total, 2);
+
+    let rt = get_response_time_distribution(&conn).unwrap();
+    assert!(rt.contains_key("learn"));
+    assert!(rt.contains_key("flashcard"));
+
+    // Export -> Analyze (identical) -> Modify -> Import (copy)
+    let catalog = get_deck_catalog(&conn).unwrap();
+    assert_eq!(catalog[0].mcq, 2);
+    let mut exported = build_deck_export(&conn, None, None).unwrap();
+    let analysis = analyze_import(&conn, &exported).unwrap();
+    assert_eq!(analysis[0].status, ImportStatus::Identical);
+
+    exported.cards.pop();
+    let analysis2 = analyze_import(&conn, &exported).unwrap();
+    assert_eq!(analysis2[0].status, ImportStatus::Conflict);
+
+    let mut resolutions = HashMap::new();
+    resolutions.insert("topic-elecs-1".to_string(), Resolution::Copy);
+    let (_msg, summary) = import_decks(&mut conn, &exported, None, Some(&resolutions)).unwrap();
+    assert_eq!(summary.copied, 1);
+    assert_eq!(get_topics_with_card_counts(&conn).unwrap().len(), 2);
+}
+
+#[test]
+fn gauntlet_engine_full_lifecycle() {
+    let mut conn = open_in_memory().unwrap();
+    seed_sample_deck(&mut conn);
+
+    // Calculation MCQ auto-excluded unless allowSolutions=true
+    let pool = get_pool_sizes(&conn, &PoolSizesOptions::default()).unwrap();
+    assert_eq!(pool["ELECS"], 1);
+    let pool_all = get_pool_sizes(
+        &conn,
+        &PoolSizesOptions {
+            allow_solutions: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(pool_all["ELECS"], 2);
+
+    let excluded = get_excluded_gauntlet_questions(&conn, &ExcludedQuestionsOptions::default()).unwrap();
+    assert_eq!(excluded.auto_excluded_count, 1);
+    assert_eq!(excluded.cards[0].id, "c-mcq-calc");
+
+    // Reinsert whitelists the calculation card
+    reinsert_questions(&mut conn, &["c-mcq-calc".into()]).unwrap();
+    let pool_after_reinsert = get_pool_sizes(&conn, &PoolSizesOptions::default()).unwrap();
+    assert_eq!(pool_after_reinsert["ELECS"], 2);
+
+    // Flagging excludes it again
+    flag_question(&conn, "c-mcq-calc", Some("Too long")).unwrap();
+    assert_eq!(get_pool_sizes(&conn, &PoolSizesOptions::default()).unwrap()["ELECS"], 1);
+    unflag_question(&conn, "c-mcq-calc").unwrap();
+    assert_eq!(get_pool_sizes(&conn, &PoolSizesOptions::default()).unwrap()["ELECS"], 2);
+
+    // Sample & Save a rated run
+    let sampled = sample_questions(&conn, "ELECS", 2, &[], false, None, None, "all").unwrap();
+    assert_eq!(sampled.len(), 2);
+
+    let mut ratings_after = HashMap::new();
+    ratings_after.insert(
+        "ELECS".to_string(),
+        RatingEntryInput {
+            rating: 540.0,
+            answers: 3,
+        },
+    );
+
+    save_run(
+        &mut conn,
+        &GauntletRunInput {
+            id: "run-1".into(),
+            started_at: 1_766_620_000_000,
+            ended_at: 1_766_620_030_000,
+            mode: "survival".into(),
+            config: None,
+            rated: true,
+            score: 120,
+            answered: 3,
+            correct: 1,
+            wrong: 2,
+            skipped: 0,
+            best_streak: 1,
+            duration_ms: 30_000,
+            end_reason: "lives".into(),
+            ratings_before: None,
+            ratings_after: Some(ratings_after),
+            subject_breakdown: None,
+            answers: vec![
+                GauntletAnswerInput {
+                    seq: 0,
+                    card_id: "c-mcq-1".into(),
+                    subject: "ELECS".into(),
+                    chosen: Some(0),
+                    answer_index: 0,
+                    outcome: "correct".into(),
+                    time_ms: 3000,
+                    par_ms: 10000,
+                    points: 100,
+                    streak_after: 1,
+                    choices: vec!["A".into(), "B".into()],
+                    answered_at: 1_766_620_005_000,
+                },
+                GauntletAnswerInput {
+                    seq: 1,
+                    card_id: "c-mcq-1".into(),
+                    subject: "ELECS".into(),
+                    chosen: Some(1),
+                    answer_index: 0,
+                    outcome: "wrong".into(),
+                    time_ms: 2000,
+                    par_ms: 10000,
+                    points: 0,
+                    streak_after: 0,
+                    choices: vec!["A".into(), "B".into()],
+                    answered_at: 1_766_620_010_000,
+                },
+                GauntletAnswerInput {
+                    seq: 2,
+                    card_id: "c-mcq-1".into(),
+                    subject: "ELECS".into(),
+                    chosen: Some(2),
+                    answer_index: 0,
+                    outcome: "wrong".into(),
+                    time_ms: 2000,
+                    par_ms: 10000,
+                    points: 0,
+                    streak_after: 0,
+                    choices: vec!["A".into(), "B".into()],
+                    answered_at: 1_766_620_015_000,
+                },
+            ],
+        },
+    )
+    .unwrap();
+
+    assert_eq!(get_runs(&conn, 10, 0).unwrap().len(), 1);
+    assert_eq!(get_run_answers(&conn, "run-1").unwrap().len(), 3);
+    assert_eq!(get_ratings(&conn).unwrap()[0].rating, 540.0);
+
+    let weak = get_weak_tos_topics(&conn, Some("ELECS"), 5, None, "accuracy", "gauntlet").unwrap();
+    assert_eq!(weak.len(), 1);
+    assert_eq!(weak[0].tos_topic_id, "ELECS-1.1");
+
+    let perf = get_tos_topic_performance_stats(&conn, Some("ELECS"), "gauntlet", "code").unwrap();
+    assert_eq!(perf.len(), 2);
+
+    let bonus = reward_review_elo(&mut conn, "ELECS", 4).unwrap();
+    assert_eq!(bonus.gained, 2.0);
+    assert_eq!(bonus.new_rating, 542.0);
+
+    let eda = get_gauntlet_eda_stats(&conn).unwrap();
+    assert_eq!(eda.endurance.total_runs, 1);
+    assert_eq!(eda.endurance.total_answers, 3);
+}
+
+#[test]
+fn config_images_and_backup_export_work() {
+    use ecengine_core::{
+        config::{ConfigStore, SettingsPatch},
+        export::{export_database_and_images, export_deck_to_text_content, reset_progress},
+        images::{save_image, ImageIndex},
+    };
+    use image::{Rgb, RgbImage};
+    use tempfile::TempDir;
+
+    let tmp = TempDir::new().unwrap();
+    let cfg = ConfigStore::new(tmp.path().join("userdata"));
+
+    assert!(cfg.resolve_groq_api_key().is_none() || std::env::var("GROQ_API_KEY").is_ok());
+    cfg.set_api_key("gsk_test_123").unwrap();
+    assert_eq!(cfg.resolve_groq_api_key().as_deref(), Some("gsk_test_123"));
+
+    cfg.update_settings(&SettingsPatch {
+        katex_scale: Some(1.15),
+        sidebar_collapsed: Some(true),
+        ..Default::default()
+    })
+    .unwrap();
+    let pub_settings = cfg.get_public_settings();
+    assert_eq!(pub_settings.katex_scale, Some(1.15));
+    assert_eq!(pub_settings.sidebar_collapsed, Some(true));
+
+    // Create a 1600x800 PNG and confirm save_image resizes to <= 1280px WebP
+    let src_png = tmp.path().join("Sample Diagram.png");
+    let img = RgbImage::from_pixel(1600, 800, Rgb([0, 255, 65]));
+    img.save(&src_png).unwrap();
+
+    let images_dir = cfg.resolve_images_path();
+    let idx = ImageIndex::new();
+    let saved_name = save_image(&src_png, &images_dir, Some(&idx)).unwrap();
+    assert!(saved_name.ends_with(".webp"));
+
+    // Case-insensitive lookup (simulating lowercased URL host)
+    let resolved = idx
+        .resolve_safe_path(&images_dir, &saved_name.to_lowercase())
+        .unwrap()
+        .expect("case-insensitive lookup failed");
+    assert!(resolved.exists());
+
+    // Path traversal blocked
+    assert!(idx.resolve_safe_path(&images_dir, "../config.json").is_err());
+
+    // Text export + online SQLite backup + store-mode zip
+    let mut conn = open_in_memory().unwrap();
+    seed_sample_deck(&mut conn);
+    let txt = export_deck_to_text_content(&conn, "topic-elecs-1").unwrap();
+    assert!(txt.contains("Q: What is a diode?"));
+    assert!(txt.contains("ANS: A"));
+
+    let export_dir = tmp.path().join("backup-out");
+    export_database_and_images(&conn, &images_dir, &export_dir).unwrap();
+    assert!(export_dir.join("ecengine.sqlite").exists());
+    assert!(export_dir.join("ece-images.zip").exists());
+
+    // Verify exported zip contains the webp file
+    let zf = std::fs::File::open(export_dir.join("ece-images.zip")).unwrap();
+    let mut archive = zip::ZipArchive::new(zf).unwrap();
+    assert_eq!(archive.len(), 1);
+    assert_eq!(archive.by_index(0).unwrap().name(), saved_name);
+
+    reset_progress(&mut conn, None).unwrap();
+}
+
+#[test]
+fn real_db_compatibility_and_timings() {
+    use ecengine_core::db::{get_flashcard_schedule, open_database};
+    use std::path::Path;
+    use std::time::Instant;
+    use tempfile::TempDir;
+
+    let Ok(real_path) = std::env::var("ECENGINE_REAL_DB") else {
+        return;
+    };
+    let src = Path::new(&real_path);
+    assert!(src.exists(), "ECENGINE_REAL_DB does not exist: {real_path}");
+
+    let tmp = TempDir::new().unwrap();
+    let copy_path = tmp.path().join("ecengine_copy.sqlite");
+    std::fs::copy(src, &copy_path).unwrap();
+
+    let t0 = Instant::now();
+    let conn = open_database(&copy_path).unwrap();
+    let open_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    let t1 = Instant::now();
+    let global = get_global_stats(&conn).unwrap();
+    let global_ms = t1.elapsed().as_secs_f64() * 1000.0;
+
+    let t2 = Instant::now();
+    let topics = get_topics_with_card_counts(&conn).unwrap();
+    let topics_ms = t2.elapsed().as_secs_f64() * 1000.0;
+
+    let t3 = Instant::now();
+    let mastery = get_formula_mastery(&conn).unwrap();
+    let mastery_ms = t3.elapsed().as_secs_f64() * 1000.0;
+
+    let t4 = Instant::now();
+    let tos = get_tos_coverage_matrix(&conn).unwrap();
+    let tos_ms = t4.elapsed().as_secs_f64() * 1000.0;
+
+    let t5 = Instant::now();
+    let pool = get_pool_sizes(&conn, &PoolSizesOptions::default()).unwrap();
+    let pool_ms = t5.elapsed().as_secs_f64() * 1000.0;
+
+    let t6 = Instant::now();
+    let eda = get_gauntlet_eda_stats(&conn).unwrap();
+    let eda_ms = t6.elapsed().as_secs_f64() * 1000.0;
+
+    let t7 = Instant::now();
+    let sched = get_flashcard_schedule(&conn, None).unwrap();
+    let sched_ms = t7.elapsed().as_secs_f64() * 1000.0;
+
+    let t8 = Instant::now();
+    let excluded = get_excluded_gauntlet_questions(&conn, &ExcludedQuestionsOptions::default()).unwrap();
+    let excluded_ms = t8.elapsed().as_secs_f64() * 1000.0;
+
+    // Verify ALL 5 Dashboard queries (including REAL time_spent in study_activity!)
+    let activity = ecengine_core::progress::get_activity_history(&conn).unwrap();
+    let dash = get_dashboard_stats(&conn).unwrap();
+    let breakdown = get_subject_breakdown(&conn).unwrap();
+    let sub_prog = get_subject_progress(&conn).unwrap();
+    assert!(!activity.is_empty(), "expected non-empty study_activity on real DB");
+    assert!(dash.total_studied > 0 || global.mcq_answered > 0);
+    assert!(!breakdown.is_empty());
+    assert!(!sub_prog.is_empty());
+
+    // Also verify read-only Electron LevelDB localStorage importer on real userData dir
+    if let Some(user_data_dir) = src.parent() {
+        let imported = ecengine_core::electron_storage::read_electron_local_storage(user_data_dir).unwrap();
+        println!(
+            "[Electron LevelDB Import] keys={} has_checklist={} has_bookmarks={}",
+            imported.len(),
+            imported.keys().any(|k| k.starts_with("tos_checklist_")),
+            imported.contains_key("bookmarkedIds"),
+        );
+        assert!(!imported.is_empty(), "expected Electron localStorage keys to be imported");
+    }
+
+    println!(
+        "\n[Real DB Verification] decks={} cards={} mcqs={} flashcards={} gauntlet_runs={} excluded={} activity_days={}",
+        global.total_decks, global.total_cards, global.mcq_count, global.flashcard_count, eda.endurance.total_runs, excluded.total_excluded_count, activity.len()
+    );
+    println!(
+        "[Timings ms] open={open_ms:.2} global={global_ms:.2} topics={topics_ms:.2} mastery={mastery_ms:.2} tos={tos_ms:.2} pool={pool_ms:.2} eda={eda_ms:.2} sched={sched_ms:.2} excluded={excluded_ms:.2}"
+    );
+    assert_eq!(topics.len() as i64, global.total_decks);
+    assert!(mastery.len() <= topics.len());
+    assert_eq!(tos.total_cards, global.total_cards);
+    assert_eq!(pool.len(), 4);
+    assert_eq!(sched.days.len(), 7);
+}

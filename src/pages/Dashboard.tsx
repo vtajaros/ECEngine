@@ -47,13 +47,33 @@ export default function Dashboard() {
     return Array.from(yearSet).sort((a, b) => a - b)
   }, [history])
 
-  const [examDate, setExamDate] = useState('2026-10-16')
-  const [preboardDate, setPreboardDate] = useState<string | null>(null)
+  const [examDate, setExamDate] = useState(() => {
+    try {
+      return localStorage.getItem('ecengine:cached-exam-date') || '2027-04-17'
+    } catch {
+      return '2027-04-17'
+    }
+  })
+  const [preboardDate, setPreboardDate] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem('ecengine:cached-preboard-date') || null
+    } catch {
+      return null
+    }
+  })
 
   useEffect(() => {
     window.electron.config.getSettings().then((settings) => {
-      if (settings.examDate) setExamDate(settings.examDate)
-      setPreboardDate(settings.preboardDate ?? null)
+      if (settings.examDate) {
+        setExamDate(settings.examDate)
+        try { localStorage.setItem('ecengine:cached-exam-date', settings.examDate) } catch {}
+      }
+      const pb = settings.preboardDate ?? null
+      setPreboardDate(pb)
+      try {
+        if (pb) localStorage.setItem('ecengine:cached-preboard-date', pb)
+        else localStorage.removeItem('ecengine:cached-preboard-date')
+      } catch {}
     }).catch(err => console.error('Failed to load settings', err))
   }, [])
 

@@ -74,7 +74,7 @@ const TopicAccordion: React.FC<TopicAccordionProps> = ({
       : topicPct >= 50 ? '#22c55e'
         : topicPct >= 25 ? '#f59e0b'
           : topicPct > 0 ? '#ef4444'
-            : '#333'
+            : '#8a8a8a'
 
   return (
     <>
@@ -96,8 +96,8 @@ const TopicAccordion: React.FC<TopicAccordionProps> = ({
               className="font-['JetBrains_Mono'] text-[11px] font-bold px-2 py-0.5 rounded ml-1"
               style={{
                 color: pctColor,
-                background: topicPct > 0 ? pctColor + '18' : '#1a1a1a',
-                border: '1px solid ' + pctColor + '33',
+                background: topicPct > 0 ? pctColor + '18' : '#1f1f1f',
+                border: topicPct > 0 ? '1px solid ' + pctColor + '33' : '1px solid #3a3a3a',
               }}
             >
               {topicPct}%
