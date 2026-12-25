@@ -335,16 +335,11 @@ export const StudyCard = React.memo(function StudyCard({
             }}
           >
             {/* Bookmark */}
-            <div className="absolute top-5 right-5 z-10">
-              <Tooltip content="Bookmark" position="top">
-                <button
-                  onClick={(e) => { e.stopPropagation(); onBookmarkToggle(card.id) }}
-                  className="text-[#666] hover:text-[var(--accent-primary)] transition-colors"
-                >
-                  <Bookmark className={`w-6 h-6 ${isBookmarked ? 'fill-accent text-accent' : ''}`} />
-                </button>
-              </Tooltip>
-            </div>
+            <Tooltip content="Bookmark" position="top">
+              <button onClick={(e) => { e.stopPropagation(); onBookmarkToggle(card.id) }} className="absolute top-5 right-5 z-10 text-[#666] hover:text-[var(--accent-primary)] transition-colors">
+                <Bookmark className={`w-6 h-6 ${isBookmarked ? 'fill-accent text-accent' : ''}`} />
+              </button>
+            </Tooltip>
 
             {/* Card Label */}
             <div className="px-8 pt-6 pb-2">

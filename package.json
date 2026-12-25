@@ -9,12 +9,7 @@
   "main": "./out/main/index.js",
   "scripts": {
     "dev": "electron-vite dev",
-    "dev:vite": "vite",
     "build": "electron-vite build",
-    "build:vite": "vite build",
-    "tauri": "tauri",
-    "tauri:dev": "tauri dev",
-    "tauri:build": "tauri build",
     "preview": "electron-vite preview",
     "package": "npm run build && electron-builder",
     "package:win": "npm run build && electron-builder --win",
@@ -29,7 +24,6 @@
     "@dnd-kit/sortable": "^10.0.0",
     "@dnd-kit/utilities": "^3.2.2",
     "@tanstack/react-virtual": "^3.13.24",
-    "@tauri-apps/api": "^2.13.0",
     "archiver": "^7.0.1",
     "better-sqlite3": "^12.10.0",
     "clsx": "^2.1.1",
@@ -54,7 +48,6 @@
   "devDependencies": {
     "@electron/rebuild": "^4.0.4",
     "@tailwindcss/container-queries": "^0.1.1",
-    "@tauri-apps/cli": "^2.13.1",
     "@types/archiver": "^6.0.4",
     "@types/better-sqlite3": "^7.6.13",
     "@types/dompurify": "^3.0.5",

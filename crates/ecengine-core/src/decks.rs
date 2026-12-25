@@ -1039,3 +1039,109 @@ pub async fn classify_cards_batch(script_path: &Path, cards: &Value) -> Result<V
     let stdin_json = serde_json::to_string(cards)?;
     run_python_classifier(script_path, &["--stdin".to_string()], Some(&stdin_json)).await
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TosSubtopicDeckStat {
+    pub tos_topic_id: String,
+    pub card_count: i64,
+    pub mastery: f64,
+    pub bookmark_count: i64,
+}
+
+/// Aggregates MCQ card count, mastery %, and bookmark count per `cards.tos_topic_id`
+/// in a single indexed pass for LooksFam `TOS TOPICS` virtual decks.
+pub fn get_tos_subtopic_deck_stats(
+    conn: &Connection,
+    bookmarked_ids: &[String],
+) -> Result<HashMap<String, TosSubtopicDeckStat>> {
+    let bm_set: std::collections::HashSet<&str> =
+        bookmarked_ids.iter().map(String::as_str).collect();
+    let mut stmt = conn.prepare(
+        "SELECT c.id, c.tos_topic_id, COALESCE(p.correct_count, 0), COALESCE(p.total_count, 0)
+         FROM cards c
+         LEFT JOIN progress p ON p.card_id = c.id
+         WHERE c.type = 'mcq' AND c.tos_topic_id IS NOT NULL AND c.tos_topic_id != ''",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, i64>(2)?,
+            r.get::<_, i64>(3)?,
+        ))
+    })?;
+
+    // (total_cards, mastered_cards, bookmarked_cards)
+    let mut acc: HashMap<String, (i64, i64, i64)> = HashMap::new();
+    for row in rows {
+        let (cid, tid, correct, total) = row?;
+        let entry = acc.entry(tid).or_insert((0, 0, 0));
+        entry.0 += 1;
+        if total > 0 && correct > 0 {
+            entry.1 += 1;
+        }
+        if bm_set.contains(cid.as_str()) {
+            entry.2 += 1;
+        }
+    }
+
+    let mut out = HashMap::with_capacity(acc.len());
+    for (tid, (cnt, mastered, bm)) in acc {
+        let mastery = if cnt > 0 {
+            (mastered as f64 / cnt as f64) * 100.0
+        } else {
+            0.0
+        };
+        out.insert(
+            tid.clone(),
+            TosSubtopicDeckStat {
+                tos_topic_id: tid,
+                card_count: cnt,
+                mastery,
+                bookmark_count: bm,
+            },
+        );
+    }
+    Ok(out)
+}
+
+/// Fetches all MCQ cards tagged with a specific PRC `tos_topic_id` (or prefix if `.0`).
+pub fn get_cards_by_tos_id(conn: &Connection, tos_topic_id: &str) -> Result<Vec<CardRow>> {
+    let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<CardRow> {
+        Ok(CardRow {
+            id: r.get(0)?,
+            topic_id: r.get(1)?,
+            card_type: r.get(2)?,
+            data: r.get(3)?,
+            difficulty: r.get(4)?,
+            tags: r.get(5)?,
+            is_custom: r.get(6)?,
+            order_index: r.get(7)?,
+            created_at: r.get(8)?,
+            tos_topic_id: r.get(9)?,
+        })
+    };
+
+    if let Some(prefix) = tos_topic_id.strip_suffix(".0") {
+        let like_pat = format!("{prefix}.%");
+        let mut stmt = conn.prepare(
+            "SELECT id, topic_id, type, data, difficulty, tags, is_custom, order_index, created_at, tos_topic_id
+             FROM cards
+             WHERE type = 'mcq' AND (tos_topic_id = ?1 OR tos_topic_id LIKE ?2)
+             ORDER BY topic_id ASC, order_index ASC",
+        )?;
+        let rows = stmt.query_map(params![tos_topic_id, like_pat], map_row)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    } else {
+        let mut stmt = conn.prepare(
+            "SELECT id, topic_id, type, data, difficulty, tags, is_custom, order_index, created_at, tos_topic_id
+             FROM cards
+             WHERE type = 'mcq' AND tos_topic_id = ?1
+             ORDER BY topic_id ASC, order_index ASC",
+        )?;
+        let rows = stmt.query_map(params![tos_topic_id], map_row)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+}

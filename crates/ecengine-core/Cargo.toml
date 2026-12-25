@@ -20,3 +20,9 @@ webp = "0.3"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rusty-leveldb = "3"
+mitex = "0.2"
+typst = "0.15"
+typst-layout = "0.15"
+typst-svg = "0.15"
+typst-pdf = "0.15"
+typst-assets = { version = "0.15", features = ["fonts"] }

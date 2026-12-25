@@ -2,7 +2,7 @@
 resolver = "2"
 members = [
     "crates/ecengine-core",
-    "src-tauri",
+    "crates/ecengine-app",
 ]
 
 [workspace.package]

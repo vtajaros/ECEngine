@@ -432,21 +432,6 @@ const FormulaItem = React.memo(function FormulaItem({ index, card, onZoom }: For
 export default function PrintView() {
 
   const controls = window.electron.windowControls
-  const [hideWindowControls, setHideWindowControls] = useState<boolean>(() => {
-    try {
-      return typeof localStorage !== 'undefined' && localStorage?.getItem?.('ecengine:window-controls-hidden') === 'true'
-    } catch {
-      return false
-    }
-  })
-
-  useEffect(() => {
-    window.electron?.config?.getSettings?.().then((s) => {
-      const mode = s.windowControlsMode ?? 'auto'
-      const shouldHide = mode === 'hide' || (mode === 'auto' && Boolean(s.windowControlsAutoHide))
-      setHideWindowControls(shouldHide)
-    }).catch(() => {})
-  }, [])
   const [searchParams] = useSearchParams()
 
   const topicId = searchParams.get('id') ?? searchParams.get('topicId') ?? ''
@@ -989,7 +974,7 @@ export default function PrintView() {
       </div>
 
       {/* Right Side: Window Controls */}
-      {controls && !hideWindowControls && <WindowControls />}
+      {controls && <WindowControls />}
     </div>
   )
 

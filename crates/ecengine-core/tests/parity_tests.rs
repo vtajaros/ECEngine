@@ -546,6 +546,44 @@ fn real_db_compatibility_and_timings() {
     println!(
         "[Timings ms] open={open_ms:.2} global={global_ms:.2} topics={topics_ms:.2} mastery={mastery_ms:.2} tos={tos_ms:.2} pool={pool_ms:.2} eda={eda_ms:.2} sched={sched_ms:.2} excluded={excluded_ms:.2}"
     );
+    // Verify ALL real formula cards compile through Typst + MiTeX without falling back
+    let mut stmt = conn
+        .prepare("SELECT data FROM cards WHERE type = 'formula'")
+        .unwrap();
+    let formula_rows: Vec<String> = stmt
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .filter_map(|r| r.ok())
+        .collect();
+    let mut typst_ok = 0usize;
+    let mut typst_failed = Vec::new();
+    let t_math = Instant::now();
+    for raw in &formula_rows {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) {
+            if let Some(latex) = v.get("latex").and_then(|x| x.as_str()).filter(|s| !s.trim().is_empty()) {
+                if ecengine_core::math::compile_typst_math_svg(latex, 24.0, "#EEF2F5").is_some() {
+                    typst_ok += 1;
+                } else {
+                    typst_failed.push(latex.to_string());
+                }
+            }
+        }
+    }
+    let math_ms = t_math.elapsed().as_secs_f64() * 1000.0;
+    println!(
+        "[Typst+MiTeX Real Formulas] ok={typst_ok} failed={} total_ms={math_ms:.1}",
+        typst_failed.len()
+    );
+    if !typst_failed.is_empty() {
+        for f in &typst_failed {
+            println!("  FAILED LATEX: {f}");
+        }
+    }
+    assert!(
+        typst_failed.is_empty(),
+        "Some real formulas failed Typst+MiTeX compilation: {typst_failed:?}"
+    );
+
     assert_eq!(topics.len() as i64, global.total_decks);
     assert!(mastery.len() <= topics.len());
     assert_eq!(tos.total_cards, global.total_cards);

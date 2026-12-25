@@ -2,8 +2,6 @@ node_modules/
 out/
 dist/
 target/
-src-tauri/target/
-src-tauri/gen/schemas/
 *.sqlite
 *.db
 .DS_Store

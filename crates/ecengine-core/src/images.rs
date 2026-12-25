@@ -172,3 +172,24 @@ pub fn mime_type_for_path(path: &Path) -> &'static str {
         _ => "image/webp",
     }
 }
+
+/// Reads an image's intrinsic `(width, height)` from its file header (cached in memory)
+/// so native UIs can reserve exact aspect-ratio-preserving bounds without overflow.
+pub fn read_image_dimensions(path: &Path) -> Option<(u32, u32)> {
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (u32, u32)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(&dims) = guard.get(path) {
+            return Some(dims);
+        }
+    }
+    let dims = image::image_dimensions(path).ok()?;
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() > 1024 {
+            guard.clear();
+        }
+        guard.insert(path.to_path_buf(), dims);
+    }
+    Some(dims)
+}

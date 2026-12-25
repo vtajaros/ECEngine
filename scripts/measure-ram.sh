@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Measures exact total RSS memory (MB) of running ECEngine processes
-# (either Tauri/WebKitGTK or Electron/Chromium).
+# (pure-Rust GPUI native app vs Electron/Chromium).
 set -euo pipefail
 
 sum_rss_mb() {
@@ -27,5 +27,5 @@ sum_rss_mb() {
   printf "  ==> TOTAL (%d procs): %.1f MB RSS\n\n" "$count" "$(awk "BEGIN {printf \"%.1f\", $total_kb/1024}")"
 }
 
-sum_rss_mb "ecengine-desktop|WebKitWebProcess|WebKitNetworkProcess|WebKitGPUProcess" "Tauri + WebKitGTK"
+sum_rss_mb "ecengine-app" "Pure Native Rust (GPUI)"
 sum_rss_mb "ecengine.*electron|electron.*ecengine|/ECEngine/out/main" "Electron + Chromium"

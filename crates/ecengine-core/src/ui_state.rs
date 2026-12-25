@@ -1,0 +1,185 @@
+use crate::electron_storage::read_electron_local_storage;
+use crate::error::{CoreError, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use tempfile::NamedTempFile;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UiState {
+    #[serde(default)]
+    pub bookmarked_ids: HashSet<String>,
+    #[serde(default)]
+    pub tts_enabled: bool,
+    #[serde(default)]
+    pub tts_piper_model_path: Option<String>,
+    #[serde(default)]
+    pub flashcards_include_mcq: bool,
+    #[serde(default = "default_true")]
+    pub learn_shuffle_questions: bool,
+    #[serde(default = "default_true")]
+    pub learn_shuffle_choices: bool,
+    #[serde(default)]
+    pub sidebar_collapsed: bool,
+    #[serde(default = "default_true")]
+    pub sound_enabled: bool,
+    #[serde(default = "default_true")]
+    pub custom_wrong_sound: bool,
+    #[serde(default = "default_true")]
+    pub ambient_backdrop: bool,
+    #[serde(default)]
+    pub checklist_reviewed: HashMap<String, bool>,
+    #[serde(default)]
+    pub checklist_refresher: HashMap<String, bool>,
+    #[serde(default)]
+    pub checklist_self_review: HashMap<String, bool>,
+    #[serde(default)]
+    pub electron_migrated: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for UiState {
+    fn default() -> Self {
+        Self {
+            bookmarked_ids: HashSet::new(),
+            tts_enabled: false,
+            tts_piper_model_path: None,
+            flashcards_include_mcq: false,
+            learn_shuffle_questions: true,
+            learn_shuffle_choices: true,
+            sidebar_collapsed: false,
+            sound_enabled: true,
+            custom_wrong_sound: true,
+            ambient_backdrop: true,
+            checklist_reviewed: HashMap::new(),
+            checklist_refresher: HashMap::new(),
+            checklist_self_review: HashMap::new(),
+            electron_migrated: false,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct UiStateStore {
+    user_data_dir: PathBuf,
+    state: Arc<Mutex<UiState>>,
+}
+
+impl UiStateStore {
+    pub fn new(user_data_dir: PathBuf) -> Self {
+        let _ = std::fs::create_dir_all(&user_data_dir);
+        let path = user_data_dir.join("ui_state.json");
+        let mut loaded = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<UiState>(&raw).ok())
+            .unwrap_or_default();
+
+        let store = Self {
+            user_data_dir: user_data_dir.clone(),
+            state: Arc::new(Mutex::new(loaded.clone())),
+        };
+
+        if !loaded.electron_migrated {
+            if let Ok(legacy) = read_electron_local_storage(&user_data_dir) {
+                if !legacy.is_empty() {
+                    if let Some(raw) = legacy.get("bookmarkedIds") {
+                        if let Ok(ids) = serde_json::from_str::<Vec<String>>(raw) {
+                            loaded.bookmarked_ids.extend(ids);
+                        }
+                    }
+                    if let Some(v) = legacy.get("ecengine:tts:enabled") {
+                        loaded.tts_enabled = v == "true";
+                    }
+                    if let Some(v) = legacy.get("ecengine:tts:piperModelPath") {
+                        if !v.trim().is_empty() {
+                            loaded.tts_piper_model_path = Some(v.trim().to_string());
+                        }
+                    }
+                    if let Some(v) = legacy.get("ecengine:flashcards:includeMCQ") {
+                        loaded.flashcards_include_mcq = v == "true";
+                    }
+                    if let Some(v) = legacy.get("ecengine:sidebar-collapsed") {
+                        loaded.sidebar_collapsed = v == "true";
+                    }
+                    if let Some(v) = legacy.get("ecengine:wrongSound:enabled") {
+                        loaded.custom_wrong_sound = v != "false";
+                    }
+                    if let Some(raw) = legacy.get("tos_checklist_reviewed_v1") {
+                        if let Ok(m) = serde_json::from_str::<HashMap<String, bool>>(raw) {
+                            loaded.checklist_reviewed = m;
+                        }
+                    }
+                    if let Some(raw) = legacy.get("tos_checklist_refresher_v1") {
+                        if let Ok(m) = serde_json::from_str::<HashMap<String, bool>>(raw) {
+                            loaded.checklist_refresher = m;
+                        }
+                    }
+                    if let Some(raw) = legacy.get("tos_checklist_selfReview_v1") {
+                        if let Ok(m) = serde_json::from_str::<HashMap<String, bool>>(raw) {
+                            loaded.checklist_self_review = m;
+                        }
+                    }
+                }
+            }
+            loaded.electron_migrated = true;
+            *store.state.lock().unwrap() = loaded.clone();
+            let _ = store.write_atomic(&loaded);
+        }
+
+        store
+    }
+
+    pub fn path(&self) -> PathBuf {
+        self.user_data_dir.join("ui_state.json")
+    }
+
+    pub fn user_data_dir(&self) -> &Path {
+        &self.user_data_dir
+    }
+
+    fn write_atomic(&self, state: &UiState) -> Result<()> {
+        std::fs::create_dir_all(&self.user_data_dir)?;
+        let json = serde_json::to_string_pretty(state)?;
+        let mut tmp = NamedTempFile::new_in(&self.user_data_dir)?;
+        tmp.write_all(json.as_bytes())?;
+        tmp.flush()?;
+        tmp.persist(self.path())
+            .map_err(|e| CoreError::Io(e.error))?;
+        Ok(())
+    }
+
+    pub fn snapshot(&self) -> UiState {
+        self.state.lock().unwrap().clone()
+    }
+
+    pub fn update<F>(&self, f: F) -> Result<UiState>
+    where
+        F: FnOnce(&mut UiState),
+    {
+        let mut guard = self.state.lock().unwrap();
+        f(&mut guard);
+        let cloned = guard.clone();
+        self.write_atomic(&cloned)?;
+        Ok(cloned)
+    }
+
+    pub fn toggle_bookmark(&self, card_id: &str) -> Result<bool> {
+        let mut is_now_bookmarked = false;
+        self.update(|s| {
+            if s.bookmarked_ids.contains(card_id) {
+                s.bookmarked_ids.remove(card_id);
+                is_now_bookmarked = false;
+            } else {
+                s.bookmarked_ids.insert(card_id.to_string());
+                is_now_bookmarked = true;
+            }
+        })?;
+        Ok(is_now_bookmarked)
+    }
+}
