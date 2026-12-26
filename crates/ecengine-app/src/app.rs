@@ -191,6 +191,24 @@ impl EcEngineApp {
         app.reload_library();
         app.dashboard_refresh();
         app.editor_mark_clean(cx);
+        if let Ok(tab) = std::env::var("ECENGINE_START_TAB") {
+            match tab.to_ascii_lowercase().as_str() {
+                "looksfam" => app.perform_switch_nav(NavTab::LooksFam, cx),
+                "flashcards" => app.perform_switch_nav(NavTab::Flashcards, cx),
+                "formulas" => app.perform_switch_nav(NavTab::Formulas, cx),
+                "gauntlet" => app.perform_switch_nav(NavTab::Gauntlet, cx),
+                "analytics" => app.perform_switch_nav(NavTab::Analytics, cx),
+                "tos" => app.perform_switch_nav(NavTab::Tos, cx),
+                "checklist" => app.perform_switch_nav(NavTab::Checklist, cx),
+                "printview" => {
+                    app.perform_switch_nav(NavTab::LooksFam, cx);
+                    if let Some(d) = app.decks.first().cloned() {
+                        app.export_deck_pdf(&d.id, &d.name, cx);
+                    }
+                }
+                _ => {}
+            }
+        }
         app
     }
 

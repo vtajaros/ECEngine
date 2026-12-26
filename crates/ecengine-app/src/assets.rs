@@ -6,9 +6,9 @@ pub const APP_LOGO_PATH: &str = "ecengine_icon.png";
 const APP_LOGO_BYTES: &[u8] = include_bytes!("../assets/ecengine_icon_64.png");
 
 pub const FONT_JETBRAINS_REGULAR: &[u8] =
-    include_bytes!("../../../src/assets/fonts/jetbrains-mono-400.ttf");
+    include_bytes!("../assets/fonts/jetbrains-mono-400.ttf");
 pub const FONT_JETBRAINS_BOLD: &[u8] =
-    include_bytes!("../../../src/assets/fonts/jetbrains-mono-700.ttf");
+    include_bytes!("../assets/fonts/jetbrains-mono-700.ttf");
 
 pub const FONT_ORBITRON_REGULAR: &[u8] =
     include_bytes!("../assets/fonts/orbitron-400.ttf");

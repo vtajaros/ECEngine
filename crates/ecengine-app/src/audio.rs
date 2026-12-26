@@ -11,11 +11,11 @@ use std::time::Duration;
 use rodio::source::{SineWave, Source, UniformSourceIterator};
 use rodio::{ChannelCount, Decoder, SampleRate};
 
-const SFX_PLUS_ONE: &[u8] = include_bytes!("../../../src/assets/sounds/plusone.mp3");
-const SFX_WRONG: &[u8] = include_bytes!("../../../src/assets/sounds/wrong.wav");
-const SFX_GAME_OVER: &[u8] = include_bytes!("../../../src/assets/sounds/gameover.mp3");
-const MUSIC_GAUNTLET_BG: &[u8] = include_bytes!("../../../src/assets/sounds/gauntletbg.mp3");
-const MUSIC_LOW_HEALTH: &[u8] = include_bytes!("../../../src/assets/sounds/lowhealth_quiet.mp3");
+const SFX_PLUS_ONE: &[u8] = include_bytes!("../assets/sounds/plusone.mp3");
+const SFX_WRONG: &[u8] = include_bytes!("../assets/sounds/wrong.wav");
+const SFX_GAME_OVER: &[u8] = include_bytes!("../assets/sounds/gameover.mp3");
+const MUSIC_GAUNTLET_BG: &[u8] = include_bytes!("../assets/sounds/gauntletbg.mp3");
+const MUSIC_LOW_HEALTH: &[u8] = include_bytes!("../assets/sounds/lowhealth_quiet.mp3");
 
 #[derive(Debug, Clone, Copy)]
 pub enum SoundCue {

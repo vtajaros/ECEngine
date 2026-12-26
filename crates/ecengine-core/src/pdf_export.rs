@@ -143,8 +143,8 @@ const APP_PDF_FONTS: &[&[u8]] = &[
     include_bytes!("../../ecengine-app/assets/fonts/orbitron-400.ttf"),
     include_bytes!("../../ecengine-app/assets/fonts/orbitron-700.ttf"),
     include_bytes!("../../ecengine-app/assets/fonts/orbitron-900.ttf"),
-    include_bytes!("../../../src/assets/fonts/jetbrains-mono-400.ttf"),
-    include_bytes!("../../../src/assets/fonts/jetbrains-mono-700.ttf"),
+    include_bytes!("../../ecengine-app/assets/fonts/jetbrains-mono-400.ttf"),
+    include_bytes!("../../ecengine-app/assets/fonts/jetbrains-mono-700.ttf"),
 ];
 
 struct PdfEnv {
