@@ -14,16 +14,27 @@ use gpui::{px, size, AppContext, Bounds, WindowBounds, WindowOptions};
 use gpui_component::Root;
 
 use crate::app::EcEngineApp;
-use crate::assets::{EcEngineAssets, FONT_JETBRAINS_BOLD, FONT_JETBRAINS_REGULAR};
+use crate::assets::{
+    EcEngineAssets, FONT_JETBRAINS_BOLD, FONT_JETBRAINS_REGULAR, FONT_ORBITRON_BLACK,
+    FONT_ORBITRON_BOLD, FONT_ORBITRON_REGULAR, FONT_RAJDHANI_BOLD, FONT_RAJDHANI_MEDIUM,
+    FONT_RAJDHANI_REGULAR, FONT_RAJDHANI_SEMIBOLD,
+};
 
 fn main() {
     gpui_platform::application()
         .with_assets(EcEngineAssets)
         .run(|cx| {
-            // Load bundled JetBrains Mono fonts into GPUI's native text system.
+            // Load bundled Electron font stack (Orbitron, Rajdhani, JetBrains Mono) into GPUI.
             let _ = cx.text_system().add_fonts(vec![
                 Cow::Borrowed(FONT_JETBRAINS_REGULAR),
                 Cow::Borrowed(FONT_JETBRAINS_BOLD),
+                Cow::Borrowed(FONT_ORBITRON_REGULAR),
+                Cow::Borrowed(FONT_ORBITRON_BOLD),
+                Cow::Borrowed(FONT_ORBITRON_BLACK),
+                Cow::Borrowed(FONT_RAJDHANI_REGULAR),
+                Cow::Borrowed(FONT_RAJDHANI_MEDIUM),
+                Cow::Borrowed(FONT_RAJDHANI_SEMIBOLD),
+                Cow::Borrowed(FONT_RAJDHANI_BOLD),
             ]);
 
             gpui_component::init(cx);

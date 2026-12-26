@@ -132,11 +132,11 @@ impl ConfigStore {
     }
 
     pub fn get_config(&self) -> AppConfig {
-        self.state.lock().unwrap().clone()
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn resolve_zoom_index(&self) -> usize {
-        let cfg = self.state.lock().unwrap();
+        let cfg = self.state.lock().unwrap_or_else(|e| e.into_inner());
         cfg.zoom_index
             .filter(|&idx| idx < ZOOM_STEPS.len())
             .unwrap_or(DEFAULT_ZOOM_INDEX)
@@ -144,14 +144,14 @@ impl ConfigStore {
 
     pub fn set_zoom_index(&self, index: usize) -> Result<usize> {
         let clamped = index.min(ZOOM_STEPS.len() - 1);
-        let mut cfg = self.state.lock().unwrap();
+        let mut cfg = self.state.lock().unwrap_or_else(|e| e.into_inner());
         cfg.zoom_index = Some(clamped);
         self.write_atomic(&cfg)?;
         Ok(clamped)
     }
 
     pub fn resolve_groq_api_key(&self) -> Option<String> {
-        let cfg = self.state.lock().unwrap();
+        let cfg = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ref k) = cfg.groq_api_key {
             let trimmed = k.trim();
             if !trimmed.is_empty() {
@@ -166,7 +166,7 @@ impl ConfigStore {
 
     pub fn set_api_key(&self, key: &str) -> Result<()> {
         let trimmed = key.trim();
-        let mut cfg = self.state.lock().unwrap();
+        let mut cfg = self.state.lock().unwrap_or_else(|e| e.into_inner());
         cfg.groq_api_key = if trimmed.is_empty() {
             None
         } else {
@@ -176,7 +176,7 @@ impl ConfigStore {
     }
 
     pub fn get_public_settings(&self) -> PublicSettings {
-        let cfg = self.state.lock().unwrap();
+        let cfg = self.state.lock().unwrap_or_else(|e| e.into_inner());
         PublicSettings {
             exam_date: cfg.exam_date.clone(),
             preboard_date: cfg.preboard_date.clone(),
@@ -194,7 +194,7 @@ impl ConfigStore {
     }
 
     pub fn update_settings(&self, patch: &SettingsPatch) -> Result<()> {
-        let mut cfg = self.state.lock().unwrap();
+        let mut cfg = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ref v) = patch.exam_date {
             cfg.exam_date = Some(v.clone());
         }
@@ -220,7 +220,7 @@ impl ConfigStore {
     }
 
     pub fn resolve_images_path(&self) -> PathBuf {
-        let cfg = self.state.lock().unwrap();
+        let cfg = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ref p) = cfg.images_path {
             let trimmed = p.trim();
             if !trimmed.is_empty() {
@@ -238,7 +238,7 @@ impl ConfigStore {
 
     pub fn set_images_path(&self, path: &str) -> Result<Option<String>> {
         let trimmed = path.trim();
-        let mut cfg = self.state.lock().unwrap();
+        let mut cfg = self.state.lock().unwrap_or_else(|e| e.into_inner());
         cfg.images_path = if trimmed.is_empty() {
             None
         } else {
@@ -249,7 +249,7 @@ impl ConfigStore {
     }
 
     pub fn resolve_db_path(&self) -> PathBuf {
-        let cfg = self.state.lock().unwrap();
+        let cfg = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ref p) = cfg.db_path {
             let trimmed = p.trim();
             if !trimmed.is_empty() {
@@ -261,7 +261,7 @@ impl ConfigStore {
 
     pub fn set_db_path(&self, path: &str) -> Result<Option<String>> {
         let trimmed = path.trim();
-        let mut cfg = self.state.lock().unwrap();
+        let mut cfg = self.state.lock().unwrap_or_else(|e| e.into_inner());
         cfg.db_path = if trimmed.is_empty() {
             None
         } else {

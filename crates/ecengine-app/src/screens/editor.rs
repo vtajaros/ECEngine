@@ -100,6 +100,8 @@ pub struct DraftCard {
     pub front: String,
     pub back: String,
     pub latex: String,
+    pub variables: String,
+    pub back_is_plain_text: bool,
     pub explanation: String,
     pub image_front: Option<String>,
     pub image_back: Option<String>,
@@ -118,6 +120,8 @@ impl DraftCard {
             front: String::new(),
             back: String::new(),
             latex: String::new(),
+            variables: String::new(),
+            back_is_plain_text: false,
             explanation: String::new(),
             image_front: None,
             image_back: None,
@@ -181,6 +185,8 @@ impl DraftCard {
                     "name": self.front.trim(),
                     "latex": self.latex.trim(),
                     "description": self.back.trim(),
+                    "variables": self.variables.trim(),
+                    "backIsPlainText": self.back_is_plain_text,
                     "explanation": self.explanation.trim(),
                 });
                 if let Some(ref p) = self.image_front {
@@ -244,6 +250,8 @@ pub struct EditorState {
     pub deleted_card_ids: Vec<String>,
     pub selected_idx: usize,
     pub delete_armed: bool,
+    pub clean_snapshot: String,
+    pub pending_reset_new: bool,
 
     // Paste Import Modal state
     pub paste_modal: Option<PasteImportKind>,
@@ -328,6 +336,8 @@ impl EditorState {
             deleted_card_ids: Vec::new(),
             selected_idx: 0,
             delete_armed: false,
+            clean_snapshot: String::new(),
+            pending_reset_new: false,
             paste_modal: None,
             paste_textarea,
             paste_show_guide: false,
@@ -445,8 +455,88 @@ impl EcEngineApp {
             .update(cx, |s, cx| s.set_value(card.explanation, window, cx));
     }
 
+    pub fn editor_snapshot(&self, cx: &Context<Self>) -> String {
+        let title = self.editor.title_input.read(cx).value().to_string();
+        let desc = self.editor.desc_input.read(cx).value().to_string();
+        let sel = self.editor.selected_idx;
+        let cards_snap: Vec<Value> = self
+            .editor
+            .cards
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let (q, ch, front, back, latex, expl) = if i == sel {
+                    (
+                        self.editor.question_input.read(cx).value().to_string(),
+                        [
+                            self.editor.choice_inputs[0].read(cx).value().to_string(),
+                            self.editor.choice_inputs[1].read(cx).value().to_string(),
+                            self.editor.choice_inputs[2].read(cx).value().to_string(),
+                            self.editor.choice_inputs[3].read(cx).value().to_string(),
+                        ],
+                        self.editor.front_input.read(cx).value().to_string(),
+                        self.editor.back_input.read(cx).value().to_string(),
+                        self.editor.latex_input.read(cx).value().to_string(),
+                        self.editor.explanation_input.read(cx).value().to_string(),
+                    )
+                } else {
+                    (
+                        c.question.clone(),
+                        c.choices.clone(),
+                        c.front.clone(),
+                        c.back.clone(),
+                        c.latex.clone(),
+                        c.explanation.clone(),
+                    )
+                };
+                json!({
+                    "id": c.id,
+                    "t": c.card_type,
+                    "q": q,
+                    "ch": ch,
+                    "a": c.answer_index,
+                    "f": front,
+                    "b": back,
+                    "l": latex,
+                    "v": c.variables,
+                    "pt": c.back_is_plain_text,
+                    "e": expl,
+                    "if": c.image_front,
+                    "ib": c.image_back,
+                    "tos": c.tos_topic_id,
+                })
+            })
+            .collect();
+
+        json!({
+            "edit_id": self.editor.edit_deck_id,
+            "mode": self.editor.set_mode.card_type(),
+            "title": title,
+            "desc": desc,
+            "subj": self.editor.subject,
+            "folder": self.editor.selected_folder_id,
+            "def_tos": self.editor.default_tos_topic_id,
+            "tags": self.editor.tags,
+            "del": self.editor.deleted_card_ids,
+            "cards": cards_snap,
+        })
+        .to_string()
+    }
+
+    pub fn editor_mark_clean(&mut self, cx: &Context<Self>) {
+        self.editor.clean_snapshot = self.editor_snapshot(cx);
+    }
+
+    pub fn editor_is_dirty(&self, cx: &Context<Self>) -> bool {
+        if self.editor.clean_snapshot.is_empty() {
+            return false;
+        }
+        self.editor_snapshot(cx) != self.editor.clean_snapshot
+    }
+
     pub fn editor_reset_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editor.edit_deck_id = None;
+        self.editor.pending_reset_new = false;
         self.editor.set_mode = EditorSetMode::Mcq;
         self.editor.subject = "ELECS".into();
         self.editor.selected_folder_id = None;
@@ -472,6 +562,7 @@ impl EcEngineApp {
         self.editor.cards = vec![DraftCard::new_of_type("mcq")];
         self.editor.selected_idx = 0;
         self.editor_sync_inputs_from_card(window, cx);
+        self.editor_mark_clean(cx);
         cx.notify();
     }
 
@@ -551,6 +642,15 @@ impl EcEngineApp {
                             .and_then(Value::as_str)
                             .unwrap_or("")
                             .to_string();
+                        d.variables = m
+                            .get("variables")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        d.back_is_plain_text = m
+                            .get("backIsPlainText")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
                         d.explanation = m
                             .get("explanation")
                             .and_then(Value::as_str)
@@ -620,6 +720,7 @@ impl EcEngineApp {
         });
 
         self.editor.edit_deck_id = Some(deck.id);
+        self.editor.pending_reset_new = false;
         self.editor.set_mode = detected_mode;
         self.editor.subject = deck.subject_code;
         self.editor.selected_folder_id = resolved_folder_id;
@@ -642,6 +743,7 @@ impl EcEngineApp {
         self.editor.cards = drafts;
         self.editor.selected_idx = 0;
         self.editor_sync_inputs_from_card(window, cx);
+        self.editor_mark_clean(cx);
         cx.notify();
     }
 
@@ -944,6 +1046,7 @@ impl EcEngineApp {
                     c.is_new = false;
                 }
                 self.editor.deleted_card_ids.clear();
+                self.editor_mark_clean(cx);
                 self.reload_library();
                 self.set_toast(format!("Saved deck \"{name}\""), false, cx);
             }
@@ -1498,7 +1601,7 @@ impl EcEngineApp {
                                         ),
                                 )
                                 .child(
-                                    // Section 3: Superscript & Subscript
+                                    // Section 3: Superscript & Subscript (all 6 Electron rows, real rendered previews)
                                     div()
                                         .flex()
                                         .flex_col()
@@ -1511,33 +1614,156 @@ impl EcEngineApp {
                                                 .gap(px(8.0))
                                                 .child(example_card("x^2", "x²"))
                                                 .child(example_card("10^{-8}", "10⁻⁸"))
-                                                .child(example_card("V_{BE}", "V_BE")),
+                                                .child(example_card("e^(v - u)", "e⁽ᵛ ⁻ ᵘ⁾"))
+                                                .child(example_card("R_L", "Rₗ"))
+                                                .child(example_card("f_(n + 1)", "f₍ₙ ₊ ₁₎"))
+                                                .child(
+                                                    div()
+                                                        .p(px(11.0))
+                                                        .rounded(px(7.0))
+                                                        .bg(c(BG_BUTTON_DARK))
+                                                        .border_1()
+                                                        .border_color(c(BORDER_SUBTLE))
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap(px(5.0))
+                                                        .child(
+                                                            div()
+                                                                .text_xs()
+                                                                .font_family(FONT_MONO)
+                                                                .text_color(c(TEXT_MUTED))
+                                                                .child("$V_{BE}$"),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .flex()
+                                                                .items_center()
+                                                                .gap(px(6.0))
+                                                                .child(
+                                                                    div()
+                                                                        .text_xs()
+                                                                        .font_family(FONT_MONO)
+                                                                        .text_color(c(ACCENT))
+                                                                        .child("→"),
+                                                                )
+                                                                .child(crate::components::rich_text_block(
+                                                                    "$V_{BE}$",
+                                                                    13.0,
+                                                                    c(TEXT_PRIMARY),
+                                                                )),
+                                                        ),
+                                                ),
                                         ),
                                 )
                                 .child(
-                                    // Section 4: LaTeX Note Box
+                                    // Section 4: Inline & Display LaTeX Examples + Note Box
                                     div()
-                                        .w_full()
-                                        .p(px(13.0))
-                                        .rounded(px(8.0))
-                                        .bg(c(ACCENT_TINT))
-                                        .border_1()
-                                        .border_color(c(BORDER_ACCENT))
                                         .flex()
-                                        .items_start()
-                                        .gap(px(10.0))
-                                        .child(icon("sigma", 15.0, c(ACCENT)))
+                                        .flex_col()
+                                        .gap(px(8.0))
+                                        .child(section_header("INLINE & DISPLAY LATEX"))
                                         .child(
                                             div()
-                                                .flex_1()
-                                                .text_xs()
-                                                .font_family(FONT_MONO)
-                                                .text_color(c(TEXT_PRIMARY))
-                                                .child("LaTeX inside $ ... $ is rendered by Typst/MiTeX. Text formatting markers outside $ blocks render as styled text. Do not mix **bold** inside a LaTeX block."),
+                                                .grid()
+                                                .grid_cols(2)
+                                                .gap(px(8.0))
+                                                .child(
+                                                    div()
+                                                        .p(px(11.0))
+                                                        .rounded(px(7.0))
+                                                        .bg(c(BG_BUTTON_DARK))
+                                                        .border_1()
+                                                        .border_color(c(BORDER_SUBTLE))
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap(px(5.0))
+                                                        .child(
+                                                            div()
+                                                                .text_xs()
+                                                                .font_family(FONT_MONO)
+                                                                .text_color(c(TEXT_MUTED))
+                                                                .child(r"$\sin\theta = \frac{y}{r}$"),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .flex()
+                                                                .items_center()
+                                                                .gap(px(6.0))
+                                                                .child(
+                                                                    div()
+                                                                        .text_xs()
+                                                                        .font_family(FONT_MONO)
+                                                                        .text_color(c(ACCENT))
+                                                                        .child("→"),
+                                                                )
+                                                                .child(crate::components::rich_text_block(
+                                                                    r"$\sin\theta = \frac{y}{r}$",
+                                                                    13.0,
+                                                                    c(TEXT_PRIMARY),
+                                                                )),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .p(px(11.0))
+                                                        .rounded(px(7.0))
+                                                        .bg(c(BG_BUTTON_DARK))
+                                                        .border_1()
+                                                        .border_color(c(BORDER_SUBTLE))
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap(px(5.0))
+                                                        .child(
+                                                            div()
+                                                                .text_xs()
+                                                                .font_family(FONT_MONO)
+                                                                .text_color(c(TEXT_MUTED))
+                                                                .child(r"$$f_c = \frac{1}{2\pi\sqrt{LC}}$$"),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .flex()
+                                                                .items_center()
+                                                                .gap(px(6.0))
+                                                                .child(
+                                                                    div()
+                                                                        .text_xs()
+                                                                        .font_family(FONT_MONO)
+                                                                        .text_color(c(ACCENT))
+                                                                        .child("→"),
+                                                                )
+                                                                .child(crate::components::rich_text_block(
+                                                                    r"$f_c = \frac{1}{2\pi\sqrt{LC}}$",
+                                                                    13.0,
+                                                                    c(TEXT_PRIMARY),
+                                                                )),
+                                                        ),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .p(px(13.0))
+                                                .rounded(px(8.0))
+                                                .bg(c(ACCENT_TINT))
+                                                .border_1()
+                                                .border_color(c(BORDER_ACCENT))
+                                                .flex()
+                                                .items_start()
+                                                .gap(px(10.0))
+                                                .child(icon("sigma", 15.0, c(ACCENT)))
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .text_xs()
+                                                        .font_family(FONT_MONO)
+                                                        .text_color(c(TEXT_PRIMARY))
+                                                        .child("LaTeX inside $ ... $ is rendered by Typst/MiTeX. Text formatting markers outside $ blocks render as styled text. Do not mix **bold** inside a LaTeX block."),
+                                                ),
                                         ),
                                 )
                                 .child(
-                                    // Section 5: ECE Examples (6 crisp dark cards)
+                                    // Section 5: ECE Examples (6 crisp dark cards using live rich_text_block previews!)
                                     div()
                                         .flex()
                                         .flex_col()
@@ -1550,7 +1776,7 @@ impl EcEngineApp {
                                                 .gap(px(8.0))
                                                 .child(example_card(
                                                     "Copper = 1.7x10^{-8} ohm-meter",
-                                                    "Copper = 1.7×10⁻⁸ ohm-meter",
+                                                    "Copper = 1.7x10⁻⁸ ohm-meter",
                                                 ))
                                                 .child(example_card(
                                                     "e^(v - u) — parenthesized exponent",
@@ -1560,18 +1786,114 @@ impl EcEngineApp {
                                                     "u = ln(e^v + c)",
                                                     "u = ln(eᵛ + c)",
                                                 ))
-                                                .child(example_card(
-                                                    "V_{BE} = 0.7V for silicon BJT",
-                                                    "V_BE = 0.7V for silicon BJT",
-                                                ))
-                                                .child(example_card(
-                                                    "**R** = resistance, *ρ* = resistivity",
-                                                    "R = resistance, ρ = resistivity",
-                                                ))
-                                                .child(example_card(
-                                                    "f_c = 1/(2π√(LC))",
-                                                    "f_c = 1/(2π√(LC))",
-                                                )),
+                                                .child(
+                                                    div()
+                                                        .p(px(11.0))
+                                                        .rounded(px(7.0))
+                                                        .bg(c(BG_BUTTON_DARK))
+                                                        .border_1()
+                                                        .border_color(c(BORDER_SUBTLE))
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap(px(5.0))
+                                                        .child(
+                                                            div()
+                                                                .text_xs()
+                                                                .font_family(FONT_MONO)
+                                                                .text_color(c(TEXT_MUTED))
+                                                                .child("$V_{BE}$ = 0.7V for silicon BJT"),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .flex()
+                                                                .items_center()
+                                                                .gap(px(6.0))
+                                                                .child(
+                                                                    div()
+                                                                        .text_xs()
+                                                                        .font_family(FONT_MONO)
+                                                                        .text_color(c(ACCENT))
+                                                                        .child("→"),
+                                                                )
+                                                                .child(crate::components::rich_text_block(
+                                                                    "$V_{BE}$ = 0.7V for silicon BJT",
+                                                                    12.5,
+                                                                    c(TEXT_PRIMARY),
+                                                                )),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .p(px(11.0))
+                                                        .rounded(px(7.0))
+                                                        .bg(c(BG_BUTTON_DARK))
+                                                        .border_1()
+                                                        .border_color(c(BORDER_SUBTLE))
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap(px(5.0))
+                                                        .child(
+                                                            div()
+                                                                .text_xs()
+                                                                .font_family(FONT_MONO)
+                                                                .text_color(c(TEXT_MUTED))
+                                                                .child("**R** = resistance, *ρ* = resistivity"),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .flex()
+                                                                .items_center()
+                                                                .gap(px(6.0))
+                                                                .child(
+                                                                    div()
+                                                                        .text_xs()
+                                                                        .font_family(FONT_MONO)
+                                                                        .text_color(c(ACCENT))
+                                                                        .child("→"),
+                                                                )
+                                                                .child(crate::components::rich_text_block(
+                                                                    "**R** = resistance, *ρ* = resistivity",
+                                                                    12.5,
+                                                                    c(TEXT_PRIMARY),
+                                                                )),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .p(px(11.0))
+                                                        .rounded(px(7.0))
+                                                        .bg(c(BG_BUTTON_DARK))
+                                                        .border_1()
+                                                        .border_color(c(BORDER_SUBTLE))
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap(px(5.0))
+                                                        .child(
+                                                            div()
+                                                                .text_xs()
+                                                                .font_family(FONT_MONO)
+                                                                .text_color(c(TEXT_MUTED))
+                                                                .child(r"$f_c = \frac{1}{2\pi\sqrt{LC}}$"),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .flex()
+                                                                .items_center()
+                                                                .gap(px(6.0))
+                                                                .child(
+                                                                    div()
+                                                                        .text_xs()
+                                                                        .font_family(FONT_MONO)
+                                                                        .text_color(c(ACCENT))
+                                                                        .child("→"),
+                                                                )
+                                                                .child(crate::components::rich_text_block(
+                                                                    r"$f_c = \frac{1}{2\pi\sqrt{LC}}$",
+                                                                    12.5,
+                                                                    c(TEXT_PRIMARY),
+                                                                )),
+                                                        ),
+                                                ),
                                         ),
                                 ),
                         )
@@ -1998,7 +2320,10 @@ impl EcEngineApp {
         )
     }
 
-    pub fn render_editor(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.editor.pending_reset_new {
+            self.editor_reset_new(window, cx);
+        }
         let is_editing = self.editor.edit_deck_id.is_some();
         let card_count = self.editor.cards.len();
         let selected_idx = self.editor.selected_idx;
@@ -2063,10 +2388,12 @@ impl EcEngineApp {
                             .text_xl()
                             .font_weight(FontWeight::BOLD)
                             .text_color(c(ACCENT))
+                            .font_family(crate::theme::font_display())
                             .child(if is_editing { "EDIT" } else { "ADD" }),
                     )
                     .child(
                         div()
+                            .font_family(crate::theme::font_display())
                             .text_xl()
                             .font_weight(FontWeight::BOLD)
                             .text_color(c(TEXT_PRIMARY))
@@ -3257,6 +3584,12 @@ impl EcEngineApp {
                             });
                     }
                     "formula" => {
+                        let back_plain = self
+                            .editor
+                            .cards
+                            .get(self.editor.selected_idx)
+                            .map(|c| c.back_is_plain_text)
+                            .unwrap_or(false);
                         form_body = form_body
                             .child(
                                 div()
@@ -3283,15 +3616,50 @@ impl EcEngineApp {
                                             .flex()
                                             .items_center()
                                             .justify_between()
+                                            .gap(px(8.0))
                                             .child(
                                                 div()
                                                     .text_xs()
                                                     .font_family(FONT_MONO)
                                                     .font_weight(FontWeight::BOLD)
                                                     .text_color(c(ACCENT))
-                                                    .child("LATEX EQUATION"),
+                                                    .child(if back_plain {
+                                                        "PLAIN TEXT BACK (MULTI-LINE)"
+                                                    } else {
+                                                        "LATEX EQUATION"
+                                                    }),
                                             )
-                                            .child(math_btn),
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(6.0))
+                                                    .child(lab_button(
+                                                        "ed-formula-plain-toggle",
+                                                        if back_plain {
+                                                            "Plain Text: ON"
+                                                        } else {
+                                                            "Plain Text: OFF"
+                                                        },
+                                                        Some("file-text"),
+                                                        if back_plain {
+                                                            BtnVariant::Primary
+                                                        } else {
+                                                            BtnVariant::Secondary
+                                                        },
+                                                        cx.listener(|this, _, _, cx| {
+                                                            let idx = this.editor.selected_idx;
+                                                            if let Some(card) =
+                                                                this.editor.cards.get_mut(idx)
+                                                            {
+                                                                card.back_is_plain_text =
+                                                                    !card.back_is_plain_text;
+                                                            }
+                                                            cx.notify();
+                                                        }),
+                                                    ))
+                                                    .child(math_btn),
+                                            ),
                                     )
                                     .child(Input::new(&self.editor.latex_input)),
                             )
@@ -3317,14 +3685,26 @@ impl EcEngineApp {
                                                 .font_family(FONT_MONO)
                                                 .font_weight(FontWeight::BOLD)
                                                 .text_color(c(ACCENT))
-                                                .child("LIVE EQUATION PREVIEW (TYPST)"),
+                                                .child(if back_plain {
+                                                    "LIVE PLAIN TEXT PREVIEW"
+                                                } else {
+                                                    "LIVE EQUATION PREVIEW (TYPST)"
+                                                }),
                                         )
-                                        .child(typst_math_view(
-                                            &current_latex,
-                                            24.0,
-                                            680.0,
-                                            "#E8E8E8",
-                                        )),
+                                        .child(if back_plain {
+                                            crate::components::rich_text_block(
+                                                &current_latex,
+                                                16.0,
+                                                c(TEXT_PRIMARY),
+                                            )
+                                        } else {
+                                            typst_math_view(
+                                                &current_latex,
+                                                24.0,
+                                                680.0,
+                                                "#E8E8E8",
+                                            )
+                                        }),
                                 )
                             })
                             .child(

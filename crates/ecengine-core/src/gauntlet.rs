@@ -136,8 +136,11 @@ pub fn get_pool_sizes(
     let mut stmt = conn.prepare(&sql)?;
     let mut out = HashMap::new();
     for code in SUBJECT_CODES {
+        let Some(db_subj) = subject_db_name(code) else {
+            continue;
+        };
         let mut p = Vec::with_capacity(1 + topic_params.len());
-        p.push(subject_db_name(code).unwrap().to_string());
+        p.push(db_subj.to_string());
         p.extend(topic_params.iter().cloned());
         let n: i64 = stmt.query_row(params_from_iter(p.iter()), |r| r.get(0))?;
         out.insert(code.to_string(), n);

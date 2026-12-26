@@ -31,13 +31,14 @@ use gpui::{
 };
 use gpui_component::scroll::ScrollableElement;
 
-use crate::app::EcEngineApp;
-use crate::components::{icon, lab_button, subject_badge, BtnVariant};
+use crate::app::{EcEngineApp, NavTab};
+use crate::components::{icon, lab_button, render_multi_line_chart, subject_badge, BtnVariant, ChartSeries};
 use crate::theme::{
-    accent_glow_shadow, c, subtle_card_shadows, subject_badge_colors, ACCENT, ACCENT_TINT,
-    ACCENT_TINT_HOVER, BG_BUTTON_DARK, BG_CANVAS, BG_SURFACE, BG_SURFACE_ALT, BG_SURFACE_HOVER,
-    BORDER_ACCENT, BORDER_DEFAULT, BORDER_SUBTLE, DANGER, DANGER_BORDER, DANGER_TINT, FONT_MONO,
-    INFO, MCQ_CORRECT_BG, TEXT_MUTED, TEXT_ON_LIGHT, TEXT_PRIMARY, TEXT_SECONDARY, WARN,
+    accent_glow_shadow, c, font_ui, subject_badge_colors, subtle_card_shadows, ACCENT,
+    ACCENT_TINT, ACCENT_TINT_HOVER, BG_BUTTON_DARK, BG_SURFACE, BG_SURFACE_ALT,
+    BG_SURFACE_HOVER, BORDER_ACCENT, BORDER_DEFAULT, BORDER_SUBTLE, DANGER, DANGER_BORDER,
+    DANGER_TINT, FONT_MONO, INFO, MCQ_CORRECT_BG, SUBJ_ELECS, SUBJ_EST, SUBJ_GEAS, SUBJ_MATH,
+    TEXT_MUTED, TEXT_ON_LIGHT, TEXT_PRIMARY, TEXT_SECONDARY, WARN,
 };
 
 const SUBJECTS: [&str; 4] = ["MATH", "GEAS", "ELECS", "EST"];
@@ -55,6 +56,7 @@ pub enum AnalyticsTab {
 pub struct AnalyticsState {
     pub tab: AnalyticsTab,
     pub subject_filter: String,
+    pub elo_filter: String,
     pub loaded: bool,
     pub matrix: Option<TosCoverageMatrixData>,
     pub content_coverage: HashMap<String, ContentCoverageItem>,
@@ -88,6 +90,7 @@ impl AnalyticsState {
         Self {
             tab: AnalyticsTab::TosMatrix,
             subject_filter: "ALL".to_string(),
+            elo_filter: "ALL".to_string(),
             loaded: false,
             matrix: None,
             content_coverage: HashMap::new(),
@@ -113,6 +116,22 @@ impl AnalyticsState {
 }
 
 // ── Pure Statistical Helpers ────────────────────────────────────────────────
+
+fn resolve_tos_subtopic_title(id: &str) -> String {
+    for subj in TOS_DATA {
+        for topic in subj.topics {
+            if topic.id == id {
+                return topic.name.to_string();
+            }
+            for sub in topic.subtopics {
+                if subtopic_id(subj.code, sub) == id {
+                    return (*sub).to_string();
+                }
+            }
+        }
+    }
+    id.to_string()
+}
 
 fn subject_accent(code: &str) -> Hsla {
     subject_badge_colors(code).0
@@ -277,35 +296,53 @@ fn section_card(title: &'static str, icon_name: &'static str, right_badge: Optio
 fn kpi_tile(label: &'static str, value: String, sub: String, value_color: Hsla) -> gpui::Div {
     div()
         .flex_1()
-        .min_w(px(140.0))
-        .rounded(px(10.0))
+        .min_w(px(136.0))
+        .rounded(px(9.0))
         .bg(c(BG_SURFACE))
         .border_1()
         .border_color(c(BORDER_DEFAULT))
-        .p(px(14.0))
+        .px(px(12.0))
+        .py(px(8.0))
         .flex()
         .flex_col()
-        .gap(px(4.0))
+        .gap(px(2.0))
         .child(
             div()
-                .text_xs()
-                .font_family(FONT_MONO)
-                .text_color(c(TEXT_MUTED))
-                .child(label),
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .font_family(FONT_MONO)
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(c(TEXT_MUTED))
+                        .child(label),
+                ),
         )
         .child(
             div()
-                .text_2xl()
-                .font_family(FONT_MONO)
-                .font_weight(FontWeight::BOLD)
-                .text_color(value_color)
-                .child(value),
-        )
-        .child(
-            div()
-                .text_xs()
-                .text_color(c(TEXT_SECONDARY))
-                .child(sub),
+                .flex()
+                .items_baseline()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_xl()
+                        .font_family(FONT_MONO)
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(value_color)
+                        .child(value),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .font_family(FONT_MONO)
+                        .text_color(c(TEXT_SECONDARY))
+                        .truncate()
+                        .child(sub),
+                ),
         )
 }
 
@@ -588,15 +625,16 @@ impl EcEngineApp {
                             .gap(px(1.0))
                             .child(
                                 div()
-                                    .text_lg()
-                                    .font_family(FONT_MONO)
+                                    .font_family(crate::theme::font_display())
+                                    .text_xl()
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(c(TEXT_PRIMARY))
                                     .child("ANALYTICS & EDA"),
                             )
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(c(TEXT_MUTED))
                                     .child("PRC ToS matrix, mastery telemetry, and statistical diagnostics"),
                             ),
@@ -673,7 +711,7 @@ impl EcEngineApp {
         } else {
             match active_tab {
                 AnalyticsTab::TosMatrix => self.render_analytics_tos_tab(cx).into_any_element(),
-                AnalyticsTab::Mastery => self.render_analytics_mastery_tab().into_any_element(),
+                AnalyticsTab::Mastery => self.render_analytics_mastery_tab(cx).into_any_element(),
                 AnalyticsTab::StatisticalEda => self.render_analytics_eda_tab().into_any_element(),
             }
         };
@@ -687,7 +725,6 @@ impl EcEngineApp {
         div()
             .relative()
             .size_full()
-            .bg(c(BG_CANVAS))
             .child(
                 div()
                     .size_full()
@@ -1011,11 +1048,11 @@ impl EcEngineApp {
                             )
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(px(13.5))
                                     .font_weight(if is_selected {
-                                        FontWeight::SEMIBOLD
+                                        FontWeight::BOLD
                                     } else {
-                                        FontWeight::NORMAL
+                                        FontWeight::MEDIUM
                                     })
                                     .text_color(if is_selected {
                                         c(TEXT_PRIMARY)
@@ -1208,7 +1245,8 @@ impl EcEngineApp {
                                 )
                                 .child(
                                     div()
-                                        .text_sm()
+                                        .text_size(px(14.5))
+                                        .font_weight(FontWeight::MEDIUM)
                                         .text_color(c(TEXT_PRIMARY))
                                         .child(sub_name),
                                 ),
@@ -1904,7 +1942,7 @@ impl EcEngineApp {
 
     // ── Tab 2: Mastery Analytics ────────────────────────────────────────────
 
-    fn render_analytics_mastery_tab(&self) -> impl IntoElement {
+    fn render_analytics_mastery_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let g = self.analytics.global_stats.as_ref();
         let (total_decks, total_cards, mcq_answered, internalized, flashcard_count) = match g {
             Some(s) => (
@@ -2140,27 +2178,44 @@ impl EcEngineApp {
                         .gap(px(12.0))
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .flex()
                                 .items_center()
                                 .gap(px(10.0))
                                 .child(subject_badge(&w.subject))
                                 .child(
                                     div()
-                                        .text_xs()
-                                        .font_family(FONT_MONO)
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(c(TEXT_PRIMARY))
-                                        .child(w.tos_topic_id.clone()),
+                                        .flex()
+                                        .flex_col()
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .font_family(font_ui())
+                                                .text_sm()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(c(TEXT_PRIMARY))
+                                                .truncate()
+                                                .child(resolve_tos_subtopic_title(&w.tos_topic_id)),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(10.0))
+                                                .font_family(FONT_MONO)
+                                                .text_color(c(TEXT_MUTED))
+                                                .child(w.tos_topic_id.clone()),
+                                        ),
                                 ),
                         )
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(14.0))
+                                .gap(px(12.0))
+                                .flex_shrink_0()
                                 .child(
                                     div()
-                                        .w(px(110.0))
+                                        .w(px(100.0))
                                         .h(px(6.0))
                                         .rounded_full()
                                         .bg(c(BG_BUTTON_DARK))
@@ -2175,7 +2230,7 @@ impl EcEngineApp {
                                 )
                                 .child(
                                     div()
-                                        .w(px(50.0))
+                                        .w(px(44.0))
                                         .text_xs()
                                         .font_family(FONT_MONO)
                                         .font_weight(FontWeight::BOLD)
@@ -2184,24 +2239,43 @@ impl EcEngineApp {
                                 )
                                 .child(
                                     div()
-                                        .w(px(90.0))
+                                        .w(px(76.0))
                                         .text_xs()
                                         .font_family(FONT_MONO)
                                         .text_color(c(TEXT_SECONDARY))
                                         .child(format!("{}W / {}A", w.wrong_answers, w.total_answers)),
-                                ),
+                                )
+                                .child({
+                                    let drill_tid = w.tos_topic_id.clone();
+                                    let drill_name = resolve_tos_subtopic_title(&w.tos_topic_id);
+                                    lab_button(
+                                        SharedString::from(format!("an-drill-{}", w.tos_topic_id)),
+                                        "Drill",
+                                        Some("zap"),
+                                        BtnVariant::DeckAction,
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.switch_nav(NavTab::LooksFam, cx);
+                                            this.looksfam_open_learn_modal(
+                                                format!("tos:{drill_tid}"),
+                                                drill_name.clone(),
+                                                0,
+                                                cx,
+                                            );
+                                        }),
+                                    )
+                                }),
                         ),
                 );
             }
             section_card(
-                "Weak ToS Topics Spotlight",
+                "Weak ToS Topics Diagnostic Matrix",
                 "flame",
-                Some(format!("{} topics", self.analytics.weak_topics.len())),
+                Some(format!("{} weak topics · Click Drill to practice", self.analytics.weak_topics.len())),
             )
             .child(list)
         };
 
-        // Gauntlet Elo Trajectory (recent runs bar/step chart)
+        // Gauntlet Elo Trajectory — True Multi-Series Line Graph (replaces bar chart!)
         let trajectory_points = self
             .analytics
             .gauntlet_eda
@@ -2209,80 +2283,179 @@ impl EcEngineApp {
             .map(|e| e.elo_trajectory.as_slice())
             .unwrap_or(&[]);
 
+        let elo_filter = self.analytics.elo_filter.as_str();
+        let mut elo_filter_bar = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(4.0))
+            .p(px(3.0))
+            .rounded(px(7.0))
+            .bg(c(BG_BUTTON_DARK))
+            .border_1()
+            .border_color(c(BORDER_SUBTLE));
+        for opt in ["ALL", "OVERALL", "MATH", "GEAS", "ELECS", "EST"] {
+            let active = elo_filter == opt;
+            let opt_s = opt.to_string();
+            elo_filter_bar = elo_filter_bar.child(
+                div()
+                    .id(SharedString::from(format!("an-elo-f-{opt}")))
+                    .px(px(8.0))
+                    .py(px(3.0))
+                    .rounded(px(5.0))
+                    .bg(if active {
+                        c(ACCENT)
+                    } else {
+                        rgba(0x000000_00).into()
+                    })
+                    .font_family(FONT_MONO)
+                    .text_size(px(10.0))
+                    .font_weight(if active {
+                        FontWeight::BOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(if active {
+                        c(TEXT_ON_LIGHT)
+                    } else {
+                        c(TEXT_MUTED)
+                    })
+                    .cursor_pointer()
+                    .hover(|s| if !active { s.text_color(c(TEXT_PRIMARY)) } else { s })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.analytics.elo_filter = opt_s.clone();
+                        cx.notify();
+                    }))
+                    .child(opt),
+            );
+        }
+
         let trajectory_section = if trajectory_points.is_empty() {
             section_card("Gauntlet Elo Trajectory", "trophy", None).child(empty_state_card(
                 "No Gauntlet runs recorded yet",
                 "Complete a Gauntlet session to track your Elo progression over time.",
             ))
         } else {
-            let recent: Vec<_> = trajectory_points.iter().rev().take(18).rev().collect();
-            let values: Vec<f64> = recent.iter().filter_map(|p| p.overall).collect();
-            let min_elo = values.iter().copied().fold(f64::INFINITY, f64::min).min(450.0);
-            let max_elo = values.iter().copied().fold(f64::NEG_INFINITY, f64::max).max(550.0);
-            let span = (max_elo - min_elo).max(1.0);
+            let skip = trajectory_points.len().saturating_sub(30);
+            let recent: Vec<_> = trajectory_points.iter().skip(skip).collect();
+            let x_labels: Vec<String> = recent
+                .iter()
+                .enumerate()
+                .map(|(i, pt)| {
+                    if pt.date.is_empty() {
+                        format!("#{}", skip + i + 1)
+                    } else {
+                        pt.date.clone()
+                    }
+                })
+                .collect();
 
-            let mut bars = div()
-                .w_full()
-                .h(px(160.0))
-                .px(px(12.0))
-                .pt(px(16.0))
-                .pb(px(6.0))
-                .rounded(px(9.0))
-                .bg(c(BG_SURFACE_ALT))
-                .border_1()
-                .border_color(c(BORDER_SUBTLE))
-                .flex()
-                .items_end()
-                .gap(px(8.0));
+            let series: Vec<ChartSeries> = match elo_filter {
+                "OVERALL" => vec![ChartSeries {
+                    name: "OVERALL".into(),
+                    color: c(0xA855F7_FF),
+                    dashed: false,
+                    values: recent.iter().map(|p| p.overall).collect(),
+                }],
+                "MATH" => vec![ChartSeries {
+                    name: "MATH".into(),
+                    color: c(SUBJ_MATH),
+                    dashed: false,
+                    values: recent.iter().map(|p| p.math).collect(),
+                }],
+                "GEAS" => vec![ChartSeries {
+                    name: "GEAS".into(),
+                    color: c(SUBJ_GEAS),
+                    dashed: false,
+                    values: recent.iter().map(|p| p.geas).collect(),
+                }],
+                "ELECS" => vec![ChartSeries {
+                    name: "ELECS".into(),
+                    color: c(SUBJ_ELECS),
+                    dashed: false,
+                    values: recent.iter().map(|p| p.elecs).collect(),
+                }],
+                "EST" => vec![ChartSeries {
+                    name: "EST".into(),
+                    color: c(SUBJ_EST),
+                    dashed: false,
+                    values: recent.iter().map(|p| p.est).collect(),
+                }],
+                _ => vec![
+                    ChartSeries {
+                        name: "OVERALL".into(),
+                        color: c(0xA855F7_FF),
+                        dashed: true,
+                        values: recent.iter().map(|p| p.overall).collect(),
+                    },
+                    ChartSeries {
+                        name: "MATH".into(),
+                        color: c(SUBJ_MATH),
+                        dashed: false,
+                        values: recent.iter().map(|p| p.math).collect(),
+                    },
+                    ChartSeries {
+                        name: "GEAS".into(),
+                        color: c(SUBJ_GEAS),
+                        dashed: false,
+                        values: recent.iter().map(|p| p.geas).collect(),
+                    },
+                    ChartSeries {
+                        name: "ELECS".into(),
+                        color: c(SUBJ_ELECS),
+                        dashed: false,
+                        values: recent.iter().map(|p| p.elecs).collect(),
+                    },
+                    ChartSeries {
+                        name: "EST".into(),
+                        color: c(SUBJ_EST),
+                        dashed: false,
+                        values: recent.iter().map(|p| p.est).collect(),
+                    },
+                ],
+            };
 
-            for pt in &recent {
-                let val = pt.overall.unwrap_or(500.0);
-                let norm = ((val - min_elo) / span).clamp(0.08, 1.0) as f32;
-                let bar_h = (norm * 104.0).max(8.0);
-                bars = bars.child(
-                    div()
-                        .flex_1()
-                        .min_w(px(20.0))
-                        .h_full()
-                        .flex()
-                        .flex_col()
-                        .justify_end()
-                        .items_center()
-                        .gap(px(4.0))
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_family(FONT_MONO)
-                                .text_color(c(TEXT_SECONDARY))
-                                .child(format!("{val:.0}")),
-                        )
-                        .child(
-                            div()
-                                .w_full()
-                                .h(px(bar_h))
-                                .rounded_t(px(4.0))
-                                .bg(c(ACCENT))
-                                .opacity(0.85),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_family(FONT_MONO)
-                                .text_color(c(TEXT_MUTED))
-                                .child(pt.date.clone()),
-                        ),
-                );
+            let all_vals: Vec<f64> = series
+                .iter()
+                .flat_map(|s| s.values.iter().flatten().copied())
+                .collect();
+            let raw_min = all_vals.iter().copied().fold(f64::INFINITY, f64::min).min(500.0);
+            let raw_max = all_vals.iter().copied().fold(f64::NEG_INFINITY, f64::max).max(600.0);
+            let mut y_min = (((raw_min - 40.0) / 100.0).floor() * 100.0).max(0.0);
+            let mut y_max = ((raw_max + 40.0) / 100.0).ceil() * 100.0;
+            if y_max - y_min < 200.0 {
+                y_min = (y_min - 50.0).max(0.0);
+                y_max = y_min + 200.0;
             }
+            let step = (((y_max - y_min) / 4.0) / 50.0).ceil() * 50.0;
+            y_max = y_min + step * 4.0;
+            let y_ticks: Vec<(f64, String)> = (0..=4)
+                .rev()
+                .map(|i| {
+                    let v = y_min + step * i as f64;
+                    (v, format!("{v:.0}"))
+                })
+                .collect();
 
             section_card(
                 "Gauntlet Elo Trajectory",
                 "trophy",
-                Some(format!("Last {} runs", recent.len())),
+                Some(format!("Last {} runs · Line Graph", recent.len())),
             )
-            .child(bars)
+            .child(elo_filter_bar)
+            .child(render_multi_line_chart(
+                x_labels,
+                series,
+                y_min,
+                y_max,
+                y_ticks,
+                Some((500.0, "Base 500".into())),
+                186.0,
+                "No Elo points for this subject yet.",
+            ))
         };
 
-        // Speed vs Par performance by subject
+        // Speed vs Par Performance — Par Benchmark Track + 3 KPI Summary Strip
         let speed_items = self
             .analytics
             .gauntlet_eda
@@ -2296,60 +2469,134 @@ impl EcEngineApp {
                 "Answer questions in Gauntlet to compare your pace against target par times.",
             ))
         } else {
-            let mut rows = div().w_full().flex().flex_col().gap(px(8.0));
+            let mut weighted_ratio_sum = 0.0f64;
+            let mut total_ans_sum = 0i64;
+            let mut fast_wrong_est = 0i64;
             for item in speed_items {
-                let ratio_pct = (item.speed_ratio * 100.0).clamp(0.0, 200.0);
-                let fill = (item.speed_ratio as f32 / 1.5).clamp(0.0, 1.0);
-                let pace_color = if item.speed_ratio <= 1.0 {
-                    c(ACCENT)
+                weighted_ratio_sum += item.speed_ratio * (item.total_answers as f64);
+                total_ans_sum += item.total_answers;
+                fast_wrong_est += (item.fast_wrong_rate * item.total_answers as f64).round() as i64;
+            }
+            let overall_pace = if total_ans_sum > 0 {
+                weighted_ratio_sum / total_ans_sum as f64
+            } else {
+                1.0
+            };
+            let rushed_rate = if total_ans_sum > 0 {
+                (fast_wrong_est as f64 / total_ans_sum as f64) * 100.0
+            } else {
+                0.0
+            };
+
+            let mut rows = div().w_full().flex().flex_col().gap(px(10.0));
+            // Scale header showing 0% | 100% PAR | 200%
+            rows = rows.child(
+                div()
+                    .w_full()
+                    .px(px(14.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_size(px(9.5))
+                    .font_family(FONT_MONO)
+                    .text_color(c(TEXT_MUTED))
+                    .child("SUBJECT & ACTUAL VS PAR")
+                    .child(
+                        div()
+                            .w(px(260.0))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child("0% (Fast)")
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(c(INFO))
+                                    .child("100% PAR"),
+                            )
+                            .child("200% (Slow)"),
+                    )
+                    .child("DELTA & FAST-WRONG"),
+            );
+
+            for item in speed_items {
+                let ratio_pct = (item.speed_ratio * 100.0).clamp(0.0, 220.0);
+                // Map 0..200% onto 0.0..1.0 so 100% PAR sits dead-center at 0.50!
+                let fill = (item.speed_ratio as f32 / 2.0).clamp(0.02, 1.0);
+                let delta_s = (item.avg_time_ms - item.avg_par_ms) / 1000.0;
+                let (pace_color, delta_str) = if item.speed_ratio <= 1.0 {
+                    (c(ACCENT), format!("{delta_s:+.1}s"))
                 } else if item.speed_ratio <= 1.25 {
-                    c(WARN)
+                    (c(WARN), format!("{delta_s:+.1}s"))
                 } else {
-                    c(DANGER)
+                    (c(DANGER), format!("{delta_s:+.1}s"))
                 };
+                let fw_pct = item.fast_wrong_rate * 100.0;
+                let fw_col = if fw_pct > 15.0 { c(DANGER) } else { c(TEXT_MUTED) };
+
                 rows = rows.child(
                     div()
                         .w_full()
-                        .px(px(12.0))
-                        .py(px(10.0))
-                        .rounded(px(8.0))
+                        .px(px(14.0))
+                        .py(px(11.0))
+                        .rounded(px(9.0))
                         .bg(c(BG_SURFACE_ALT))
                         .border_1()
                         .border_color(c(BORDER_SUBTLE))
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(px(12.0))
+                        .gap(px(14.0))
                         .child(
                             div()
+                                .w(px(220.0))
+                                .flex_shrink_0()
                                 .flex()
                                 .items_center()
                                 .gap(px(10.0))
                                 .child(subject_badge(&item.subject))
                                 .child(
                                     div()
-                                        .text_xs()
-                                        .font_family(FONT_MONO)
-                                        .text_color(c(TEXT_SECONDARY))
-                                        .child(format!(
-                                            "{:.1}s avg / {:.1}s par ({} ans)",
-                                            item.avg_time_ms / 1000.0,
-                                            item.avg_par_ms / 1000.0,
-                                            item.total_answers
-                                        )),
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(1.0))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_family(FONT_MONO)
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(c(TEXT_PRIMARY))
+                                                .child(format!(
+                                                    "{:.1}s / {:.1}s par",
+                                                    item.avg_time_ms / 1000.0,
+                                                    item.avg_par_ms / 1000.0
+                                                )),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(10.0))
+                                                .font_family(FONT_MONO)
+                                                .text_color(c(TEXT_MUTED))
+                                                .child(format!("{} answers", item.total_answers)),
+                                        ),
                                 ),
                         )
+                        // Par Benchmark Bullet Track with vertical 100% PAR marker at 50%
                         .child(
                             div()
+                                .relative()
+                                .w(px(260.0))
+                                .h(px(18.0))
                                 .flex()
                                 .items_center()
-                                .gap(px(12.0))
                                 .child(
                                     div()
-                                        .w(px(120.0))
-                                        .h(px(6.0))
+                                        .w_full()
+                                        .h(px(10.0))
                                         .rounded_full()
                                         .bg(c(BG_BUTTON_DARK))
+                                        .border_1()
+                                        .border_color(c(BORDER_DEFAULT))
                                         .overflow_hidden()
                                         .child(
                                             div()
@@ -2359,27 +2606,176 @@ impl EcEngineApp {
                                                 .rounded_full(),
                                         ),
                                 )
+                                // Crisp vertical 100% PAR target line
                                 .child(
                                     div()
-                                        .w(px(58.0))
-                                        .text_xs()
+                                        .absolute()
+                                        .left(px(129.0))
+                                        .top_0()
+                                        .bottom_0()
+                                        .w(px(2.0))
+                                        .rounded_full()
+                                        .bg(c(INFO)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .flex_shrink_0()
+                                .child(
+                                    div()
+                                        .px(px(7.0))
+                                        .py(px(2.5))
+                                        .rounded(px(5.0))
+                                        .bg(c(BG_BUTTON_DARK))
+                                        .border_1()
+                                        .border_color(pace_color)
                                         .font_family(FONT_MONO)
+                                        .text_xs()
                                         .font_weight(FontWeight::BOLD)
                                         .text_color(pace_color)
-                                        .child(format!("{ratio_pct:.0}%")),
+                                        .child(format!("{delta_str} ({ratio_pct:.0}%)")),
                                 )
                                 .child(
                                     div()
-                                        .w(px(120.0))
-                                        .text_xs()
+                                        .px(px(7.0))
+                                        .py(px(2.5))
+                                        .rounded(px(5.0))
+                                        .bg(if fw_pct > 15.0 {
+                                            c(DANGER_TINT)
+                                        } else {
+                                            c(BG_BUTTON_DARK)
+                                        })
+                                        .border_1()
+                                        .border_color(if fw_pct > 15.0 {
+                                            c(DANGER_BORDER)
+                                        } else {
+                                            c(BORDER_SUBTLE)
+                                        })
                                         .font_family(FONT_MONO)
-                                        .text_color(c(TEXT_MUTED))
-                                        .child(format!("Fast-wrong {:.0}%", item.fast_wrong_rate * 100.0)),
+                                        .text_size(px(10.5))
+                                        .text_color(fw_col)
+                                        .child(format!("Fast-wrong {fw_pct:.0}%")),
                                 ),
                         ),
                 );
             }
-            section_card("Speed vs Par Performance", "clock", None).child(rows)
+
+            let kpi_strip = div()
+                .w_full()
+                .pt(px(4.0))
+                .flex()
+                .flex_wrap()
+                .gap(px(10.0))
+                .child(kpi_tile(
+                    "PACE FACTOR",
+                    format!("{overall_pace:.2}x"),
+                    if overall_pace <= 1.0 {
+                        "Ahead of Par".into()
+                    } else {
+                        "Deliberate Pacing".into()
+                    },
+                    if overall_pace <= 1.0 { c(ACCENT) } else { c(WARN) },
+                ))
+                .child(kpi_tile(
+                    "IMPULSIVE ERRORS",
+                    format!("{fast_wrong_est}"),
+                    "< 25% Par Time mistakes".into(),
+                    if fast_wrong_est > 10 { c(WARN) } else { c(INFO) },
+                ))
+                .child(kpi_tile(
+                    "RUSHED MISTAKE RATE",
+                    format!("{rushed_rate:.1}%"),
+                    "Share of fast-wrong answers".into(),
+                    if rushed_rate > 15.0 { c(DANGER) } else { c(ACCENT) },
+                ));
+
+            section_card(
+                "Speed vs Par Performance",
+                "clock",
+                Some("Blue line = 100% Target Par".into()),
+            )
+            .child(rows)
+            .child(kpi_strip)
+        };
+
+        // Endurance & Streak Vertical Histogram on Mastery tab (matching Electron)
+        let endurance_mastery = match self.analytics.gauntlet_eda.as_ref().map(|e| &e.endurance) {
+            Some(end) if end.total_runs > 0 => {
+                let max_bucket = end
+                    .streak_buckets
+                    .iter()
+                    .map(|b| b.count)
+                    .max()
+                    .unwrap_or(1)
+                    .max(1);
+                let mut hist = div()
+                    .w_full()
+                    .h(px(140.0))
+                    .px(px(14.0))
+                    .pt(px(14.0))
+                    .pb(px(6.0))
+                    .rounded(px(9.0))
+                    .bg(c(BG_SURFACE_ALT))
+                    .border_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .flex()
+                    .items_end()
+                    .gap(px(12.0));
+                for (bi, b) in end.streak_buckets.iter().enumerate() {
+                    let h = ((b.count as f32 / max_bucket as f32) * 86.0).max(6.0);
+                    let col = match bi {
+                        0 => c(TEXT_MUTED),
+                        1 => c(INFO),
+                        2 => c(SUBJ_MATH),
+                        _ => c(ACCENT),
+                    };
+                    hist = hist.child(
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .justify_end()
+                            .items_center()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_family(FONT_MONO)
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(col)
+                                    .child(format!("{}", b.count)),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .max_w(px(64.0))
+                                    .h(px(h))
+                                    .rounded_t(px(5.0))
+                                    .bg(col),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_family(FONT_MONO)
+                                    .text_color(c(TEXT_MUTED))
+                                    .child(format!("{} streak", b.bucket)),
+                            ),
+                    );
+                }
+                Some(
+                    section_card(
+                        "Gauntlet Endurance & Streak Distribution",
+                        "flame",
+                        Some(format!("{} runs · Best streak {}", end.total_runs, end.best_streak_overall)),
+                    )
+                    .child(hist),
+                )
+            }
+            _ => None,
         };
 
         div()
@@ -2392,6 +2788,7 @@ impl EcEngineApp {
             .child(weak_section)
             .child(trajectory_section)
             .child(speed_section)
+            .when_some(endurance_mastery, |d, sec| d.child(sec))
     }
 
     // ── Tab 3: Statistical EDA ──────────────────────────────────────────────
@@ -2515,17 +2912,31 @@ impl EcEngineApp {
                 } else {
                     0.0
                 };
+                let (cell_bg, cell_fg) = if tot == 0 {
+                    (c(BG_BUTTON_DARK), c(TEXT_MUTED))
+                } else if pct > 30.0 {
+                    (c(0xFFB800_26), c(WARN))
+                } else if pct >= 26.0 {
+                    (c(0x00FF41_22), c(ACCENT))
+                } else if pct >= 22.0 {
+                    (c(0x00FF41_12), c(TEXT_PRIMARY))
+                } else {
+                    (c(BG_BUTTON_DARK), c(TEXT_SECONDARY))
+                };
                 row = row.child(
                     div()
                         .flex_1()
+                        .px(px(8.0))
+                        .py(px(4.0))
+                        .rounded(px(5.0))
+                        .bg(cell_bg)
+                        .border_1()
+                        .border_color(c(BORDER_SUBTLE))
                         .text_xs()
                         .font_family(FONT_MONO)
-                        .text_color(if tot > 0 && pct > 30.0 {
-                            c(WARN)
-                        } else {
-                            c(TEXT_SECONDARY)
-                        })
-                        .child(format!("{}: {pct:.1}%", CHOICE_LETTERS[idx])),
+                        .font_weight(if pct > 26.0 { FontWeight::BOLD } else { FontWeight::NORMAL })
+                        .text_color(cell_fg)
+                        .child(format!("{}: {pct:.1}% ({})", CHOICE_LETTERS[idx], counts[idx])),
                 );
             }
             row = row.child(

@@ -15,8 +15,9 @@ use crate::audio::SoundCue;
 use crate::components::{icon, lab_button, BtnVariant};
 use crate::services::AppServices;
 use crate::theme::{
-    c, subtle_card_shadows, ACCENT, ACCENT_TINT, BG_SURFACE, BG_SURFACE_ALT, BORDER_ACCENT,
-    BORDER_DEFAULT, BORDER_SUBTLE, FONT_MONO, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    apply_font_preset, c, subtle_card_shadows, ACCENT, ACCENT_TINT, BG_SURFACE, BG_SURFACE_ALT,
+    BORDER_ACCENT, BORDER_DEFAULT, BORDER_SUBTLE, FONT_MONO, TEXT_MUTED, TEXT_PRIMARY,
+    TEXT_SECONDARY,
 };
 
 pub struct SettingsState {
@@ -310,6 +311,117 @@ impl EcEngineApp {
                                 .services
                                 .ui_state
                                 .update(|s| s.ambient_backdrop = next)
+                            {
+                                this.ui_state = u;
+                            }
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child("Typography Preset (Electron Font Stack)"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(c(TEXT_MUTED))
+                                    .child("Switch live between Orbitron + Rajdhani + JetBrains Mono vs System Default"),
+                            ),
+                    )
+                    .child(lab_button(
+                        "set-font-preset-toggle",
+                        if self.ui_state.use_electron_fonts {
+                            "Electron Stack"
+                        } else {
+                            "System Default"
+                        },
+                        Some("sparkles"),
+                        if self.ui_state.use_electron_fonts {
+                            BtnVariant::Primary
+                        } else {
+                            BtnVariant::Secondary
+                        },
+                        cx.listener(|this, _, _, cx| {
+                            let next = !this.ui_state.use_electron_fonts;
+                            if let Ok(u) = this
+                                .services
+                                .ui_state
+                                .update(|s| s.use_electron_fonts = next)
+                            {
+                                this.ui_state = u;
+                            }
+                            apply_font_preset(cx, next);
+                            this.set_toast(
+                                if next {
+                                    "Applied Electron font stack (Orbitron / Rajdhani / JetBrains Mono)"
+                                } else {
+                                    "Switched to System Default typography"
+                                },
+                                false,
+                                cx,
+                            );
+                        }),
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child("Reduce Background Motion"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(c(TEXT_MUTED))
+                                    .child("Disable animated perspective grid, drifting ECE glyphs, and particles"),
+                            ),
+                    )
+                    .child(lab_button(
+                        "set-reduce-motion-toggle",
+                        if self.ui_state.reduce_motion {
+                            "Reduced"
+                        } else {
+                            "Animated"
+                        },
+                        Some("zap"),
+                        if self.ui_state.reduce_motion {
+                            BtnVariant::Secondary
+                        } else {
+                            BtnVariant::Primary
+                        },
+                        cx.listener(|this, _, _, cx| {
+                            let next = !this.ui_state.reduce_motion;
+                            if let Ok(u) = this
+                                .services
+                                .ui_state
+                                .update(|s| s.reduce_motion = next)
                             {
                                 this.ui_state = u;
                             }
@@ -922,6 +1034,7 @@ impl EcEngineApp {
                     .gap(px(3.0))
                     .child(
                         div()
+                            .font_family(crate::theme::font_display())
                             .text_xl()
                             .font_weight(FontWeight::BOLD)
                             .text_color(c(TEXT_PRIMARY))

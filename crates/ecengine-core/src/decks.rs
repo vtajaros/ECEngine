@@ -824,6 +824,10 @@ pub fn delete_folder(conn: &mut Connection, folder_id: &str, scope: &str) -> Res
     };
 
     if let Some(pid) = parent_id {
+        tx.execute(
+            "UPDATE folders SET parent_id = ? WHERE parent_id = ?",
+            params![pid, folder_id],
+        )?;
         let parent_name: Option<String> = tx
             .query_row("SELECT name FROM folders WHERE id = ?", params![pid], |r| {
                 r.get(0)
@@ -908,27 +912,54 @@ pub fn set_folder_parent(
                 "Destination folder does not belong to the correct scope.".into(),
             ));
         }
-        if grandparent.is_some() {
+        if pid == folder_id {
             return Err(CoreError::Validation(
-                "Max folder depth is 1. Cannot nest deeper.".into(),
+                "Cannot nest a folder inside itself.".into(),
             ));
         }
-        let child_count: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM folders WHERE parent_id = ?",
-            params![folder_id],
-            |r| r.get(0),
-        )?;
-        if child_count > 0 {
-            return Err(CoreError::Validation(
-                "Cannot nest folder — it already contains subfolders. Move or remove them first."
-                    .into(),
-            ));
+        // Cycle guard: walk ancestors of `pid` to prevent circular nesting
+        let mut cursor = grandparent;
+        let mut hops = 0usize;
+        while let Some(anc) = cursor {
+            if anc == folder_id || hops > 32 {
+                return Err(CoreError::Validation(
+                    "Cannot nest a folder inside one of its own subfolders.".into(),
+                ));
+            }
+            cursor = conn
+                .query_row(
+                    "SELECT parent_id FROM folders WHERE id = ?",
+                    params![anc],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .flatten();
+            hops += 1;
         }
     }
 
     conn.execute(
         "UPDATE folders SET parent_id = ? WHERE id = ?",
         params![parent_id, folder_id],
+    )?;
+    Ok(())
+}
+
+/// Moves a deck/topic directly into a folder (or `Uncategorized` when `folder_id` is `None`).
+pub fn move_topic_to_folder(
+    conn: &Connection,
+    topic_id: &str,
+    folder_id: Option<&str>,
+    folder_name: &str,
+) -> Result<()> {
+    let clean_name = if folder_name.trim().is_empty() {
+        "Uncategorized"
+    } else {
+        folder_name.trim()
+    };
+    conn.execute(
+        "UPDATE topics SET folder_id = ?, folder_name = ? WHERE id = ?",
+        params![folder_id, clean_name, topic_id],
     )?;
     Ok(())
 }

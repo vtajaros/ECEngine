@@ -28,28 +28,31 @@ use ecengine_core::gauntlet_engine::{
 };
 use ecengine_core::math::format_rich_text;
 use gpui::{
-    div, prelude::FluentBuilder, px, relative, rgba, AnyElement, Context, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
+    div, prelude::FluentBuilder, px, relative, rgba, AnyElement, ClipboardItem, Context,
+    FontWeight, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
 };
 use gpui_component::scroll::ScrollableElement;
 use rand::seq::SliceRandom;
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::app::EcEngineApp;
+use crate::app::{EcEngineApp, NavTab};
 use crate::audio::{survival_music_region, timed_music_region, MusicRegion, SoundCue};
 use crate::components::{
-    accent_left_card, animate_badge_pop, animate_mcq_correct, animate_mcq_wrong_shake,
-    constrained_image, icon, icon_button, lab_button, math_or_text_view, rich_text_block,
-    should_stack_choices, study_progress_bar, subject_badge, toggle_switch_row, BtnVariant,
+    accent_left_card, ai_explanation_panel, animate_badge_pop, animate_mcq_correct,
+    animate_mcq_wrong_shake, build_text_explanation_prompt, build_visual_breakdown_prompt,
+    constrained_image, get_context_split_button, icon, icon_button, lab_button, math_or_text_view,
+    rich_text_block, should_stack_choices, study_progress_bar, subject_badge, toggle_switch_row,
+    BtnVariant, ContextPromptData,
 };
+use crate::screens::analytics::AnalyticsTab;
 use crate::theme::{
-    accent_glow_shadow, c, card_shadows, danger_glow_shadow, mcq_correct_glow_shadow,
-    mcq_wrong_glow_shadow, subtle_card_shadows, subject_badge_colors, ACCENT, ACCENT_TINT,
-    BG_BUTTON_DARK, BG_CANVAS, BG_SURFACE, BG_SURFACE_ALT, BG_SURFACE_HOVER, BORDER_ACCENT,
-    BORDER_DEFAULT, BORDER_STRONG, BORDER_SUBTLE, DANGER, DANGER_BORDER, DANGER_TINT, FONT_MONO,
-    INFO, INFO_TINT, MCQ_CORRECT_BG, MCQ_WRONG_BG, TEXT_MUTED, TEXT_ON_LIGHT, TEXT_PRIMARY,
-    TEXT_SECONDARY, TEXT_WHITE, WARN,
+    accent_glow_shadow, c, card_shadows, danger_glow_shadow, font_display, font_ui,
+    mcq_correct_glow_shadow, mcq_wrong_glow_shadow, subject_badge_colors, subtle_card_shadows,
+    ACCENT, ACCENT_TINT, BG_BUTTON_DARK, BG_CANVAS, BG_SURFACE, BG_SURFACE_ALT, BG_SURFACE_HOVER,
+    BORDER_ACCENT, BORDER_DEFAULT, BORDER_STRONG, BORDER_SUBTLE, DANGER, DANGER_BORDER,
+    DANGER_TINT, FONT_MONO, INFO, INFO_TINT, MCQ_CORRECT_BG, MCQ_WRONG_BG, TEXT_MUTED,
+    TEXT_ON_LIGHT, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_WHITE, WARN,
 };
 
 const DEFAULT_ELO: f64 = 500.0;
@@ -61,6 +64,7 @@ const FEEDBACK_DELAY_MS: u64 = 550;
 pub enum GauntletPhase {
     Hub,
     Setup,
+    Countdown,
     Playing,
     Summary,
 }
@@ -69,6 +73,7 @@ pub enum GauntletPhase {
 pub enum GauntletHubModal {
     Ranks,
     Records,
+    #[allow(dead_code)]
     WeakAreas,
     Faq,
 }
@@ -301,6 +306,7 @@ pub struct ActiveRun {
 
 pub struct GauntletState {
     pub phase: GauntletPhase,
+    pub countdown_step: u8,
     pub hub_modal: Option<GauntletHubModal>,
     pub config: GauntletConfig,
     pub pool_sizes: HashMap<String, i64>,
@@ -311,6 +317,10 @@ pub struct GauntletState {
     pub run: Option<ActiveRun>,
     pub summary: Option<RunSummary>,
     pub review_filter: ReviewFilter,
+    pub summary_ai_index: Option<usize>,
+    pub summary_ai_loading: bool,
+    pub summary_ai_text: Option<String>,
+    pub summary_flagged: HashSet<String>,
     pub run_generation: u64,
     pub top_up_in_flight: bool,
 }
@@ -325,6 +335,7 @@ impl GauntletState {
     pub fn new() -> Self {
         Self {
             phase: GauntletPhase::Hub,
+            countdown_step: 3,
             hub_modal: None,
             config: GauntletConfig::default(),
             pool_sizes: HashMap::new(),
@@ -335,6 +346,10 @@ impl GauntletState {
             run: None,
             summary: None,
             review_filter: ReviewFilter::All,
+            summary_ai_index: None,
+            summary_ai_loading: false,
+            summary_ai_text: None,
+            summary_flagged: HashSet::new(),
             run_generation: 0,
             top_up_in_flight: false,
         }
@@ -727,10 +742,98 @@ impl EcEngineApp {
             flagged_ids: HashSet::new(),
         });
 
+        self.gauntlet.phase = GauntletPhase::Countdown;
+        self.gauntlet.countdown_step = 3;
+        self.gauntlet.summary_ai_index = None;
+        self.gauntlet.summary_ai_text = None;
+        self.gauntlet.summary_ai_loading = false;
+        self.gauntlet.summary_flagged.clear();
+        self.sound.play(SoundCue::Tick);
         self.sound.music_set_low_health(false);
         self.sound.music_set_region(MusicRegion::EnemiesNearby);
-        self.spawn_gauntlet_timer_loop(generation, cx);
+
+        // Crisp 3 → 2 → 1 → GO! countdown before activating live run timer
+        cx.spawn(async move |entity, cx| {
+            for step in [2u8, 1, 0] {
+                cx.background_executor()
+                    .timer(Duration::from_millis(620))
+                    .await;
+                let keep = entity.update(cx, |app, cx| {
+                    if app.gauntlet.phase != GauntletPhase::Countdown
+                        || app.gauntlet.run_generation != generation
+                    {
+                        return false;
+                    }
+                    app.gauntlet.countdown_step = step;
+                    app.sound.play(if step == 0 {
+                        SoundCue::Correct
+                    } else {
+                        SoundCue::Tick
+                    });
+                    cx.notify();
+                    true
+                });
+                if !matches!(keep, Ok(true)) {
+                    return;
+                }
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(380))
+                .await;
+            let _ = entity.update(cx, |app, cx| {
+                if app.gauntlet.phase == GauntletPhase::Countdown
+                    && app.gauntlet.run_generation == generation
+                {
+                    if let Some(ref mut r) = app.gauntlet.run {
+                        r.last_tick_instant = Instant::now();
+                    }
+                    app.gauntlet.phase = GauntletPhase::Playing;
+                    app.spawn_gauntlet_timer_loop(generation, cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
         cx.notify();
+    }
+
+    fn gauntlet_request_summary_ai(&mut self, idx: usize, a: GauntletAnswerRecord, cx: &mut Context<Self>) {
+        if self.gauntlet.summary_ai_index == Some(idx) && !self.gauntlet.summary_ai_loading {
+            self.gauntlet.summary_ai_index = None;
+            self.gauntlet.summary_ai_text = None;
+            cx.notify();
+            return;
+        }
+        self.gauntlet.summary_ai_index = Some(idx);
+        self.gauntlet.summary_ai_loading = true;
+        self.gauntlet.summary_ai_text = None;
+        cx.notify();
+
+        let groq = self.services.groq.clone();
+        let rt = self.rt.clone();
+        let req = ecengine_core::ai::ExplainQuestionPayload {
+            question: a.question.clone(),
+            choices: a.choices.clone(),
+            correct_answer_index: a.answer_index,
+        };
+
+        cx.spawn(async move |entity, cx| {
+            let res = rt.spawn(async move { groq.explain_question(&req).await }).await;
+            let _ = entity.update(cx, |app, cx| {
+                if app.gauntlet.summary_ai_index == Some(idx) {
+                    app.gauntlet.summary_ai_loading = false;
+                    app.gauntlet.summary_ai_text = Some(match res {
+                        Ok(r) => r
+                            .text
+                            .or(r.error)
+                            .unwrap_or_else(|| "No explanation returned.".into()),
+                        Err(e) => format!("AI request failed: {e}"),
+                    });
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn spawn_gauntlet_timer_loop(&self, generation: u64, cx: &mut Context<Self>) {
@@ -1311,9 +1414,43 @@ impl EcEngineApp {
         match self.gauntlet.phase {
             GauntletPhase::Hub => self.render_gauntlet_hub(cx).into_any_element(),
             GauntletPhase::Setup => self.render_gauntlet_setup(cx).into_any_element(),
+            GauntletPhase::Countdown => self.render_gauntlet_countdown().into_any_element(),
             GauntletPhase::Playing => self.render_gauntlet_playing(cx).into_any_element(),
             GauntletPhase::Summary => self.render_gauntlet_summary(cx).into_any_element(),
         }
+    }
+
+    fn render_gauntlet_countdown(&self) -> impl IntoElement {
+        let step = self.gauntlet.countdown_step;
+        let (label, sub, col) = match step {
+            3 => ("3", "CALIBRATING ARENA...", c(TEXT_WHITE)),
+            2 => ("2", "LOCKING QUESTION POOL...", c(WARN)),
+            1 => ("1", "READY...", c(ACCENT)),
+            _ => ("GO!", "BEGIN!", c(ACCENT)),
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(14.0))
+            .child(
+                div()
+                    .font_family(font_display())
+                    .text_size(px(108.0))
+                    .font_weight(FontWeight::BLACK)
+                    .text_color(col)
+                    .child(label),
+            )
+            .child(
+                div()
+                    .font_family(font_ui())
+                    .text_size(px(16.0))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(c(TEXT_SECONDARY))
+                    .child(sub),
+            )
     }
 
     fn render_gauntlet_hub(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1390,8 +1527,8 @@ impl EcEngineApp {
                             .gap(px(6.0))
                             .child(
                                 div()
-                                    .text_xl()
-                                    .font_family(FONT_MONO)
+                                    .font_family(font_display())
+                                    .text_size(px(21.0))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(c(TEXT_PRIMARY))
                                     .child("TIME TRIAL"),
@@ -1485,8 +1622,8 @@ impl EcEngineApp {
                             .gap(px(6.0))
                             .child(
                                 div()
-                                    .text_xl()
-                                    .font_family(FONT_MONO)
+                                    .font_family(font_display())
+                                    .text_size(px(21.0))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(c(TEXT_PRIMARY))
                                     .child("SURVIVAL"),
@@ -1640,26 +1777,38 @@ impl EcEngineApp {
                 }),
         );
 
-        // 4 Subtle Footer Links: RANKINGS, FAQ, RECORDS, WEAK AREAS & STATS
+        // Icon-equipped Footer Links: RANKINGS, FAQ, RECORDS, WEAK AREAS & STATS (opens Analytics Mastery!)
         let footer_link = |id: &'static str,
                            label: &'static str,
+                           ic: &'static str,
                            modal: GauntletHubModal,
                            cx: &mut Context<Self>| {
             div()
                 .id(id)
-                .px(px(10.0))
+                .px(px(11.0))
                 .py(px(6.0))
-                .rounded(px(6.0))
+                .rounded(px(7.0))
+                .bg(rgba(0x161616_CC))
+                .border_1()
+                .border_color(c(BORDER_SUBTLE))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.gauntlet.hub_modal = Some(modal);
                     cx.notify();
                 }))
-                .text_size(px(11.0))
-                .font_family(FONT_MONO)
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .font_family(font_ui())
+                .text_size(px(12.5))
                 .font_weight(FontWeight::BOLD)
-                .text_color(c(TEXT_MUTED))
-                .hover(|s| s.bg(c(BG_SURFACE_ALT)).text_color(c(TEXT_PRIMARY)))
+                .text_color(c(TEXT_SECONDARY))
+                .hover(|s| {
+                    s.bg(c(BG_SURFACE))
+                        .border_color(c(BORDER_ACCENT))
+                        .text_color(c(TEXT_PRIMARY))
+                })
+                .child(icon(ic, 13.0, c(ACCENT)))
                 .child(label)
         };
 
@@ -1669,57 +1818,154 @@ impl EcEngineApp {
             .flex_wrap()
             .items_center()
             .justify_center()
-            .gap(px(16.0))
+            .gap(px(10.0))
             .child(footer_link(
                 "g-hub-btn-ranks",
                 "RANKINGS",
+                "award",
                 GauntletHubModal::Ranks,
                 cx,
             ))
             .child(footer_link(
                 "g-hub-btn-faq",
                 "FAQ",
+                "help-circle",
                 GauntletHubModal::Faq,
                 cx,
             ))
             .child(footer_link(
                 "g-hub-btn-records",
                 "RECORDS",
+                "trophy",
                 GauntletHubModal::Records,
-                cx,
-            ))
-            .child(footer_link(
-                "g-hub-btn-weak",
-                "WEAK AREAS & STATS",
-                GauntletHubModal::WeakAreas,
                 cx,
             ))
             .child(
                 div()
-                    .id("g-hub-music-toggle")
-                    .px(px(10.0))
+                    .id("g-hub-btn-weak")
+                    .px(px(11.0))
                     .py(px(6.0))
-                    .rounded(px(6.0))
+                    .rounded(px(7.0))
+                    .bg(rgba(0x161616_CC))
+                    .border_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.analytics.tab = AnalyticsTab::Mastery;
+                        this.switch_nav(NavTab::Analytics, cx);
+                    }))
                     .flex()
                     .items_center()
-                    .gap(px(5.0))
-                    .cursor_pointer()
-                    .text_size(px(11.0))
-                    .font_family(FONT_MONO)
+                    .gap(px(6.0))
+                    .font_family(font_ui())
+                    .text_size(px(12.5))
                     .font_weight(FontWeight::BOLD)
-                    .text_color(if music_muted { c(TEXT_MUTED) } else { c(ACCENT) })
-                    .hover(|s| s.bg(c(BG_SURFACE_ALT)).text_color(c(TEXT_PRIMARY)))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.sound.toggle_music_muted();
-                        cx.notify();
-                    }))
-                    .child(icon(
-                        if music_muted { "volume-off" } else { "volume" },
-                        13.0,
-                        if music_muted { c(TEXT_MUTED) } else { c(ACCENT) },
-                    ))
-                    .child(if music_muted { "BGM OFF" } else { "BGM ON" }),
-            );
+                    .text_color(c(TEXT_SECONDARY))
+                    .hover(|s| {
+                        s.bg(c(BG_SURFACE))
+                            .border_color(c(BORDER_ACCENT))
+                            .text_color(c(TEXT_PRIMARY))
+                    })
+                    .child(icon("target", 13.0, c(DANGER)))
+                    .child("WEAK AREAS & STATS"),
+            )
+            .child({
+                let vol_pct = (self.ui_state.bgm_volume * 100.0).round() as i32;
+                div()
+                    .flex()
+                    .items_center()
+                    .rounded(px(7.0))
+                    .bg(rgba(0x161616_CC))
+                    .border_1()
+                    .border_color(if music_muted {
+                        c(BORDER_SUBTLE)
+                    } else {
+                        c(BORDER_ACCENT)
+                    })
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .id("g-hub-music-toggle")
+                            .px(px(10.0))
+                            .py(px(6.0))
+                            .flex()
+                            .items_center()
+                            .gap(px(5.0))
+                            .cursor_pointer()
+                            .font_family(font_ui())
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(if music_muted { c(TEXT_MUTED) } else { c(ACCENT) })
+                            .hover(|s| s.bg(c(BG_SURFACE)).text_color(c(TEXT_PRIMARY)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.sound.toggle_music_muted();
+                                cx.notify();
+                            }))
+                            .child(icon(
+                                if music_muted { "volume-off" } else { "volume" },
+                                13.0,
+                                if music_muted { c(TEXT_MUTED) } else { c(ACCENT) },
+                            ))
+                            .child(if music_muted {
+                                "BGM OFF".to_string()
+                            } else {
+                                format!("BGM {vol_pct}%")
+                            }),
+                    )
+                    .when(!music_muted, |el| {
+                        el.child(div().w(px(1.0)).h(px(16.0)).bg(c(BORDER_SUBTLE)))
+                            .child(
+                                div()
+                                    .id("g-hub-vol-down")
+                                    .px(px(7.0))
+                                    .py(px(6.0))
+                                    .cursor_pointer()
+                                    .font_family(FONT_MONO)
+                                    .text_xs()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .hover(|s| s.bg(c(BG_SURFACE)).text_color(c(ACCENT)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let next = (this.ui_state.bgm_volume - 0.1).clamp(0.05, 1.0);
+                                        this.sound.music_set_volume(next);
+                                        if let Ok(u) = this
+                                            .services
+                                            .ui_state
+                                            .update(|s| s.bgm_volume = next)
+                                        {
+                                            this.ui_state = u;
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child("−"),
+                            )
+                            .child(
+                                div()
+                                    .id("g-hub-vol-up")
+                                    .px(px(7.0))
+                                    .py(px(6.0))
+                                    .cursor_pointer()
+                                    .font_family(FONT_MONO)
+                                    .text_xs()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .hover(|s| s.bg(c(BG_SURFACE)).text_color(c(ACCENT)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let next = (this.ui_state.bgm_volume + 0.1).clamp(0.05, 1.0);
+                                        this.sound.music_set_volume(next);
+                                        if let Ok(u) = this
+                                            .services
+                                            .ui_state
+                                            .update(|s| s.bgm_volume = next)
+                                        {
+                                            this.ui_state = u;
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child("+"),
+                            )
+                    })
+            });
 
         let center_stage = div()
             .w_full()
@@ -1733,23 +1979,23 @@ impl EcEngineApp {
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(px(8.0))
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .text_size(px(52.0))
-                            .font_family(FONT_MONO)
-                            .font_weight(FontWeight::BOLD)
+                            .font_family(font_display())
+                            .text_size(px(58.0))
+                            .font_weight(FontWeight::BLACK)
                             .child(div().text_color(c(TEXT_WHITE)).child("GAUNT"))
                             .child(div().text_color(c(ACCENT)).child("LET")),
                     )
                     .child(
                         div()
-                            .text_xs()
-                            .font_family(FONT_MONO)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c(TEXT_MUTED))
+                            .font_family(font_ui())
+                            .text_size(px(14.5))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(c(TEXT_SECONDARY))
                             .child("HIGH-STAKES SPEED & ACCURACY ARENA"),
                     ),
             )
@@ -1770,7 +2016,6 @@ impl EcEngineApp {
             .relative()
             .w_full()
             .h_full()
-            .bg(c(BG_CANVAS))
             .overflow_y_scrollbar()
             .child(
                 div()
@@ -2643,7 +2888,6 @@ impl EcEngineApp {
         div()
             .w_full()
             .h_full()
-            .bg(c(BG_CANVAS))
             .overflow_y_scrollbar()
             .child(
                 div()
@@ -3905,7 +4149,7 @@ impl EcEngineApp {
                     .child("No answers match this filter."),
             );
         } else {
-            for a in filtered {
+            for (row_i, a) in filtered.into_iter().enumerate() {
                 let (badge_col, badge_txt) = match a.outcome {
                     GauntletOutcome::Correct => (ACCENT, "CORRECT"),
                     GauntletOutcome::Wrong => (DANGER, "WRONG"),
@@ -3923,82 +4167,277 @@ impl EcEngineApp {
                     .map(|s| format_rich_text(s))
                     .unwrap_or_else(|| "—".to_string());
 
+                let g_ctx = ContextPromptData {
+                    kind: "mcq",
+                    deck_name: "Gauntlet Arena".into(),
+                    subject: a.subject.clone(),
+                    tos_topic: None,
+                    card_index: row_i,
+                    total_cards: total_ans_records,
+                    question_or_front: a.question.clone(),
+                    choices: a.choices.clone(),
+                    correct_index: Some(a.answer_index),
+                    answer_or_back: a
+                        .choices
+                        .get(a.answer_index)
+                        .cloned()
+                        .unwrap_or_default(),
+                    explanation: a.explanation.clone(),
+                    image_note: None,
+                };
+                let g_text = build_text_explanation_prompt(&g_ctx);
+                let g_visual = build_visual_breakdown_prompt(&g_ctx);
+                let g_menu_id = format!("g-sum-ctx-{row_i}");
+                let g_menu_open = self.open_context_menu.as_deref() == Some(g_menu_id.as_str());
+                let g_menu_toggle = g_menu_id.clone();
+
+                let ai_open = self.gauntlet.summary_ai_index == Some(row_i);
+                let a_for_ai = a.clone();
+                let flag_cid = a.card_id.clone();
+                let is_flagged = self.gauntlet.summary_flagged.contains(&a.card_id);
+
+                let mut row_body = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(subject_badge(&a.subject))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_family(FONT_MONO)
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(c(badge_col))
+                                            .child(badge_txt),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_family(FONT_MONO)
+                                    .text_color(c(TEXT_MUTED))
+                                    .child(format!(
+                                        "{:.1}s / par {:.1}s  •  {:+.0} Elo",
+                                        a.time_ms as f64 / 1000.0,
+                                        a.par_ms as f64 / 1000.0,
+                                        a.elo_delta
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(c(TEXT_PRIMARY))
+                            .child(format_rich_text(&a.question)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(16.0))
+                            .text_xs()
+                            .child(
+                                div()
+                                    .text_color(c(TEXT_MUTED))
+                                    .child(format!("Your answer: {chosen_txt}")),
+                            )
+                            .child(
+                                div()
+                                    .text_color(c(ACCENT))
+                                    .child(format!("Correct: {correct_txt}")),
+                            ),
+                    )
+                    .when(!a.explanation.trim().is_empty(), |this| {
+                        this.child(
+                            div()
+                                .p(px(10.0))
+                                .rounded(px(7.0))
+                                .bg(c(BG_SURFACE_ALT))
+                                .child(rich_text_block(&a.explanation, 12.5, c(TEXT_SECONDARY))),
+                        )
+                    })
+                    .child(
+                        div()
+                            .pt(px(4.0))
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(get_context_split_button(
+                                g_menu_id,
+                                g_menu_open,
+                                false,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.open_context_menu = None;
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        g_text.clone(),
+                                    ));
+                                    this.set_toast("Copied Text Explanation context", false, cx);
+                                }),
+                                cx.listener(move |this, _, _, cx| {
+                                    this.open_context_menu = None;
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        g_visual.clone(),
+                                    ));
+                                    this.set_toast(
+                                        "Copied Visual Breakdown (Image) context",
+                                        false,
+                                        cx,
+                                    );
+                                }),
+                                cx.listener(move |this, _, _, cx| {
+                                    if this.open_context_menu.as_deref()
+                                        == Some(g_menu_toggle.as_str())
+                                    {
+                                        this.open_context_menu = None;
+                                    } else {
+                                        this.open_context_menu = Some(g_menu_toggle.clone());
+                                    }
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(lab_button(
+                                ("g-sum-ai", row_i),
+                                if ai_open { "Hide Explain" } else { "AI Explain" },
+                                Some("sparkles"),
+                                if ai_open {
+                                    BtnVariant::Primary
+                                } else {
+                                    BtnVariant::DeckAction
+                                },
+                                cx.listener(move |this, _, _, cx| {
+                                    this.gauntlet_request_summary_ai(row_i, a_for_ai.clone(), cx);
+                                }),
+                            ))
+                            .child(lab_button(
+                                ("g-sum-flag", row_i),
+                                if is_flagged { "Flagged" } else { "Flag Question" },
+                                Some("flag"),
+                                if is_flagged {
+                                    BtnVariant::Danger
+                                } else {
+                                    BtnVariant::Ghost
+                                },
+                                cx.listener(move |this, _, _, cx| {
+                                    let cid = flag_cid.clone();
+                                    let _ = this.services.db.call_blocking(move |conn| {
+                                        flag_question(conn, &cid, Some("flagged_from_summary"))
+                                    });
+                                    this.gauntlet.summary_flagged.insert(flag_cid.clone());
+                                    this.set_toast("Flagged question from Gauntlet pool", false, cx);
+                                }),
+                            )),
+                    );
+
+                if ai_open {
+                    let g_ai_copy = self.gauntlet.summary_ai_text.clone().unwrap_or_default();
+                    row_body = row_body.child(ai_explanation_panel(
+                        format!("g-sum-ai-panel-{row_i}"),
+                        self.gauntlet.summary_ai_loading,
+                        self.gauntlet.summary_ai_text.as_deref(),
+                        cx.listener(move |this, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(g_ai_copy.clone()));
+                            this.set_toast("Copied AI explanation", false, cx);
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.switch_nav(NavTab::Settings, cx);
+                        }),
+                    ));
+                }
+
                 review_list = review_list.child(accent_left_card(
                     c(badge_col),
                     c(BG_SURFACE),
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(8.0))
-                                        .child(subject_badge(&a.subject))
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .font_family(FONT_MONO)
-                                                .font_weight(FontWeight::BOLD)
-                                                .text_color(c(badge_col))
-                                                .child(badge_txt),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_family(FONT_MONO)
-                                        .text_color(c(TEXT_MUTED))
-                                        .child(format!(
-                                            "{:.1}s / par {:.1}s  •  {:+.0} Elo",
-                                            a.time_ms as f64 / 1000.0,
-                                            a.par_ms as f64 / 1000.0,
-                                            a.elo_delta
-                                        )),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(c(TEXT_PRIMARY))
-                                .child(format_rich_text(&a.question)),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .gap(px(16.0))
-                                .text_xs()
-                                .child(
-                                    div()
-                                        .text_color(c(TEXT_MUTED))
-                                        .child(format!("Your answer: {chosen_txt}")),
-                                )
-                                .child(
-                                    div()
-                                        .text_color(c(ACCENT))
-                                        .child(format!("Correct: {correct_txt}")),
-                                ),
-                        )
-                        .when(!a.explanation.trim().is_empty(), |this| {
-                            this.child(
-                                div()
-                                    .p(px(10.0))
-                                    .rounded(px(7.0))
-                                    .bg(c(BG_SURFACE_ALT))
-                                    .child(rich_text_block(&a.explanation, 12.5, c(TEXT_SECONDARY))),
-                            )
-                        }),
+                    row_body,
                 ));
             }
         }
+
+        // Detect Elo Rank-Up Promotion across this run
+        let avg_elo = |map: &HashMap<String, RatingEntryInput>| -> f64 {
+            let mut sum = 0.0;
+            let mut n = 0;
+            for &code in &SUBJECT_CODES {
+                if let Some(r) = map.get(code) {
+                    sum += r.rating;
+                    n += 1;
+                }
+            }
+            if n > 0 { sum / n as f64 } else { DEFAULT_ELO }
+        };
+        let rank_before = rank_for_elo(avg_elo(&sum.ratings_before));
+        let rank_after = rank_for_elo(avg_elo(&sum.ratings_after));
+        let rank_up_banner = if rank_after.min_elo > rank_before.min_elo {
+            Some(
+                div()
+                    .w_full()
+                    .p(px(16.0))
+                    .rounded(px(12.0))
+                    .bg(c(ACCENT_TINT))
+                    .border_1()
+                    .border_color(c(ACCENT))
+                    .shadow(accent_glow_shadow())
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(12.0))
+                            .child(icon("trophy", 26.0, c(ACCENT)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .font_family(font_display())
+                                            .text_base()
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(c(ACCENT))
+                                            .child("RANK PROMOTION UNLOCKED!"),
+                                    )
+                                    .child(
+                                        div()
+                                            .font_family(font_ui())
+                                            .text_sm()
+                                            .text_color(c(TEXT_PRIMARY))
+                                            .child(format!(
+                                                "{}  →  {}",
+                                                rank_before.name, rank_after.name
+                                            )),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .px(px(10.0))
+                            .py(px(4.0))
+                            .rounded_full()
+                            .bg(c(rank_after.color_hex))
+                            .font_family(font_display())
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(c(TEXT_ON_LIGHT))
+                            .child(rank_after.name),
+                    ),
+            )
+        } else {
+            None
+        };
 
         div()
             .w_full()
@@ -4008,6 +4447,7 @@ impl EcEngineApp {
             .flex()
             .flex_col()
             .gap(px(18.0))
+            .when_some(rank_up_banner, |d, b| d.child(b))
             .child(
                 div()
                     .flex()

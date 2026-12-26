@@ -19,7 +19,9 @@ use gpui_component::Root;
 
 use crate::assets::APP_LOGO_PATH;
 use crate::audio::{MusicRegion, SoundPlayer};
-use crate::components::{ambient_glow_layer, icon, icon_button, lab_button, BtnVariant};
+use crate::components::{
+    ambient_glow_layer, icon, icon_button, lab_button, BackdropView, BtnVariant,
+};
 use crate::models::DeckItem;
 use crate::screens::analytics::AnalyticsState;
 use crate::screens::dashboard::DashboardState;
@@ -32,10 +34,10 @@ use crate::screens::settings::SettingsState;
 use crate::screens::tos::TosState;
 use crate::services::AppServices;
 use crate::theme::{
-    accent_glow_shadow, c, card_shadows, danger_glow_shadow, ACCENT, ACCENT_TINT, BG_BUTTON_DARK,
-    BG_CANVAS, BG_SIDEBAR, BG_SURFACE, BG_SURFACE_ALT, BORDER_ACCENT, BORDER_DEFAULT,
-    BORDER_SUBTLE, DANGER, DANGER_BORDER, DANGER_TINT, FONT_MONO, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY,
+    accent_glow_shadow, c, card_shadows, danger_glow_shadow, font_display, font_ui, ACCENT,
+    ACCENT_TINT, BG_BUTTON_DARK, BG_CANVAS, BG_SIDEBAR, BG_SURFACE, BG_SURFACE_ALT, BORDER_ACCENT,
+    BORDER_DEFAULT, BORDER_SUBTLE, DANGER, DANGER_BORDER, DANGER_TINT, FONT_MONO, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_SECONDARY,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,14 +74,23 @@ pub struct EcEngineApp {
     pub pending_nav: Option<NavTab>,
     pub sidebar_collapsed: bool,
     pub folder_panel_collapsed: bool,
-    pub collapsed_folders: HashSet<String>,
-    pub creating_folder: bool,
+    pub folder_expanded: HashSet<String>,
+    pub folder_sort_alpha: bool,
+    /// `None` = idle, `Some(None)` = creating root folder, `Some(Some(pid))` = creating subfolder under `pid`.
+    pub folder_creating_parent: Option<Option<String>>,
     pub new_folder_input: Entity<InputState>,
+    pub folder_renaming_id: Option<String>,
+    pub rename_folder_input: Entity<InputState>,
+    pub folder_delete_confirm: Option<(String, String)>,
+    /// `(folder_id, folder_name, has_parent)` for right-click context menu.
+    pub folder_context_menu: Option<(String, String, bool)>,
+    pub folder_focused_key: Option<String>,
     pub ui_state: UiState,
     pub config: AppConfig,
 
     pub decks: Vec<DeckItem>,
     pub folders: Vec<FolderRow>,
+    pub formula_folders: Vec<FolderRow>,
     pub total_cards: i64,
 
     pub dashboard: DashboardState,
@@ -93,7 +104,11 @@ pub struct EcEngineApp {
 
     pub print_window: Option<WindowHandle<Root>>,
     pub lightbox_image: Option<PathBuf>,
+    pub open_context_menu: Option<String>,
     pub toast: Option<(String, bool)>,
+    pub toast_seq: u64,
+    pub hovered_nav: Option<NavTab>,
+    pub backdrop_view: Entity<BackdropView>,
 }
 
 impl Focusable for EcEngineApp {
@@ -108,6 +123,7 @@ impl EcEngineApp {
         let ui_state = services.ui_state.snapshot();
         let config = services.config.get_config();
         let sound = SoundPlayer::new(ui_state.sound_enabled, ui_state.custom_wrong_sound);
+        sound.music_set_volume(ui_state.bgm_volume);
         let rt = Arc::new(
             tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
@@ -117,8 +133,11 @@ impl EcEngineApp {
         );
 
         let focus_handle = cx.focus_handle();
+        let backdrop_view = cx.new(|cx| BackdropView::new(ui_state.reduce_motion, cx));
         let new_folder_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Folder name..."));
+        let rename_folder_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Rename folder..."));
         let dashboard = DashboardState::new();
         let looksfam = LooksFamState::new(window, cx);
         let flashcards = FlashcardsState::new(window, cx, ui_state.flashcards_include_mcq);
@@ -136,14 +155,21 @@ impl EcEngineApp {
             nav: NavTab::Dashboard,
             pending_nav: None,
             sidebar_collapsed: ui_state.sidebar_collapsed,
-            folder_panel_collapsed: false,
-            collapsed_folders: HashSet::new(),
-            creating_folder: false,
+            folder_panel_collapsed: ui_state.folder_sidebar_collapsed,
+            folder_expanded: HashSet::new(),
+            folder_sort_alpha: false,
+            folder_creating_parent: None,
             new_folder_input,
+            folder_renaming_id: None,
+            rename_folder_input,
+            folder_delete_confirm: None,
+            folder_context_menu: None,
+            folder_focused_key: None,
             ui_state,
             config,
             decks: Vec::new(),
             folders: Vec::new(),
+            formula_folders: Vec::new(),
             total_cards: 0,
             dashboard,
             looksfam,
@@ -155,10 +181,16 @@ impl EcEngineApp {
             settings,
             print_window: None,
             lightbox_image: None,
+            open_context_menu: None,
             toast: None,
+            toast_seq: 0,
+            hovered_nav: None,
+            backdrop_view,
         };
+        crate::theme::apply_font_preset(cx, app.ui_state.use_electron_fonts);
         app.reload_library();
         app.dashboard_refresh();
+        app.editor_mark_clean(cx);
         app
     }
 
@@ -172,11 +204,19 @@ impl EcEngineApp {
             let mastery_rows = get_formula_mastery(conn).unwrap_or_default();
             let bookmarks = get_bookmark_counts_by_topic(conn, &bookmarked).unwrap_or_default();
             let folders = get_folders(conn, "study").unwrap_or_default();
+            let formula_folders = get_folders(conn, "formula").unwrap_or_default();
             let tos_stats = get_tos_subtopic_deck_stats(conn, &bookmarked).unwrap_or_default();
-            Ok((topics, mastery_rows, bookmarks, folders, tos_stats))
+            Ok((
+                topics,
+                mastery_rows,
+                bookmarks,
+                folders,
+                formula_folders,
+                tos_stats,
+            ))
         });
 
-        if let Ok((topics, mastery_rows, bookmarks, folders, tos_stats)) = res {
+        if let Ok((topics, mastery_rows, bookmarks, folders, formula_folders, tos_stats)) = res {
             let mastery_map: HashMap<String, f64> = mastery_rows
                 .into_iter()
                 .filter_map(|m| m.mastery.map(|v| (m.topic_id, v)))
@@ -191,13 +231,30 @@ impl EcEngineApp {
                 .collect();
             self.total_cards = self.decks.iter().map(|d| d.card_count).sum();
             self.folders = folders;
+            self.formula_folders = formula_folders;
             self.looksfam.tos_stats = tos_stats;
         }
     }
 
     pub fn set_toast(&mut self, msg: impl Into<String>, is_error: bool, cx: &mut Context<Self>) {
+        self.toast_seq = self.toast_seq.wrapping_add(1);
+        let seq = self.toast_seq;
         self.toast = Some((msg.into(), is_error));
         cx.notify();
+
+        // Auto-dismiss after 3 seconds (unless superseded by a newer toast)
+        cx.spawn(async move |entity, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(3))
+                .await;
+            let _ = entity.update(cx, |app, cx| {
+                if app.toast_seq == seq {
+                    app.toast = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn toggle_bookmark(&mut self, card_id: &str, cx: &mut Context<Self>) {
@@ -243,9 +300,8 @@ impl EcEngineApp {
         .detach();
     }
 
-    /// Returns true if the user currently has an active, unfinished study session
-    /// that must be guarded by `LeaveConfirmModal` before switching tabs.
-    fn has_active_session(&self) -> bool {
+    /// Returns true if the user currently has an active study session (used for sidebar auto-collapse).
+    fn has_active_study_session(&self) -> bool {
         match self.nav {
             NavTab::LooksFam => {
                 matches!(self.looksfam.mode, LooksFamMode::Learn(_) | LooksFamMode::Test(_))
@@ -256,8 +312,17 @@ impl EcEngineApp {
         }
     }
 
+    /// Returns true if leaving the current tab must be guarded by `LeaveConfirmModal`
+    /// (active study session or unsaved deck editor changes).
+    fn has_active_session(&self, cx: &Context<Self>) -> bool {
+        self.has_active_study_session() || (self.nav == NavTab::Editor && self.editor_is_dirty(cx))
+    }
+
     fn abort_active_session(&mut self) {
         self.services.tts.kill_all();
+        if self.nav == NavTab::Editor {
+            self.editor.pending_reset_new = true;
+        }
         self.looksfam.mode = LooksFamMode::Browser;
         self.flashcards.session = None;
         self.gauntlet_abort_run();
@@ -268,6 +333,10 @@ impl EcEngineApp {
         self.services.tts.kill_all();
         if self.nav == NavTab::Gauntlet && tab != NavTab::Gauntlet {
             self.sound.music_stop();
+        }
+        if self.nav == NavTab::Editor && tab != NavTab::Editor && self.editor.edit_deck_id.is_some()
+        {
+            self.editor.pending_reset_new = true;
         }
         self.pending_nav = None;
         self.nav = tab;
@@ -294,9 +363,17 @@ impl EcEngineApp {
 
     pub fn switch_nav(&mut self, tab: NavTab, cx: &mut Context<Self>) {
         if self.nav == tab {
+            if tab == NavTab::Editor && self.editor.edit_deck_id.is_some() {
+                if self.editor_is_dirty(cx) {
+                    self.pending_nav = Some(NavTab::Editor);
+                } else {
+                    self.editor.pending_reset_new = true;
+                }
+                cx.notify();
+            }
             return;
         }
-        if self.has_active_session() {
+        if self.has_active_session(cx) {
             self.pending_nav = Some(tab);
             cx.notify();
             return;
@@ -358,6 +435,7 @@ impl EcEngineApp {
     fn is_text_input_focused(&self, window: &Window, cx: &Context<Self>) -> bool {
         let single_inputs = [
             &self.new_folder_input,
+            &self.rename_folder_input,
             &self.looksfam.search_input,
             &self.looksfam.learn_custom_count_input,
             &self.looksfam.test_custom_count_input,
@@ -399,15 +477,73 @@ impl EcEngineApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let key = event.keystroke.key.as_str();
+
+        // Editor markdown formatting shortcuts: Ctrl+B, Ctrl+I, Ctrl+U
+        if self.nav == NavTab::Editor
+            && (event.keystroke.modifiers.control || event.keystroke.modifiers.platform)
+            && !event.keystroke.modifiers.alt
+        {
+            let snippet = match key {
+                "b" | "B" => Some("**bold**"),
+                "i" | "I" => Some("*italic*"),
+                "u" | "U" => Some("__underline__"),
+                _ => None,
+            };
+            if let Some(tok) = snippet {
+                let targets = [
+                    &self.editor.question_input,
+                    &self.editor.front_input,
+                    &self.editor.back_input,
+                    &self.editor.explanation_input,
+                ];
+                for inp in targets {
+                    if inp.read(cx).focus_handle(cx).is_focused(window) {
+                        inp.update(cx, |state, cx| {
+                            let cur = state.value().to_string();
+                            state.set_value(format!("{cur}{tok}"), window, cx);
+                        });
+                        cx.notify();
+                        return;
+                    }
+                }
+            }
+            return;
+        }
+
         if event.keystroke.modifiers.control
             || event.keystroke.modifiers.alt
             || event.keystroke.modifiers.platform
         {
             return;
         }
-        let key = event.keystroke.key.as_str();
+
+        // Editor Tab indent (4 spaces) when focused in a card textarea
+        if self.nav == NavTab::Editor && key == "tab" {
+            let targets = [
+                &self.editor.question_input,
+                &self.editor.front_input,
+                &self.editor.back_input,
+                &self.editor.explanation_input,
+            ];
+            for inp in targets {
+                if inp.read(cx).focus_handle(cx).is_focused(window) {
+                    inp.update(cx, |state, cx| {
+                        let cur = state.value().to_string();
+                        state.set_value(format!("{cur}    "), window, cx);
+                    });
+                    cx.notify();
+                    return;
+                }
+            }
+        }
 
         if key == "escape" {
+            if self.open_context_menu.is_some() {
+                self.open_context_menu = None;
+                cx.notify();
+                return;
+            }
             if self.lightbox_image.is_some() {
                 self.lightbox_image = None;
                 cx.notify();
@@ -416,6 +552,52 @@ impl EcEngineApp {
             if self.pending_nav.is_some() {
                 self.pending_nav = None;
                 cx.notify();
+                return;
+            }
+            if self.editor.show_formatting_guide {
+                self.editor.show_formatting_guide = false;
+                cx.notify();
+                return;
+            }
+            if self.editor.paste_modal.is_some() {
+                self.editor.paste_modal = None;
+                cx.notify();
+                return;
+            }
+            if self.folder_context_menu.is_some()
+                || self.folder_creating_parent.is_some()
+                || self.folder_renaming_id.is_some()
+                || self.folder_delete_confirm.is_some()
+            {
+                self.folder_context_menu = None;
+                self.folder_creating_parent = None;
+                self.folder_renaming_id = None;
+                self.folder_delete_confirm = None;
+                cx.notify();
+                return;
+            }
+        }
+
+        // Inline folder create / rename Enter commit even when folder input is focused
+        if key == "enter" {
+            if self.folder_creating_parent.is_some()
+                && self
+                    .new_folder_input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window)
+            {
+                self.commit_create_folder(window, cx);
+                return;
+            }
+            if self.folder_renaming_id.is_some()
+                && self
+                    .rename_folder_input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window)
+            {
+                self.commit_rename_folder(window, cx);
                 return;
             }
         }
@@ -437,8 +619,8 @@ impl EcEngineApp {
     }
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let collapsed = self.sidebar_collapsed;
-        let width = if collapsed { px(68.0) } else { px(228.0) };
+        let collapsed = self.sidebar_collapsed || self.has_active_study_session();
+        let width = if collapsed { px(64.0) } else { px(220.0) };
 
         let mcq_count = self.decks.iter().filter(|d| d.has_mcq()).count();
         let fc_count = self
@@ -504,7 +686,38 @@ impl EcEngineApp {
             }
 
             if collapsed {
-                row = row.justify_center().child(icon(icon_name, 17.0, text_col));
+                let is_hovered = self.hovered_nav == Some(tab);
+                row = row
+                    .justify_center()
+                    .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
+                        if *hovering {
+                            this.hovered_nav = Some(tab);
+                        } else if this.hovered_nav == Some(tab) {
+                            this.hovered_nav = None;
+                        }
+                        cx.notify();
+                    }))
+                    .child(icon(icon_name, 17.0, text_col))
+                    .when(is_hovered, |this| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .left(px(52.0))
+                                .px(px(10.0))
+                                .py(px(5.0))
+                                .rounded(px(6.0))
+                                .bg(c(BG_SURFACE))
+                                .border_1()
+                                .border_color(c(BORDER_ACCENT))
+                                .shadow(card_shadows())
+                                .font_family(font_ui())
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c(TEXT_PRIMARY))
+                                .whitespace_nowrap()
+                                .child(label),
+                        )
+                    });
             } else {
                 let left = div()
                     .flex()
@@ -513,9 +726,10 @@ impl EcEngineApp {
                     .child(icon(icon_name, 16.0, text_col))
                     .child(
                         div()
-                            .text_sm()
+                            .font_family(font_ui())
+                            .text_size(px(14.5))
                             .font_weight(if active {
-                                FontWeight::SEMIBOLD
+                                FontWeight::BOLD
                             } else {
                                 FontWeight::MEDIUM
                             })
@@ -602,10 +816,13 @@ impl EcEngineApp {
                                 .flex_col()
                                 .child(
                                     div()
-                                        .text_base()
+                                        .flex()
+                                        .items_baseline()
+                                        .font_family(font_display())
+                                        .text_size(px(15.0))
                                         .font_weight(FontWeight::BOLD)
-                                        .text_color(c(TEXT_PRIMARY))
-                                        .child("ECEngine"),
+                                        .child(div().text_color(c(ACCENT)).child("ECE"))
+                                        .child(div().text_color(c(TEXT_PRIMARY)).child("ngine")),
                                 )
                                 .child(
                                     div()
@@ -766,6 +983,22 @@ impl EcEngineApp {
     /// from accidental tab-switching and resets session state cleanly on confirm.
     fn render_leave_confirm_modal(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let target_tab = self.pending_nav?;
+        let is_editor = self.nav == NavTab::Editor;
+        let modal_title = if is_editor {
+            "DISCARD UNSAVED CHANGES?"
+        } else {
+            "ABORT SESSION?"
+        };
+        let confirm_label = if is_editor {
+            "DISCARD & LEAVE"
+        } else {
+            "LEAVE SESSION"
+        };
+        let stay_label = if is_editor {
+            "KEEP EDITING"
+        } else {
+            "KEEP STUDYING"
+        };
         let session_label = match self.nav {
             NavTab::LooksFam => match self.looksfam.mode {
                 LooksFamMode::Test(_) => "You have an active Test Mode exam in progress. Leaving now will discard your unsubmitted answers. Are you sure you want to exit?",
@@ -776,6 +1009,9 @@ impl EcEngineApp {
             }
             NavTab::Gauntlet => {
                 "You have an active Gauntlet run in progress. Leaving now will abandon this run without saving your score. Are you sure you want to exit?"
+            }
+            NavTab::Editor => {
+                "You have unsaved changes in the Deck Editor. Leaving now will discard your edits. Are you sure you want to exit?"
             }
             _ => "You have an active study session. Leaving now will end your current progress. Are you sure you want to exit?",
         };
@@ -835,7 +1071,7 @@ impl EcEngineApp {
                                         .font_family(FONT_MONO)
                                         .font_weight(FontWeight::BOLD)
                                         .text_color(c(TEXT_PRIMARY))
-                                        .child("ABORT SESSION?"),
+                                        .child(modal_title),
                                 )
                                 .child(
                                     div()
@@ -873,12 +1109,12 @@ impl EcEngineApp {
                                                     this.abort_active_session();
                                                     this.perform_switch_nav(target_tab, cx);
                                                 }))
-                                                .child("LEAVE SESSION"),
+                                                .child(confirm_label),
                                         )
                                         .child(
                                             div().w_full().child(lab_button(
                                                 "leave-confirm-no",
-                                                "KEEP STUDYING",
+                                                stay_label,
                                                 None,
                                                 BtnVariant::Secondary,
                                                 cx.listener(|this, _, _, cx| {
@@ -952,47 +1188,46 @@ impl EcEngineApp {
 
     fn render_toast(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let (msg, is_err) = self.toast.as_ref()?;
-        let (bg, border, fg, ic) = if *is_err {
-            (c(DANGER_TINT), c(DANGER_BORDER), c(DANGER), "x")
+        let (border, fg, dot_shadow) = if *is_err {
+            (c(DANGER_BORDER), c(DANGER), danger_glow_shadow())
         } else {
-            (c(ACCENT_TINT), c(BORDER_ACCENT), c(ACCENT), "check")
+            (c(BORDER_ACCENT), c(ACCENT), accent_glow_shadow())
         };
         Some(
             div()
-                .id("toast-banner")
                 .absolute()
-                .bottom(px(20.0))
-                .right(px(24.0))
-                .px(px(14.0))
-                .py(px(10.0))
-                .rounded(px(10.0))
-                .bg(c(BG_SURFACE))
-                .border_1()
-                .border_color(border)
-                .shadow(card_shadows())
+                .bottom(px(22.0))
+                .left_0()
+                .right_0()
                 .flex()
-                .items_center()
-                .gap(px(10.0))
-                .cursor_pointer()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.toast = None;
-                    cx.notify();
-                }))
+                .justify_center()
                 .child(
                     div()
-                        .size(px(22.0))
-                        .rounded(px(6.0))
-                        .bg(bg)
+                        .id("toast-banner")
+                        .px(px(16.0))
+                        .py(px(9.0))
+                        .rounded_full()
+                        .bg(c(BG_SURFACE))
+                        .border_1()
+                        .border_color(border)
+                        .shadow(card_shadows())
                         .flex()
                         .items_center()
-                        .justify_center()
-                        .child(icon(ic, 13.0, fg)),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(c(TEXT_PRIMARY))
-                        .child(SharedString::from(msg.clone())),
+                        .gap(px(10.0))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.toast = None;
+                            cx.notify();
+                        }))
+                        .child(div().size(px(8.0)).rounded_full().bg(fg).shadow(dot_shadow))
+                        .child(
+                            div()
+                                .font_family(font_ui())
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c(TEXT_PRIMARY))
+                                .child(SharedString::from(msg.clone())),
+                        ),
                 )
                 .into_any_element(),
         )
@@ -1015,6 +1250,12 @@ impl Render for EcEngineApp {
             NavTab::Settings => self.render_settings(window, cx).into_any_element(),
         };
 
+        let full_backdrop = self.nav == NavTab::Gauntlet
+            && self.gauntlet.phase != crate::screens::gauntlet::GauntletPhase::Playing;
+        let reduced_motion = self.ui_state.reduce_motion;
+        self.backdrop_view
+            .update(cx, |bv, cx| bv.sync_mode(full_backdrop, reduced_motion, cx));
+
         let mut root = div()
             .id("ecengine-root")
             .track_focus(&self.focus_handle)
@@ -1023,6 +1264,7 @@ impl Render for EcEngineApp {
             .flex()
             .size_full()
             .bg(c(BG_CANVAS))
+            .font_family(font_ui())
             .text_color(c(TEXT_PRIMARY))
             .child(self.render_sidebar(cx))
             .child(
@@ -1032,6 +1274,7 @@ impl Render for EcEngineApp {
                     .h_full()
                     .overflow_hidden()
                     .child(ambient_glow_layer(self.ui_state.ambient_backdrop))
+                    .child(self.backdrop_view.clone())
                     .child(div().relative().size_full().flex().flex_col().child(content)),
             );
 

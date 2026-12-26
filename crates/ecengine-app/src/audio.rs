@@ -97,6 +97,7 @@ enum AudioCommand {
     Sfx(SoundCue),
     MusicRegion(MusicRegion),
     MusicLowHealth(bool),
+    MusicVolume(f32),
     MusicStop,
 }
 
@@ -217,6 +218,7 @@ struct MusicEngineShared {
     low_health_gain: f32,
     master_gain: f32,
     target_master_gain: f32,
+    user_volume: f32,
 }
 
 impl MusicEngineShared {
@@ -230,6 +232,7 @@ impl MusicEngineShared {
             low_health_gain: 0.0,
             master_gain: 0.0,
             target_master_gain: 0.0,
+            user_volume: 0.35,
         }
     }
 }
@@ -282,7 +285,11 @@ impl AdaptiveMusicSource {
             return;
         };
 
-        let target_master = if muted { 0.0 } else { st.target_master_gain };
+        let target_master = if muted {
+            0.0
+        } else {
+            st.target_master_gain * st.user_volume
+        };
 
         // Fast silence path when stopped and faded out
         if st.master_gain <= 0.0001 && target_master <= 0.0 && st.active_voice.is_none() {
@@ -525,7 +532,7 @@ impl SoundPlayer {
                             }
                             if let Some((ref shared, total_len, ch, sr)) = music_shared {
                                 if let Ok(mut st) = shared.lock() {
-                                    st.target_master_gain = 0.24;
+                                    st.target_master_gain = 0.65;
                                     if st.active_region == Some(region) && st.active_voice.is_some()
                                     {
                                         continue;
@@ -545,6 +552,13 @@ impl SoundPlayer {
                             if let Some((ref shared, _, _, _)) = music_shared {
                                 if let Ok(mut st) = shared.lock() {
                                     st.low_health_active = active;
+                                }
+                            }
+                        }
+                        AudioCommand::MusicVolume(vol) => {
+                            if let Some((ref shared, _, _, _)) = music_shared {
+                                if let Ok(mut st) = shared.lock() {
+                                    st.user_volume = vol.clamp(0.0, 1.0);
                                 }
                             }
                         }
@@ -604,6 +618,10 @@ impl SoundPlayer {
 
     pub fn music_set_low_health(&self, active: bool) {
         let _ = self.tx.send(AudioCommand::MusicLowHealth(active));
+    }
+
+    pub fn music_set_volume(&self, volume: f32) {
+        let _ = self.tx.send(AudioCommand::MusicVolume(volume.clamp(0.0, 1.0)));
     }
 
     pub fn music_stop(&self) {

@@ -13,23 +13,22 @@ use ecengine_core::tos::{
 };
 use gpui::{
     div, prelude::FluentBuilder, px, relative, rgba, AppContext, Context, ElementId, Entity,
-    FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window,
+    FontWeight, HighlightStyle, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, StyledText, Window,
 };
 use gpui_component::input::{Input, InputState};
 use gpui_component::scroll::ScrollableElement;
 
 use crate::app::EcEngineApp;
-use crate::components::{icon, lab_button, subject_badge, subject_filter_pill, BtnVariant};
+use crate::components::{icon, lab_button, subject_badge, BtnVariant};
 use crate::theme::{
-    accent_glow_shadow, c, subject_badge_colors, subtle_card_shadows, ACCENT, ACCENT_TINT,
-    BG_BUTTON_DARK, BG_SURFACE, BG_SURFACE_ALT, BG_SURFACE_HOVER, BORDER_ACCENT, BORDER_DEFAULT,
-    BORDER_STRONG, BORDER_SUBTLE, FONT_MONO, INFO, SUBJ_ELECS, SUBJ_EST, SUBJ_MATH, TEXT_MUTED,
-    TEXT_ON_LIGHT, TEXT_PRIMARY, TEXT_SECONDARY,
+    accent_glow_shadow, c, font_display, font_ui, subject_badge_colors, subtle_card_shadows,
+    ACCENT, ACCENT_TINT, BG_BUTTON_DARK, BG_SURFACE, BG_SURFACE_ALT, BG_SURFACE_HOVER,
+    BORDER_ACCENT, BORDER_DEFAULT, BORDER_STRONG, BORDER_SUBTLE, FONT_MONO, INFO, SUBJ_ELECS,
+    SUBJ_EST, SUBJ_MATH, TEXT_MUTED, TEXT_ON_LIGHT, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 
-const FILTER_ALL: &str = "All";
-const SUBJECT_CODES: &[&str] = &["MATH", "GEAS", "ELECS", "EST"];
+const SUBJECT_CODES: &[&str] = &["MATH", "ELECS", "GEAS", "EST"];
 
 const WEIGHT_REVIEW: u8 = 10;
 const WEIGHT_REFRESHER: u8 = 20;
@@ -70,19 +69,47 @@ impl TosState {
             InputState::new(window, cx).placeholder("Search subjects, topics, or subtopics...")
         });
         let expanded_topics = all_topic_ids();
-        let mut expanded_subjects = HashSet::new();
-        expanded_subjects.insert("MATH".to_string());
-        let mut expanded_tos_topics = HashSet::new();
-        expanded_tos_topics.insert("MATH-1.0".to_string());
+        let expanded_subjects = HashSet::new();
+        let expanded_tos_topics = HashSet::new();
         Self {
             search_input,
-            subject_filter: None,
+            subject_filter: Some("MATH"),
             checklist_filter: ChecklistFilter::All,
             expanded_topics,
             expanded_subjects,
             expanded_tos_topics,
             reset_armed: false,
         }
+    }
+}
+
+fn highlight_search_text(text: &str, query_lower: &str) -> StyledText {
+    if query_lower.is_empty() {
+        return StyledText::new(text.to_string());
+    }
+    let lower = text.to_lowercase();
+    let mut highlights = Vec::new();
+    let mut start = 0usize;
+    while let Some(pos) = lower[start..].find(query_lower) {
+        let abs = start + pos;
+        let end = abs + query_lower.len();
+        if end <= text.len() && text.is_char_boundary(abs) && text.is_char_boundary(end) {
+            highlights.push((
+                abs..end,
+                HighlightStyle {
+                    color: Some(c(ACCENT)),
+                    background_color: Some(c(ACCENT_TINT)),
+                    font_weight: Some(FontWeight::BOLD),
+                    ..Default::default()
+                },
+            ));
+        }
+        start = abs + query_lower.len().max(1);
+    }
+    if highlights.is_empty() {
+        StyledText::new(text.to_string())
+    } else {
+        StyledText::new(text.to_string()).with_highlights(highlights)
     }
 }
 
@@ -380,13 +407,16 @@ fn render_checkbox(
                 .bg(if checked {
                     c(active_tint)
                 } else {
-                    c(BG_BUTTON_DARK)
+                    c(0x1A1E26_FF)
                 })
                 .border_1()
                 .border_color(if checked {
                     c(active_border)
                 } else {
-                    c(BORDER_DEFAULT)
+                    c(0x525B6C_FF)
+                })
+                .when(!checked, |this| {
+                    this.hover(|s| s.border_color(c(0x8893A7_FF)))
                 })
                 .when(checked, |this| {
                     this.child(icon("check", 12.0, c(active_color)))
@@ -420,42 +450,45 @@ impl EcEngineApp {
                     .gap(px(12.0))
                     .child(
                         div()
-                            .size(px(40.0))
-                            .rounded(px(10.0))
+                            .size(px(44.0))
+                            .rounded(px(11.0))
                             .bg(c(ACCENT_TINT))
                             .border_1()
                             .border_color(c(BORDER_ACCENT))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(icon("book-open", 19.0, c(ACCENT))),
+                            .child(icon("folder-tree", 22.0, c(ACCENT))),
                     )
                     .child(
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(2.0))
+                            .gap(px(3.0))
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(8.0))
+                                    .gap(px(10.0))
                                     .child(
                                         div()
-                                            .text_xl()
+                                            .flex()
+                                            .items_baseline()
+                                            .font_family(font_display())
+                                            .text_size(px(26.0))
                                             .font_weight(FontWeight::BOLD)
-                                            .text_color(c(TEXT_PRIMARY))
-                                            .child("EELE ToS"),
+                                            .child(div().text_color(c(TEXT_PRIMARY)).child("EELE "))
+                                            .child(div().text_color(c(ACCENT)).child("ToS")),
                                     )
                                     .child(
                                         div()
-                                            .px(px(7.0))
-                                            .py(px(2.0))
-                                            .rounded(px(4.0))
+                                            .px(px(8.0))
+                                            .py(px(2.5))
+                                            .rounded(px(5.0))
                                             .bg(c(BG_SURFACE_ALT))
                                             .border_1()
-                                            .border_color(c(BORDER_DEFAULT))
-                                            .text_size(px(10.0))
+                                            .border_color(c(BORDER_ACCENT))
+                                            .text_size(px(10.5))
                                             .font_family(FONT_MONO)
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(c(ACCENT))
@@ -464,10 +497,11 @@ impl EcEngineApp {
                             )
                             .child(
                                 div()
-                                    .text_xs()
-                                    .font_family(FONT_MONO)
-                                    .text_color(c(TEXT_MUTED))
-                                    .child("PRC ECE TABLE OF SPECIFICATIONS (2022 TOS)"),
+                                    .font_family(font_ui())
+                                    .text_size(px(14.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child("PRC ELECTRONICS ENGINEERING TABLE OF SPECIFICATIONS · BLOOM COGNITIVE BLUEPRINT"),
                             ),
                     ),
             )
@@ -608,11 +642,8 @@ impl EcEngineApp {
                 .rounded(px(12.0))
                 .bg(c(BG_SURFACE))
                 .border_1()
-                .border_color(if is_subj_expanded {
-                    border
-                } else {
-                    c(BORDER_DEFAULT)
-                })
+                .border_color(if is_subj_expanded { fg } else { border })
+                .when(is_subj_expanded, |d| d.border_l_4().border_color(fg))
                 .shadow(subtle_card_shadows())
                 .overflow_hidden()
                 .flex()
@@ -621,10 +652,10 @@ impl EcEngineApp {
                     div()
                         .id(SharedString::from(format!("tos-subj-hdr-{}", spec.code)))
                         .w_full()
-                        .px(px(18.0))
-                        .py(px(14.0))
+                        .px(px(22.0))
+                        .py(px(18.0))
                         .bg(if is_subj_expanded {
-                            bg
+                            c(BG_SURFACE_ALT)
                         } else {
                             c(BG_SURFACE)
                         })
@@ -645,12 +676,12 @@ impl EcEngineApp {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(px(14.0))
+                        .gap(px(16.0))
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(12.0))
+                                .gap(px(14.0))
                                 .min_w_0()
                                 .child(icon(
                                     if is_subj_expanded {
@@ -658,33 +689,41 @@ impl EcEngineApp {
                                     } else {
                                         "chevron-right"
                                     },
-                                    16.0,
+                                    18.0,
                                     fg,
                                 ))
                                 .child(
                                     div()
                                         .flex()
                                         .flex_col()
-                                        .gap(px(4.0))
+                                        .gap(px(5.0))
                                         .min_w_0()
                                         .child(
                                             div()
                                                 .flex()
                                                 .items_center()
-                                                .gap(px(8.0))
+                                                .gap(px(10.0))
                                                 .child(
                                                     div()
-                                                        .text_base()
+                                                        .font_family(font_display())
+                                                        .text_size(px(17.5))
                                                         .font_weight(FontWeight::BOLD)
-                                                        .text_color(fg)
+                                                        .text_color(c(TEXT_PRIMARY))
                                                         .child(spec.label.to_uppercase()),
                                                 )
                                                 .child(
                                                     div()
+                                                        .px(px(7.0))
+                                                        .py(px(1.5))
+                                                        .rounded(px(5.0))
+                                                        .bg(c(BG_BUTTON_DARK))
+                                                        .border_1()
+                                                        .border_color(border)
                                                         .text_xs()
                                                         .font_family(FONT_MONO)
-                                                        .text_color(c(TEXT_MUTED))
-                                                        .child(format!("{}%", spec.weight_pct)),
+                                                        .font_weight(FontWeight::BOLD)
+                                                        .text_color(c(TEXT_PRIMARY))
+                                                        .child(format!("{}% WEIGHT", spec.weight_pct)),
                                                 ),
                                         )
                                         .child(diff_summary_line(
@@ -697,19 +736,19 @@ impl EcEngineApp {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(12.0))
+                                .gap(px(14.0))
                                 .flex_shrink_0()
-                                .child(diff_bar(spec.difficulty, 96.0))
+                                .child(diff_bar(spec.difficulty, 114.0))
                                 .child(
                                     div()
-                                        .px(px(9.0))
-                                        .py(px(3.0))
+                                        .px(px(11.0))
+                                        .py(px(4.0))
                                         .rounded(px(6.0))
                                         .bg(bg)
                                         .border_1()
                                         .border_color(border)
-                                        .text_size(px(10.5))
-                                        .font_family(FONT_MONO)
+                                        .font_family(font_ui())
+                                        .text_size(px(12.5))
                                         .font_weight(FontWeight::BOLD)
                                         .text_color(fg)
                                         .child(format!("{topic_count} TOPICS")),
@@ -789,12 +828,13 @@ impl EcEngineApp {
                                         ))
                                         .child(
                                             div()
-                                                .text_sm()
-                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .font_family(font_ui())
+                                                .text_size(px(16.0))
+                                                .font_weight(FontWeight::BOLD)
                                                 .text_color(c(TEXT_PRIMARY))
                                                 .overflow_hidden()
                                                 .truncate()
-                                                .child(topic.name.clone()),
+                                                .child(highlight_search_text(&topic.name, &ql)),
                                         ),
                                 )
                                 .child(
@@ -888,9 +928,10 @@ impl EcEngineApp {
                                                 )
                                                 .child(
                                                     div()
-                                                        .text_sm()
-                                                        .text_color(c(TEXT_SECONDARY))
-                                                        .child(row.label.clone()),
+                                                        .text_size(px(14.5))
+                                                        .font_family(font_ui())
+                                                        .text_color(c(TEXT_PRIMARY))
+                                                        .child(highlight_search_text(&row.label, &ql)),
                                                 ),
                                         )
                                         .child(
@@ -912,41 +953,105 @@ impl EcEngineApp {
                                         ),
                                 );
                             }
-                        } else if !matching_subs.is_empty() {
-                            // Fallback: show syllabus subtopics if no PRC rows matched
-                            let last_idx = matching_subs.len() - 1;
-                            for (pos, sub) in matching_subs.iter().enumerate() {
-                                let is_last = pos == last_idx;
-                                body = body.child(
+                        }
+
+                        // Also display individual syllabus subtopics + inline library card coverage
+                        if !matching_subs.is_empty() {
+                            let prefix_id = topic.id.trim_end_matches(".0");
+                            let mut sub_section = div()
+                                .w_full()
+                                .px(px(18.0))
+                                .py(px(10.0))
+                                .border_t_1()
+                                .border_color(c(BORDER_SUBTLE))
+                                .bg(rgba(0x000000_18))
+                                .flex()
+                                .flex_col()
+                                .gap(px(5.0))
+                                .child(
+                                    div()
+                                        .font_family(font_ui())
+                                        .text_size(px(11.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(c(TEXT_MUTED))
+                                        .child("SYLLABUS SUBTOPICS & DECK COVERAGE"),
+                                );
+                            for (si, sub) in matching_subs.iter().enumerate() {
+                                let sub_id = format!("{prefix_id}.{}", si + 1);
+                                let stat_opt = self.looksfam.tos_stats.get(&sub_id);
+                                sub_section = sub_section.child(
                                     div()
                                         .w_full()
-                                        .px(px(18.0))
-                                        .py(px(8.0))
-                                        .border_b_1()
-                                        .border_color(if is_last {
-                                            rgba(0x000000_00).into()
-                                        } else {
-                                            c(BORDER_SUBTLE)
-                                        })
+                                        .px(px(10.0))
+                                        .py(px(5.0))
+                                        .rounded(px(6.0))
                                         .hover(|s| s.bg(c(BG_SURFACE_ALT)))
                                         .flex()
                                         .items_center()
+                                        .justify_between()
                                         .gap(px(10.0))
                                         .child(
                                             div()
-                                                .size(px(6.0))
-                                                .rounded_full()
-                                                .flex_shrink_0()
-                                                .bg(fg),
+                                                .flex_1()
+                                                .min_w_0()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(8.0))
+                                                .child(
+                                                    div()
+                                                        .size(px(5.0))
+                                                        .rounded_full()
+                                                        .flex_shrink_0()
+                                                        .bg(fg),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .font_family(FONT_MONO)
+                                                        .text_size(px(12.5))
+                                                        .text_color(c(TEXT_SECONDARY))
+                                                        .child(highlight_search_text(sub, &ql)),
+                                                ),
                                         )
-                                        .child(
-                                            div()
-                                                .text_sm()
-                                                .text_color(c(TEXT_SECONDARY))
-                                                .child(*sub),
-                                        ),
+                                        .when_some(stat_opt, |el, st| {
+                                            let mastery_pct = st.mastery.round() as i64;
+                                            el.child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(6.0))
+                                                    .flex_shrink_0()
+                                                    .child(
+                                                        div()
+                                                            .px(px(6.0))
+                                                            .py(px(1.5))
+                                                            .rounded(px(4.0))
+                                                            .bg(c(BG_BUTTON_DARK))
+                                                            .border_1()
+                                                            .border_color(c(BORDER_DEFAULT))
+                                                            .font_family(FONT_MONO)
+                                                            .text_size(px(10.0))
+                                                            .text_color(c(TEXT_SECONDARY))
+                                                            .child(format!("{} cards", st.card_count)),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .px(px(6.0))
+                                                            .py(px(1.5))
+                                                            .rounded(px(4.0))
+                                                            .bg(c(ACCENT_TINT))
+                                                            .border_1()
+                                                            .border_color(c(BORDER_ACCENT))
+                                                            .font_family(FONT_MONO)
+                                                            .text_size(px(10.0))
+                                                            .font_weight(FontWeight::BOLD)
+                                                            .text_color(c(ACCENT))
+                                                            .child(format!("{mastery_pct}%")),
+                                                    ),
+                                            )
+                                        }),
                                 );
                             }
+                            body = body.child(sub_section);
                         }
 
                         topic_card = topic_card.child(body);
@@ -1007,7 +1112,17 @@ impl EcEngineApp {
     /// Renders the **Checklist** weighted 3-column study tracker tab.
     pub fn render_checklist(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let query = self.tos.search_input.read(cx).value().trim().to_string();
-        let active_subject = self.tos.subject_filter;
+        let active_subject_code: &'static str = self
+            .tos
+            .subject_filter
+            .or_else(|| {
+                SUBJECT_CODES
+                    .iter()
+                    .copied()
+                    .find(|c| *c == self.ui_state.checklist_subject.as_str())
+            })
+            .unwrap_or("MATH");
+        let active_subject = Some(active_subject_code);
         let completion_filter = self.tos.checklist_filter;
         let reset_armed = self.tos.reset_armed;
         let total_subs = total_subtopic_count();
@@ -1058,7 +1173,8 @@ impl EcEngineApp {
                             .gap(px(2.0))
                             .child(
                                 div()
-                                    .text_xl()
+                                    .font_family(font_display())
+                                    .text_size(px(22.0))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(c(TEXT_PRIMARY))
                                     .child("REVIEW CHECKLIST"),
@@ -1167,11 +1283,14 @@ impl EcEngineApp {
                     .cursor_pointer()
                     .hover(move |s| s.border_color(fg))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.tos.subject_filter = if this.tos.subject_filter == Some(code) {
-                            None
-                        } else {
-                            Some(code)
-                        };
+                        this.tos.subject_filter = Some(code);
+                        if let Ok(u) = this
+                            .services
+                            .ui_state
+                            .update(|s| s.checklist_subject = code.to_string())
+                        {
+                            this.ui_state = u;
+                        }
                         cx.notify();
                     }))
                     .flex()
@@ -1230,201 +1349,115 @@ impl EcEngineApp {
             );
         }
 
+        // Slim Electron-inspired 1-row global readiness bar + 4 subject cards acting directly as subject filter
         let summary_card = div()
             .w_full()
-            .p(px(20.0))
-            .rounded(px(14.0))
-            .bg(c(BG_SURFACE))
-            .border_1()
-            .border_color(c(BORDER_DEFAULT))
-            .shadow(subtle_card_shadows())
             .flex()
             .flex_col()
-            .gap(px(16.0))
+            .gap(px(10.0))
             .child(
                 div()
                     .w_full()
+                    .px(px(16.0))
+                    .py(px(11.0))
+                    .rounded(px(12.0))
+                    .bg(c(BG_SURFACE))
+                    .border_1()
+                    .border_color(c(BORDER_DEFAULT))
+                    .shadow(subtle_card_shadows())
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .gap(px(16.0))
-                    .flex_wrap()
+                    .gap(px(14.0))
                     .child(
                         div()
                             .flex()
-                            .flex_col()
-                            .gap(px(4.0))
+                            .items_center()
+                            .gap(px(10.0))
                             .child(
                                 div()
+                                    .font_family(font_ui())
                                     .text_xs()
-                                    .font_family(FONT_MONO)
                                     .font_weight(FontWeight::BOLD)
-                                    .text_color(c(TEXT_MUTED))
-                                    .child("OVERALL BOARD EXAM READINESS"),
+                                    .text_color(c(ACCENT))
+                                    .child("OVERALL READINESS"),
                             )
                             .child(
                                 div()
-                                    .flex()
-                                    .items_end()
-                                    .gap(px(10.0))
+                                    .w(px(180.0))
+                                    .h(px(8.0))
+                                    .rounded_full()
+                                    .bg(c(BG_BUTTON_DARK))
+                                    .border_1()
+                                    .border_color(c(BORDER_SUBTLE))
+                                    .overflow_hidden()
                                     .child(
                                         div()
-                                            .text_size(px(34.0))
-                                            .font_family(FONT_MONO)
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(c(ACCENT))
-                                            .child(format!("{:.1}%", overall_pct)),
-                                    )
-                                    .child(
-                                        div()
-                                            .pb(px(6.0))
-                                            .text_xs()
-                                            .font_family(FONT_MONO)
-                                            .text_color(c(TEXT_SECONDARY))
-                                            .child(format!("weighted across {total_subs} subtopics")),
+                                            .h_full()
+                                            .w(relative(overall_frac))
+                                            .rounded_full()
+                                            .bg(c(ACCENT))
+                                            .shadow(accent_glow_shadow()),
                                     ),
+                            )
+                            .child(
+                                div()
+                                    .font_family(font_display())
+                                    .text_base()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(c(ACCENT))
+                                    .child(format!("{:.1}%", overall_pct)),
                             ),
                     )
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(14.0))
+                            .gap(px(8.0))
                             .flex_wrap()
                             .child(
                                 div()
-                                    .px(px(12.0))
-                                    .py(px(8.0))
-                                    .rounded(px(8.0))
+                                    .px(px(9.0))
+                                    .py(px(4.0))
+                                    .rounded(px(6.0))
                                     .bg(c(BG_SURFACE_ALT))
                                     .border_1()
                                     .border_color(c(0x00BFFF_44))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(10.0))
-                                            .font_family(FONT_MONO)
-                                            .text_color(c(INFO))
-                                            .child(format!("REVIEW ({WEIGHT_REVIEW}%)")),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_family(FONT_MONO)
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(c(TEXT_PRIMARY))
-                                            .child(format!("{rev_count}/{total_subs}")),
-                                    ),
+                                    .text_xs()
+                                    .font_family(FONT_MONO)
+                                    .text_color(c(INFO))
+                                    .child(format!("REV {rev_count}/{total_subs}")),
                             )
                             .child(
                                 div()
-                                    .px(px(12.0))
-                                    .py(px(8.0))
-                                    .rounded(px(8.0))
+                                    .px(px(9.0))
+                                    .py(px(4.0))
+                                    .rounded(px(6.0))
                                     .bg(c(BG_SURFACE_ALT))
                                     .border_1()
                                     .border_color(c(0xF59E0B_44))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(10.0))
-                                            .font_family(FONT_MONO)
-                                            .text_color(c(SUBJ_MATH))
-                                            .child(format!("REFRESHER ({WEIGHT_REFRESHER}%)")),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_family(FONT_MONO)
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(c(TEXT_PRIMARY))
-                                            .child(format!("{refr_count}/{total_subs}")),
-                                    ),
+                                    .text_xs()
+                                    .font_family(FONT_MONO)
+                                    .text_color(c(SUBJ_MATH))
+                                    .child(format!("REF {refr_count}/{total_subs}")),
                             )
                             .child(
                                 div()
-                                    .px(px(12.0))
-                                    .py(px(8.0))
-                                    .rounded(px(8.0))
+                                    .px(px(9.0))
+                                    .py(px(4.0))
+                                    .rounded(px(6.0))
                                     .bg(c(BG_SURFACE_ALT))
                                     .border_1()
                                     .border_color(c(BORDER_ACCENT))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(10.0))
-                                            .font_family(FONT_MONO)
-                                            .text_color(c(ACCENT))
-                                            .child(format!("SELF-REVIEW ({WEIGHT_SELF_REVIEW}%)")),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_family(FONT_MONO)
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(c(TEXT_PRIMARY))
-                                            .child(format!("{self_count}/{total_subs}")),
-                                    ),
+                                    .text_xs()
+                                    .font_family(FONT_MONO)
+                                    .text_color(c(ACCENT))
+                                    .child(format!("SELF {self_count}/{total_subs}")),
                             ),
                     ),
             )
-            // Phosphor green overall progress bar with glow
-            .child(
-                div()
-                    .w_full()
-                    .h(px(10.0))
-                    .rounded_full()
-                    .bg(c(BG_BUTTON_DARK))
-                    .border_1()
-                    .border_color(c(BORDER_SUBTLE))
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .h_full()
-                            .w(relative(overall_frac))
-                            .rounded_full()
-                            .bg(c(ACCENT))
-                            .shadow(accent_glow_shadow()),
-                    ),
-            )
             .child(mini_cards);
-
-        // Filter & Controls Bar
-        let mut subj_pills = div()
-            .flex()
-            .items_center()
-            .gap(px(4.0))
-            .p(px(3.0))
-            .rounded(px(9.0))
-            .bg(c(BG_SURFACE_ALT))
-            .border_1()
-            .border_color(c(BORDER_SUBTLE))
-            .child(subject_filter_pill(
-                "chk-subj-all",
-                FILTER_ALL,
-                active_subject.is_none(),
-                cx.listener(|this, _, _, cx| {
-                    this.tos.subject_filter = None;
-                    cx.notify();
-                }),
-            ));
-        for &code in SUBJECT_CODES {
-            subj_pills = subj_pills.child(subject_filter_pill(
-                SharedString::from(format!("chk-subj-{code}")),
-                code,
-                active_subject == Some(code),
-                cx.listener(move |this, _, _, cx| {
-                    this.tos.subject_filter = Some(code);
-                    cx.notify();
-                }),
-            ));
-        }
 
         let status_pills = div()
             .flex()
@@ -1510,7 +1543,6 @@ impl EcEngineApp {
                     .items_center()
                     .gap(px(10.0))
                     .flex_wrap()
-                    .child(subj_pills)
                     .child(status_pills),
             );
 

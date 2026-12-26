@@ -27,7 +27,12 @@ pub enum RichSpan {
     Plain(String),
     Bold(String),
     Italic(String),
+    Underline(String),
     Code(String),
+    /// Inline LaTeX math (`$...$` or `\(...\)`), stored as raw LaTeX for Typst SVG or Unicode fallback.
+    InlineMath(String),
+    /// Display LaTeX math (`$$...$$` or `\[...\]`), stored as raw LaTeX.
+    DisplayMath(String),
 }
 
 // ── MathLive / LaTeX Preprocessor ────────────────────────────────────────────
@@ -136,15 +141,37 @@ pub fn is_pure_math(text: &str) -> bool {
     if !is_raw_latex(t) || t.contains('$') {
         return false;
     }
-    // Strip LaTeX commands and check whether English prose words remain
+    // Strip LaTeX commands (and arguments of \text{...}/\mathrm{...}) and check whether English prose words remain
     let mut stripped = String::with_capacity(t.len());
     let chars: Vec<char> = t.chars().collect();
     let mut i = 0;
     while i < chars.len() {
         if chars[i] == '\\' {
+            let cmd_start = i + 1;
             i += 1;
             while i < chars.len() && chars[i].is_ascii_alphabetic() {
                 i += 1;
+            }
+            let cmd: String = chars[cmd_start..i].iter().collect();
+            if matches!(cmd.as_str(), "text" | "textrm" | "mathrm" | "operatorname") {
+                while i < chars.len() && chars[i].is_whitespace() {
+                    i += 1;
+                }
+                if i < chars.len() && chars[i] == '{' {
+                    let mut depth = 0usize;
+                    while i < chars.len() {
+                        if chars[i] == '{' {
+                            depth += 1;
+                        } else if chars[i] == '}' {
+                            depth = depth.saturating_sub(1);
+                            if depth == 0 {
+                                i += 1;
+                                break;
+                            }
+                        }
+                        i += 1;
+                    }
+                }
             }
             stripped.push(' ');
             continue;
@@ -285,7 +312,7 @@ impl World for MathWorld {
 }
 
 /// Minimal Typst prelude defining MiTeX helper shims without external packages.
-const MITEX_TYPST_PRELUDE: &str = r#"
+pub const MITEX_TYPST_PRELUDE: &str = r#"
 #let textmath(it) = text(it)
 #let mitexsqrt(..args) = {
   let pos = args.pos()
@@ -339,6 +366,43 @@ pub fn compile_typst_math_svg(
     font_size_pt: f32,
     hex_color: &str,
 ) -> Option<RenderedMathSvg> {
+    compile_typst_math_svg_inner(latex, font_size_pt, hex_color, true)
+}
+
+/// Renders an inline LaTeX expression to a tightly cropped transparent SVG suitable
+/// for embedding inline within AI explanations, notes, and MCQ stems.
+pub fn compile_typst_inline_math_svg(
+    latex: &str,
+    font_size_pt: f32,
+    hex_color: &str,
+) -> Option<RenderedMathSvg> {
+    let key = (
+        format!("inline:{latex}"),
+        (font_size_pt * 10.0).round() as u16,
+        hex_color.to_string(),
+    );
+    let cache = SVG_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(hit) = guard.get(&key) {
+            return Some(hit.clone());
+        }
+    }
+    let rendered = compile_typst_math_svg_inner(latex, font_size_pt, hex_color, false)?;
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() > 2048 {
+            guard.clear();
+        }
+        guard.insert(key, rendered.clone());
+    }
+    Some(rendered)
+}
+
+fn compile_typst_math_svg_inner(
+    latex: &str,
+    font_size_pt: f32,
+    hex_color: &str,
+    display: bool,
+) -> Option<RenderedMathSvg> {
     let normalized = normalize_latex(latex);
     if normalized.is_empty() {
         return None;
@@ -346,11 +410,16 @@ pub fn compile_typst_math_svg(
 
     let typst_math = mitex::convert_math(&normalized, None).ok()?;
     let color = hex_color.trim();
+    let (margin, math_block) = if display {
+        ("4pt", format!("$ {typst_math} $"))
+    } else {
+        ("1.5pt", format!("${typst_math}$"))
+    };
     let typst_src = format!(
         "{MITEX_TYPST_PRELUDE}\n\
-         #set page(width: auto, height: auto, margin: 4pt, fill: none)\n\
+         #set page(width: auto, height: auto, margin: {margin}, fill: none)\n\
          #set text(size: {font_size_pt:.1}pt, fill: rgb(\"{color}\"))\n\
-         $ {typst_math} $"
+         {math_block}"
     );
 
     let world = MathWorld::new(typst_src);
@@ -359,8 +428,10 @@ pub fn compile_typst_math_svg(
 
     let svg_str = typst_svg::svg(page, &SvgOptions::default());
     // Convert Typst points (1pt = 96/72 px) to crisp logical pixels.
-    let width = (page.frame.width().to_pt() as f32 * (96.0 / 72.0)).max(24.0);
-    let height = (page.frame.height().to_pt() as f32 * (96.0 / 72.0)).max(20.0);
+    let min_w = if display { 24.0 } else { 8.0 };
+    let min_h = if display { 20.0 } else { 12.0 };
+    let width = (page.frame.width().to_pt() as f32 * (96.0 / 72.0)).max(min_w);
+    let height = (page.frame.height().to_pt() as f32 * (96.0 / 72.0)).max(min_h);
 
     Some(RenderedMathSvg {
         svg: svg_str.into_bytes(),
@@ -393,7 +464,7 @@ pub fn latex_to_svg_measured(
         .unwrap_or_else(|| fallback_svg(latex, font_size_pt, hex_color));
 
     if let Ok(mut guard) = cache.lock() {
-        if guard.len() > 512 {
+        if guard.len() > 2048 {
             guard.clear();
         }
         guard.insert(key, rendered.clone());
@@ -996,6 +1067,20 @@ fn format_inline_scripts(input: &str) -> String {
                         i = i + 2 + rel_end + 1;
                         continue;
                     }
+                } else if chars[i + 1] == '(' {
+                    // Parenthesized superscript/subscript: `e^(v - u)`, `10^(-12)`, `f_(n + 1)`
+                    if let Some(rel_end) = chars[i + 2..].iter().position(|&c| c == ')') {
+                        if rel_end > 0 && rel_end <= 24 {
+                            let inner: String = chars[i + 2..i + 2 + rel_end].iter().collect();
+                            out.push_str(&if is_sup {
+                                to_superscript(&inner)
+                            } else {
+                                to_subscript(&inner)
+                            });
+                            i = i + 2 + rel_end + 1;
+                            continue;
+                        }
+                    }
                 } else if is_sup {
                     // Unbraced superscript: `10^-12`, `e^-3t`, `e^-as`, `e^-2(t-3)`, `m^2`, `∫_a^b`
                     let mut j = i + 1;
@@ -1191,8 +1276,9 @@ pub fn format_rich_text(input: &str) -> String {
     format_inline_scripts(&out)
 }
 
-/// Parses inline markdown (`**bold**`, `*italic*`, `` `code` ``) and inline `$math$`
-/// into styled spans for crisp rendering in GPUI text elements.
+/// Parses inline markdown (`**bold**`, `*italic*`, `__underline__`, `` `code` ``)
+/// and inline/display math (`$...$`, `$$...$$`, `\(...\)`, `\[...\]`) into styled spans
+/// for crisp rendering in GPUI text elements while protecting currency values like `$500,000`.
 pub fn parse_rich_spans(input: &str) -> Vec<RichSpan> {
     let mut spans = Vec::new();
     let chars: Vec<char> = input.chars().collect();
@@ -1208,7 +1294,43 @@ pub fn parse_rich_spans(input: &str) -> Vec<RichSpan> {
     };
 
     while i < n {
-        // Inline $...$ math
+        // Escaped dollar `\$` -> literal `$`
+        if chars[i] == '\\' && i + 1 < n && chars[i + 1] == '$' {
+            buf.push('$');
+            i += 2;
+            continue;
+        }
+
+        // LaTeX \(...\) or \[...\] delimiters
+        if chars[i] == '\\' && i + 1 < n && (chars[i + 1] == '(' || chars[i + 1] == '[') {
+            let is_display = chars[i + 1] == '[';
+            let close = if is_display { ']' } else { ')' };
+            let start = i + 2;
+            let mut j = start;
+            let mut end = None;
+            while j + 1 < n {
+                if chars[j] == '\\' && chars[j + 1] == close {
+                    end = Some(j);
+                    break;
+                }
+                j += 1;
+            }
+            if let Some(e) = end {
+                let raw: String = chars[start..e].iter().collect();
+                if !raw.trim().is_empty() {
+                    flush_plain(&mut buf, &mut spans);
+                    if is_display {
+                        spans.push(RichSpan::DisplayMath(raw.trim().to_string()));
+                    } else {
+                        spans.push(RichSpan::InlineMath(raw.trim().to_string()));
+                    }
+                    i = e + 2;
+                    continue;
+                }
+            }
+        }
+
+        // Inline $...$ or Display $$...$$ math (protecting currency like "$500,000 ... $150,000")
         if chars[i] == '$' {
             let is_display = i + 1 < n && chars[i + 1] == '$';
             let d = if is_display { 2 } else { 1 };
@@ -1216,6 +1338,9 @@ pub fn parse_rich_spans(input: &str) -> Vec<RichSpan> {
             let mut j = start;
             let mut end = None;
             while j < n {
+                if !is_display && chars[j] == '\n' {
+                    break;
+                }
                 if chars[j] == '$' && (!is_display || (j + 1 < n && chars[j + 1] == '$')) {
                     end = Some(j);
                     break;
@@ -1223,11 +1348,51 @@ pub fn parse_rich_spans(input: &str) -> Vec<RichSpan> {
                 j += 1;
             }
             if let Some(e) = end {
-                flush_plain(&mut buf, &mut spans);
                 let raw: String = chars[start..e].iter().collect();
-                spans.push(RichSpan::Code(latex_to_unicode(&raw)));
-                i = e + d;
-                continue;
+                let looks_like_currency = !is_display
+                    && raw.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false)
+                    && raw
+                        .split(|c: char| !c.is_ascii_alphabetic())
+                        .any(|w| {
+                            w.len() >= 2
+                                && !MATH_FUNCTION_WORDS.contains(&w.to_ascii_lowercase().as_str())
+                        });
+                if !looks_like_currency && !raw.trim().is_empty() {
+                    flush_plain(&mut buf, &mut spans);
+                    if is_display {
+                        spans.push(RichSpan::DisplayMath(raw.trim().to_string()));
+                    } else {
+                        spans.push(RichSpan::InlineMath(raw.trim().to_string()));
+                    }
+                    i = e + d;
+                    continue;
+                }
+            }
+        }
+
+        // __underline__
+        if chars[i] == '_' && i + 1 < n && chars[i + 1] == '_' {
+            let start = i + 2;
+            let mut j = start;
+            let mut end = None;
+            while j + 1 < n {
+                if chars[j] == '\n' {
+                    break;
+                }
+                if chars[j] == '_' && chars[j + 1] == '_' {
+                    end = Some(j);
+                    break;
+                }
+                j += 1;
+            }
+            if let Some(e) = end {
+                if e > start {
+                    flush_plain(&mut buf, &mut spans);
+                    let inner: String = chars[start..e].iter().collect();
+                    spans.push(RichSpan::Underline(format_inline_scripts(&inner)));
+                    i = e + 2;
+                    continue;
+                }
             }
         }
 
@@ -1256,13 +1421,13 @@ pub fn parse_rich_spans(input: &str) -> Vec<RichSpan> {
             }
         }
 
-        // *italic* (or single-asterisk emphasis like *Copper*)
+        // *italic* (single-asterisk emphasis like *Copper*)
         if chars[i] == '*' && i + 1 < n && !chars[i + 1].is_whitespace() {
             if let Some(rel) = chars[i + 1..].iter().position(|&c| c == '*' || c == '\n') {
                 if chars[i + 1 + rel] == '*' && rel > 0 {
                     flush_plain(&mut buf, &mut spans);
                     let inner: String = chars[i + 1..i + 1 + rel].iter().collect();
-                    spans.push(RichSpan::Bold(format_inline_scripts(&inner)));
+                    spans.push(RichSpan::Italic(format_inline_scripts(&inner)));
                     i = i + 1 + rel + 1;
                     continue;
                 }

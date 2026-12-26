@@ -19,12 +19,13 @@ use rand::seq::SliceRandom;
 use crate::app::{EcEngineApp, NavTab};
 use crate::audio::SoundCue;
 use crate::components::{
-    accent_left_card, animate_flip_fold_out, animate_flip_unfold_in, animate_slide_in,
-    constrained_image, icon, icon_button, kbd_cap, lab_button, rich_text_block, stacked_deck_card,
-    study_progress_bar, subject_badge, subject_filter_pill, toggle_switch_row, typst_math_view,
-    BtnVariant,
+    ai_explanation_panel, animate_flip_fold_out, animate_flip_unfold_in, animate_slide_in,
+    build_text_explanation_prompt, build_visual_breakdown_prompt, constrained_image,
+    get_context_split_button, icon, icon_button, kbd_cap, lab_button, rich_text_block,
+    stacked_deck_card, study_progress_bar, subject_badge, subject_filter_pill, toggle_switch_row,
+    typst_math_view, BtnVariant, ContextPromptData,
 };
-use crate::folder_panel::deck_matches_folder;
+use crate::folder_panel::{deck_matches_folder, DragDeck};
 use crate::models::{DeckItem, ParsedStudyCard};
 use crate::theme::{
     c, card_shadows, ACCENT, ACCENT_TINT, BG_BUTTON_DARK, BG_SIDEBAR, BG_SURFACE, BG_SURFACE_ALT,
@@ -854,7 +855,7 @@ impl EcEngineApp {
         actions = actions
             .child(icon_button(
                 ("fc-print", idx),
-                "printer",
+                "scroll-text",
                 false,
                 c(ACCENT),
                 cx.listener(move |this, _, _, cx| {
@@ -987,11 +988,20 @@ impl EcEngineApp {
             .child(desc_line)
             .child(bottom_row);
 
+        let drag_deck = DragDeck {
+            topic_id: deck.id.clone(),
+            name: deck.name.clone(),
+        };
         div()
+            .id(("fc-deck-drag", idx))
             .w_full()
             .h(px(224.0))
             .px(px(28.0))
             .pb(px(18.0))
+            .on_drag(drag_deck, |drag, _, _, cx| {
+                let lbl = drag.name.clone();
+                cx.new(|_| crate::folder_panel::DragDeckPreview { label: lbl })
+            })
             .child(stacked_deck_card(("fc-deck-card", idx), body))
             .into_any_element()
     }
@@ -1287,7 +1297,7 @@ impl EcEngineApp {
                     }
                 }
                 if let Some(ref ff) = folder_filter {
-                    if !deck_matches_folder(d, ff, &self.folders) {
+                    if !deck_matches_folder(d, ff, self.current_folders()) {
                         return false;
                     }
                 }
@@ -1335,13 +1345,13 @@ impl EcEngineApp {
         let header = div()
             .w_full()
             .px(px(28.0))
-            .pt(px(20.0))
-            .pb(px(14.0))
+            .pt(px(16.0))
+            .pb(px(12.0))
             .border_b_1()
             .border_color(c(BORDER_SUBTLE))
             .flex()
             .flex_col()
-            .gap(px(12.0))
+            .gap(px(10.0))
             .child(
                 div()
                     .flex()
@@ -1354,7 +1364,7 @@ impl EcEngineApp {
                             .gap(px(11.0))
                             .child(icon(
                                 if formulas_mode { "sigma" } else { "layers" },
-                                24.0,
+                                22.0,
                                 c(ACCENT),
                             ))
                             .child(
@@ -1364,6 +1374,7 @@ impl EcEngineApp {
                                     .gap(px(1.0))
                                     .child(
                                         div()
+                                            .font_family(crate::theme::font_display())
                                             .text_xl()
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(c(TEXT_PRIMARY))
@@ -1446,7 +1457,8 @@ impl EcEngineApp {
                     .flex_wrap()
                     .child(
                         div()
-                            .w(px(300.0))
+                            .flex_1()
+                            .min_w(px(240.0))
                             .child(Input::new(&self.flashcards.search_input)),
                     )
                     .child(subject_pills),
@@ -1552,18 +1564,25 @@ impl EcEngineApp {
             return div().into_any_element();
         };
 
-        // Session Review Summary Screen
+        // Session Review Summary Screen (full Electron parity: per-card list, bookmark, Get Context, Drill Weak Cards)
         if sess.finished {
             let deck_id = sess.deck_id.clone();
             let deck_name = sess.deck_name.clone();
             let total = sess.cards.len();
             let cfg = self.flashcards.modal_settings.clone();
             let preview_mode = sess.preview_mode;
+            let weak_cards: Vec<ParsedStudyCard> = sess
+                .cards
+                .iter()
+                .filter(|c| c.repetitions == 0 || c.ease_factor < 2.2)
+                .cloned()
+                .collect();
+            let has_weak = !weak_cards.is_empty();
 
             let stat_pill = |lbl: &'static str, n: usize, col| {
                 div()
                     .flex_1()
-                    .p(px(14.0))
+                    .p(px(12.0))
                     .rounded(px(9.0))
                     .bg(c(BG_BUTTON_DARK))
                     .border_1()
@@ -1571,11 +1590,11 @@ impl EcEngineApp {
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap(px(4.0))
+                    .gap(px(3.0))
                     .child(
                         div()
+                            .font_family(crate::theme::font_display())
                             .text_2xl()
-                            .font_family(FONT_MONO)
                             .font_weight(FontWeight::BOLD)
                             .text_color(col)
                             .child(n.to_string()),
@@ -1589,89 +1608,305 @@ impl EcEngineApp {
                     )
             };
 
+            let mut card_rows = div().w_full().flex().flex_col().gap(px(8.0));
+            for (ci, sc) in sess.cards.iter().enumerate() {
+                let is_bm = self.ui_state.bookmarked_ids.contains(&sc.id);
+                let bm_id = sc.id.clone();
+                let ctx_data = ContextPromptData {
+                    kind: if sc.card_type == "formula" {
+                        "formula"
+                    } else {
+                        "flashcard"
+                    },
+                    deck_name: deck_name.clone(),
+                    subject: "ECE".into(),
+                    tos_topic: None,
+                    card_index: ci,
+                    total_cards: total,
+                    question_or_front: sc.front.clone(),
+                    choices: Vec::new(),
+                    correct_index: None,
+                    answer_or_back: sc
+                        .latex
+                        .clone()
+                        .unwrap_or_else(|| sc.back.clone()),
+                    explanation: sc.explanation.clone(),
+                    image_note: sc.image_front.clone().or_else(|| sc.image_back.clone()),
+                };
+                let text_p = build_text_explanation_prompt(&ctx_data);
+                let visual_p = build_visual_breakdown_prompt(&ctx_data);
+                let menu_id = format!("fc-sum-ctx-{ci}");
+                let menu_open = self.open_context_menu.as_deref() == Some(menu_id.as_str());
+                let menu_toggle = menu_id.clone();
+
+                card_rows = card_rows.child(
+                    div()
+                        .w_full()
+                        .p(px(14.0))
+                        .rounded(px(9.0))
+                        .bg(c(BG_SURFACE_ALT))
+                        .border_1()
+                        .border_color(c(BORDER_SUBTLE))
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(10.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_family(FONT_MONO)
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(c(ACCENT))
+                                                .child(format!("#{}", ci + 1)),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_family(FONT_MONO)
+                                                .text_color(c(TEXT_MUTED))
+                                                .child(format!(
+                                                    "EF {:.2} · {}d interval",
+                                                    sc.ease_factor, sc.interval
+                                                )),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(icon_button(
+                                            ("fc-sum-bm", ci),
+                                            if is_bm { "bookmark-filled" } else { "bookmark" },
+                                            is_bm,
+                                            c(WARN),
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.toggle_bookmark(&bm_id, cx);
+                                            }),
+                                        ))
+                                        .child(get_context_split_button(
+                                            menu_id,
+                                            menu_open,
+                                            false,
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.open_context_menu = None;
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    text_p.clone(),
+                                                ));
+                                                this.set_toast(
+                                                    "Copied Text Explanation context",
+                                                    false,
+                                                    cx,
+                                                );
+                                            }),
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.open_context_menu = None;
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    visual_p.clone(),
+                                                ));
+                                                this.set_toast(
+                                                    "Copied Visual Breakdown (Image) context",
+                                                    false,
+                                                    cx,
+                                                );
+                                            }),
+                                            cx.listener(move |this, _, _, cx| {
+                                                if this.open_context_menu.as_deref()
+                                                    == Some(menu_toggle.as_str())
+                                                {
+                                                    this.open_context_menu = None;
+                                                } else {
+                                                    this.open_context_menu =
+                                                        Some(menu_toggle.clone());
+                                                }
+                                                cx.notify();
+                                            }),
+                                        )),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .grid()
+                                .grid_cols(2)
+                                .gap(px(12.0))
+                                .child(
+                                    div()
+                                        .p(px(10.0))
+                                        .rounded(px(6.0))
+                                        .bg(c(BG_BUTTON_DARK))
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(c(TEXT_PRIMARY))
+                                        .child(format_rich_text(&sc.front)),
+                                )
+                                .child(
+                                    div()
+                                        .p(px(10.0))
+                                        .rounded(px(6.0))
+                                        .bg(c(BG_BUTTON_DARK))
+                                        .text_sm()
+                                        .text_color(c(TEXT_SECONDARY))
+                                        .child(if let Some(ref tex) = sc.latex {
+                                            if sc.back_is_plain_text {
+                                                rich_text_block(tex, 13.0, c(TEXT_PRIMARY))
+                                            } else {
+                                                typst_math_view(tex, 16.0, 320.0, "#E8E8E8")
+                                            }
+                                        } else {
+                                            rich_text_block(&sc.back, 13.0, c(TEXT_SECONDARY))
+                                        }),
+                                ),
+                        ),
+                );
+            }
+
             return div()
                 .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
+                .overflow_y_scrollbar()
                 .p(px(28.0))
                 .child(
                     div()
                         .w_full()
-                        .max_w(px(560.0))
-                        .p(px(28.0))
-                        .rounded(px(14.0))
-                        .bg(c(BG_SURFACE))
-                        .border_1()
-                        .border_color(c(ACCENT))
-                        .shadow(card_shadows())
+                        .max_w(px(860.0))
+                        .mx_auto()
                         .flex()
                         .flex_col()
-                        .items_center()
                         .gap(px(18.0))
-                        .child(icon("check", 42.0, c(ACCENT)))
-                        .child(
-                            div()
-                                .text_2xl()
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(c(TEXT_PRIMARY))
-                                .child("Session Complete"),
-                        )
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(c(TEXT_MUTED))
-                                .child(format!(
-                                    "Reviewed {} cards in \"{}\" — SM-2 intervals saved.",
-                                    total, deck_name
-                                )),
-                        )
-                        .when(!preview_mode, |this| {
-                            this.child(
-                                div()
-                                    .w_full()
-                                    .flex()
-                                    .gap(px(10.0))
-                                    .child(stat_pill("AGAIN", sess.counts.again, c(DANGER)))
-                                    .child(stat_pill("HARD", sess.counts.hard, c(WARN)))
-                                    .child(stat_pill("GOOD", sess.counts.good, c(ACCENT)))
-                                    .child(stat_pill("EASY", sess.counts.easy, c(INFO))),
-                            )
-                        })
                         .child(
                             div()
                                 .w_full()
-                                .pt(px(8.0))
+                                .p(px(24.0))
+                                .rounded(px(14.0))
+                                .bg(c(BG_SURFACE))
+                                .border_1()
+                                .border_color(c(ACCENT))
+                                .shadow(card_shadows())
                                 .flex()
+                                .flex_col()
                                 .items_center()
-                                .justify_center()
-                                .gap(px(12.0))
-                                .child(lab_button(
-                                    "fc-sum-back",
-                                    "Back to Decks",
-                                    Some("arrow-left"),
-                                    BtnVariant::Secondary,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.flashcards.session = None;
-                                        cx.notify();
-                                    }),
-                                ))
-                                .child(lab_button(
-                                    "fc-sum-again",
-                                    "Review Again",
-                                    Some("rotate"),
-                                    BtnVariant::SolidAccent,
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.flashcards_start_deck_with_settings(
-                                            &deck_id,
-                                            deck_name.clone(),
-                                            cfg.clone(),
-                                            preview_mode,
-                                            cx,
-                                        );
-                                    }),
-                                )),
-                        ),
+                                .gap(px(14.0))
+                                .child(icon("check", 38.0, c(ACCENT)))
+                                .child(
+                                    div()
+                                        .font_family(crate::theme::font_display())
+                                        .text_2xl()
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(c(TEXT_PRIMARY))
+                                        .child("SESSION COMPLETE"),
+                                )
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(c(TEXT_MUTED))
+                                        .child(format!(
+                                            "Reviewed {} cards in \"{}\" — SM-2 intervals saved.",
+                                            total, deck_name
+                                        )),
+                                )
+                                .when(!preview_mode, |this| {
+                                    this.child(
+                                        div()
+                                            .w_full()
+                                            .flex()
+                                            .gap(px(10.0))
+                                            .child(stat_pill("AGAIN", sess.counts.again, c(DANGER)))
+                                            .child(stat_pill("HARD", sess.counts.hard, c(WARN)))
+                                            .child(stat_pill("GOOD", sess.counts.good, c(ACCENT)))
+                                            .child(stat_pill("EASY", sess.counts.easy, c(INFO))),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .pt(px(6.0))
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .justify_center()
+                                        .gap(px(10.0))
+                                        .child(lab_button(
+                                            "fc-sum-back",
+                                            "Back to Decks",
+                                            Some("arrow-left"),
+                                            BtnVariant::Secondary,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.flashcards.session = None;
+                                                cx.notify();
+                                            }),
+                                        ))
+                                        .when(has_weak, |this| {
+                                            let weak = weak_cards.clone();
+                                            let d_id = deck_id.clone();
+                                            let d_name = format!("{deck_name} (Weak Cards)");
+                                            this.child(lab_button(
+                                                "fc-sum-drill-weak",
+                                                format!("Drill Weak Cards ({})", weak.len()),
+                                                Some("zap"),
+                                                BtnVariant::Primary,
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.flashcards.session = Some(FlipSession {
+                                                        deck_id: d_id.clone(),
+                                                        deck_name: d_name.clone(),
+                                                        preview_mode: false,
+                                                        cards: weak.clone(),
+                                                        index: 0,
+                                                        flipped: false,
+                                                        swapped: false,
+                                                        tts_enabled: false,
+                                                        autoplay: false,
+                                                        autoplay_delay_ms: 2000,
+                                                        autoplay_nonce: 0,
+                                                        flip_phase: FlipPhase::Idle,
+                                                        finished: false,
+                                                        counts: ReviewCounts::default(),
+                                                        card_started_at: Instant::now(),
+                                                        ai_text: None,
+                                                        ai_loading: false,
+                                                        flip_nonce: 0,
+                                                        slide_nonce: 0,
+                                                        slide_dir: 0,
+                                                    });
+                                                    cx.notify();
+                                                }),
+                                            ))
+                                        })
+                                        .child(lab_button(
+                                            "fc-sum-again",
+                                            "Review Again",
+                                            Some("rotate"),
+                                            BtnVariant::SolidAccent,
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.flashcards_start_deck_with_settings(
+                                                    &deck_id,
+                                                    deck_name.clone(),
+                                                    cfg.clone(),
+                                                    preview_mode,
+                                                    cx,
+                                                );
+                                            }),
+                                        )),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_family(FONT_MONO)
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(c(TEXT_MUTED))
+                                .child(format!("CARDS REVIEWED ({total})")),
+                        )
+                        .child(card_rows),
                 )
                 .into_any_element();
         }
@@ -1877,7 +2112,40 @@ impl EcEngineApp {
 
         if showing_back {
             if let Some(ref latex) = card.latex {
-                center_body = center_body.child(typst_math_view(latex, 26.0, 640.0, "#E8E8E8"));
+                if card.back_is_plain_text {
+                    center_body = center_body.child(
+                        div()
+                            .w_full()
+                            .max_w(px(620.0))
+                            .min_w_0()
+                            .px(px(16.0))
+                            .py(px(12.0))
+                            .rounded(px(8.0))
+                            .bg(c(BG_BUTTON_DARK))
+                            .border_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .font_family(FONT_MONO)
+                            .child(rich_text_block(latex, 18.0, c(TEXT_PRIMARY))),
+                    );
+                } else {
+                    center_body = center_body.child(typst_math_view(latex, 26.0, 640.0, "#E8E8E8"));
+                }
+            }
+            if !card.variables.trim().is_empty() {
+                center_body = center_body.child(
+                    div()
+                        .w_full()
+                        .max_w(px(620.0))
+                        .min_w_0()
+                        .px(px(14.0))
+                        .py(px(10.0))
+                        .rounded(px(8.0))
+                        .bg(c(BG_BUTTON_DARK))
+                        .border_1()
+                        .border_color(c(BORDER_SUBTLE))
+                        .font_family(FONT_MONO)
+                        .child(rich_text_block(&card.variables, 13.0, c(TEXT_SECONDARY))),
+                );
             }
             if !card.back.trim().is_empty() {
                 center_body = center_body.child(
@@ -2188,19 +2456,58 @@ impl EcEngineApp {
             ));
 
         if sess.flipped {
+            let flip_ctx_data = ContextPromptData {
+                kind: if card.card_type == "formula" {
+                    "formula"
+                } else {
+                    "flashcard"
+                },
+                deck_name: sess.deck_name.clone(),
+                subject: "ECE".into(),
+                tos_topic: None,
+                card_index: sess.index,
+                total_cards: total,
+                question_or_front: card.front.clone(),
+                choices: Vec::new(),
+                correct_index: None,
+                answer_or_back: card
+                    .latex
+                    .clone()
+                    .unwrap_or_else(|| card.back.clone()),
+                explanation: card.explanation.clone(),
+                image_note: card.image_front.clone().or_else(|| card.image_back.clone()),
+            };
+            let flip_text_p = build_text_explanation_prompt(&flip_ctx_data);
+            let flip_visual_p = build_visual_breakdown_prompt(&flip_ctx_data);
+            let flip_ctx_open = self.open_context_menu.as_deref() == Some("flip-ctx");
+            let _ = copy_ctx_str;
+
             nav_row = nav_row.child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .child(lab_button(
-                        "flip-copy-ctx",
-                        "Copy Context",
-                        Some("copy"),
-                        BtnVariant::Secondary,
+                    .child(get_context_split_button(
+                        "flip-ctx",
+                        flip_ctx_open,
+                        true,
                         cx.listener(move |this, _, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(copy_ctx_str.clone()));
-                            this.set_toast("Copied card context to clipboard", false, cx);
+                            this.open_context_menu = None;
+                            cx.write_to_clipboard(ClipboardItem::new_string(flip_text_p.clone()));
+                            this.set_toast("Copied Text Explanation context", false, cx);
+                        }),
+                        cx.listener(move |this, _, _, cx| {
+                            this.open_context_menu = None;
+                            cx.write_to_clipboard(ClipboardItem::new_string(flip_visual_p.clone()));
+                            this.set_toast("Copied Visual Breakdown (Image) context", false, cx);
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            if this.open_context_menu.as_deref() == Some("flip-ctx") {
+                                this.open_context_menu = None;
+                            } else {
+                                this.open_context_menu = Some("flip-ctx".into());
+                            }
+                            cx.notify();
                         }),
                     ))
                     .child(lab_button(
@@ -2253,42 +2560,22 @@ impl EcEngineApp {
             );
         }
 
-        // AI Explanation panel (ONLY post-flip) — neon green highlight & JetBrains Mono header, crisp white body text!
+        // Hybrid AI Explanation panel (ONLY post-flip) — JetBrains Mono + Typst/MiTeX formulas + Copy + Settings shortcut
         let ai_box = if sess.flipped && (sess.ai_loading || sess.ai_text.is_some()) {
-            let inner = div()
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(7.0))
-                        .text_xs()
-                        .font_family(FONT_MONO)
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(c(ACCENT))
-                        .child(icon("sparkles", 14.0, c(ACCENT)))
-                        .child("AI EXPLANATION"),
-                )
-                .child(if sess.ai_loading {
-                    div()
-                        .text_sm()
-                        .text_color(c(TEXT_SECONDARY))
-                        .child("Generating explanation with Groq...")
-                        .into_any_element()
-                } else {
-                    rich_text_block(
-                        sess.ai_text.as_deref().unwrap_or(""),
-                        14.0,
-                        c(TEXT_PRIMARY),
-                    )
-                });
+            let fc_ai_copy = sess.ai_text.clone().unwrap_or_default();
             Some(
-                div()
-                    .w_full()
-                    .max_w(px(740.0))
-                    .child(accent_left_card(c(ACCENT), c(BG_SURFACE_ALT), inner)),
+                div().w_full().max_w(px(740.0)).child(ai_explanation_panel(
+                    "fc-ai-panel",
+                    sess.ai_loading,
+                    sess.ai_text.as_deref(),
+                    cx.listener(move |this, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(fc_ai_copy.clone()));
+                        this.set_toast("Copied AI explanation", false, cx);
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        this.switch_nav(NavTab::Settings, cx);
+                    }),
+                )),
             )
         } else {
             None

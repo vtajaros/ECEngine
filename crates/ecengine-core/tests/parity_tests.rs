@@ -89,12 +89,13 @@ fn decks_folders_progress_and_stats_roundtrip() {
     let bookmarks = get_bookmark_counts_by_topic(&conn, &["c-mcq-1".into(), "c-fc-1".into()]).unwrap();
     assert_eq!(bookmarks.get("topic-elecs-1"), Some(&2));
 
-    // Folders max-depth = 1 enforcement
+    // Multi-level folder nesting + cycle guard
     let f1 = create_folder(&conn, "Parent", None, "study").unwrap();
     let f2 = create_folder(&conn, "Child", None, "study").unwrap();
     set_folder_parent(&conn, &f2.id, Some(&f1.id), "study").unwrap();
     let f3 = create_folder(&conn, "Grandchild", None, "study").unwrap();
-    assert!(set_folder_parent(&conn, &f3.id, Some(&f2.id), "study").is_err());
+    set_folder_parent(&conn, &f3.id, Some(&f2.id), "study").unwrap();
+    assert!(set_folder_parent(&conn, &f1.id, Some(&f3.id), "study").is_err());
 
     let folders = get_folders(&conn, "study").unwrap();
     assert!(folders.iter().any(|f| f.name == "Core"));

@@ -25,13 +25,15 @@ use serde_json::Value;
 
 use crate::app::{EcEngineApp, NavTab};
 use crate::components::{
-    accent_left_card, icon, lab_button, subject_badge, subject_filter_pill, BtnVariant,
+    accent_left_card, icon, lab_button, render_multi_line_chart, subject_badge,
+    subject_filter_pill, BtnVariant, ChartSeries,
 };
 use crate::theme::{
-    accent_glow_shadow, c, subject_badge_colors, subtle_card_shadows, ACCENT, ACCENT_TINT,
-    BG_BUTTON_DARK, BG_CANVAS, BG_SURFACE, BG_SURFACE_ALT, BORDER_ACCENT, BORDER_DEFAULT,
-    BORDER_SUBTLE, DANGER, DANGER_TINT, FONT_MONO, INFO, INFO_TINT, TEXT_MUTED, TEXT_ON_LIGHT,
-    TEXT_PRIMARY, TEXT_SECONDARY, WARN,
+    accent_glow_shadow, c, danger_glow_shadow, font_display, font_ui, subject_badge_colors,
+    subtle_card_shadows, ACCENT, ACCENT_TINT, BG_BUTTON_DARK, BG_SURFACE, BG_SURFACE_ALT,
+    BORDER_ACCENT, BORDER_DEFAULT, BORDER_SUBTLE, DANGER, DANGER_TINT, FONT_MONO, INFO, INFO_TINT,
+    SUBJ_ELECS, SUBJ_EST, SUBJ_GEAS, SUBJ_MATH, TEXT_MUTED, TEXT_ON_LIGHT, TEXT_PRIMARY,
+    TEXT_SECONDARY, WARN,
 };
 
 const SUBJECTS: &[&str] = &["MATH", "GEAS", "ELECS", "EST"];
@@ -90,6 +92,7 @@ pub struct DashboardState {
     pub chart_tab: ChartTab,
     pub granularity: TrendGranularity,
     pub heatmap_year: i32,
+    pub hovered_heatmap_cell: Option<String>,
     pub session_mode_filter: SessionModeFilter,
     pub sessions_limit: usize,
 }
@@ -139,10 +142,118 @@ impl DashboardState {
             chart_tab: ChartTab::Accuracy,
             granularity: TrendGranularity::Day,
             heatmap_year: now.year(),
+            hovered_heatmap_cell: None,
             session_mode_filter: SessionModeFilter::All,
             sessions_limit: 8,
         }
     }
+}
+
+/// GPU-rendered circular Subject Distribution donut chart matching Electron's SubjectDonutChart.
+fn render_subject_donut_chart(segments: Vec<(Hsla, f32)>, center_value: String) -> gpui::Div {
+    let total: f32 = segments.iter().map(|(_, v)| *v).sum();
+    let draw_segments = segments;
+    let donut_canvas = canvas(
+        |bounds, _window, _cx| bounds,
+        move |bounds, _, window, _cx| {
+            let cx_pt = bounds.origin.x.as_f32() + bounds.size.width.as_f32() * 0.5;
+            let cy_pt = bounds.origin.y.as_f32() + bounds.size.height.as_f32() * 0.5;
+            let r_outer = (bounds.size.width.as_f32().min(bounds.size.height.as_f32()) * 0.5 - 3.0)
+                .max(24.0);
+            let r_inner = r_outer * 0.62;
+
+            let paint_ring_arc = |window: &mut gpui::Window,
+                                  start_rad: f32,
+                                  end_rad: f32,
+                                  color: Hsla| {
+                let sweep = (end_rad - start_rad).max(0.0);
+                if sweep < 0.01 {
+                    return;
+                }
+                let steps = ((sweep / 0.12).ceil() as usize).max(4);
+                let mut pb = PathBuilder::fill();
+                for i in 0..=steps {
+                    let a = start_rad + sweep * (i as f32 / steps as f32);
+                    let pt = point(px(cx_pt + r_outer * a.cos()), px(cy_pt + r_outer * a.sin()));
+                    if i == 0 {
+                        pb.move_to(pt);
+                    } else {
+                        pb.line_to(pt);
+                    }
+                }
+                for i in (0..=steps).rev() {
+                    let a = start_rad + sweep * (i as f32 / steps as f32);
+                    pb.line_to(point(
+                        px(cx_pt + r_inner * a.cos()),
+                        px(cy_pt + r_inner * a.sin()),
+                    ));
+                }
+                pb.close();
+                if let Ok(path) = pb.build() {
+                    window.paint_path(path, color);
+                }
+            };
+
+            if total <= 0.0 {
+                paint_ring_arc(
+                    window,
+                    0.0,
+                    std::f32::consts::TAU,
+                    c(BORDER_SUBTLE),
+                );
+                return;
+            }
+
+            let gap_rad = 0.045f32;
+            let mut cursor = -std::f32::consts::FRAC_PI_2;
+            for (color, val) in &draw_segments {
+                if *val <= 0.0 {
+                    continue;
+                }
+                let frac = (*val / total).clamp(0.0, 1.0);
+                let sweep = frac * std::f32::consts::TAU;
+                let a0 = cursor + gap_rad * 0.5;
+                let a1 = cursor + (sweep - gap_rad * 0.5).max(0.02);
+                paint_ring_arc(window, a0, a1, *color);
+                cursor += sweep;
+            }
+        },
+    )
+    .size(px(124.0));
+
+    div()
+        .relative()
+        .size(px(124.0))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(donut_canvas)
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .font_family(font_display())
+                        .text_size(px(18.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(c(TEXT_PRIMARY))
+                        .child(center_value),
+                )
+                .child(
+                    div()
+                        .font_family(font_ui())
+                        .text_size(px(9.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(c(TEXT_MUTED))
+                        .child("DECKS"),
+                ),
+        )
 }
 
 fn normalize_subject_code(raw: &str) -> &'static str {
@@ -380,19 +491,20 @@ fn aggregate_accuracy_trend(
     }
 }
 
-fn heatmap_cell_color(count: i64, time_spent: f64) -> Hsla {
-    if count <= 0 && time_spent <= 0.0 {
-        return c(BG_SURFACE_ALT);
+/// Electron `ReviewHeatmap.tsx` exact study-time color scale (in minutes):
+/// 0m = empty, <=30m = #003311, <=60m = #006E21, <=90m = #00A630, >90m = #00FF41.
+fn heatmap_cell_color(_count: i64, time_spent_mins: f64) -> Hsla {
+    if time_spent_mins <= 0.0 {
+        return c(0x1E222A_FF);
     }
-    let intensity = count.max((time_spent / 5.0).ceil() as i64);
-    if intensity >= 40 {
+    if time_spent_mins > 90.0 {
         c(ACCENT)
-    } else if intensity >= 20 {
-        rgba(0x00FF41_A8).into()
-    } else if intensity >= 8 {
-        rgba(0x00FF41_66).into()
+    } else if time_spent_mins > 60.0 {
+        c(0x00A630_FF)
+    } else if time_spent_mins > 30.0 {
+        c(0x006E21_FF)
     } else {
-        rgba(0x00FF41_33).into()
+        c(0x003311_FF)
     }
 }
 
@@ -948,7 +1060,7 @@ impl EcEngineApp {
                 .entry(normalize_subject_code(&row.subject))
                 .or_insert(0) += row.count;
         }
-        let total_decks_sum: i64 = breakdown_map.values().sum::<i64>().max(1);
+        let _total_decks_sum: i64 = breakdown_map.values().sum::<i64>().max(1);
 
         let mut progress_map: HashMap<&'static str, Option<f64>> = HashMap::new();
         for row in &d.subject_progress {
@@ -982,8 +1094,8 @@ impl EcEngineApp {
                             .child(icon("home", 19.0, c(ACCENT)))
                             .child(
                                 div()
+                                    .font_family(font_display())
                                     .text_xl()
-                                    .font_family(FONT_MONO)
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(c(TEXT_PRIMARY))
                                     .child("Dashboard"),
@@ -1169,8 +1281,8 @@ impl EcEngineApp {
                                         .gap(px(8.0))
                                         .child(
                                             div()
+                                                .font_family(font_display())
                                                 .text_2xl()
-                                                .font_family(FONT_MONO)
                                                 .font_weight(FontWeight::BOLD)
                                                 .text_color(days_col)
                                                 .child(days_str),
@@ -1288,13 +1400,14 @@ impl EcEngineApp {
 
         let countdown_banner = accent_left_card(c(ACCENT), c(BG_SURFACE), countdown_inner);
 
-        // ── ROW 1 (3 Balanced Panels) ────────────────────────────────────────
-        // 1A. Subject Distribution
-        let mut subject_rows = div().flex().flex_col().gap(px(8.0)).w_full().min_w_0();
+        // ── ROW 1 (Subject Distribution Donut + 7-Day Schedule) ──────────────
+        // 1A. Subject Distribution (Circular Donut + Legend & Elo Ranks)
+        let mut donut_segments: Vec<(Hsla, f32)> = Vec::new();
+        let mut subject_rows = div().flex().flex_col().gap(px(7.0)).flex_1().min_w_0();
         for &code in SUBJECTS {
-            let (fg, bg, border) = subject_badge_colors(code);
+            let (fg, _bg, _border) = subject_badge_colors(code);
             let deck_count = breakdown_map.get(code).copied().unwrap_or(0);
-            let dist_frac = (deck_count as f32 / total_decks_sum as f32).clamp(0.0, 1.0);
+            donut_segments.push((fg, deck_count as f32));
             let elo_pill = if let Some(r) = rating_map.get(code).copied() {
                 let rank = rank_for_elo(r.rating);
                 div()
@@ -1344,49 +1457,42 @@ impl EcEngineApp {
                     .w_full()
                     .min_w_0()
                     .flex()
-                    .flex_col()
-                    .gap(px(4.0))
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.0))
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .justify_between()
                             .gap(px(6.0))
                             .min_w_0()
+                            .child(subject_badge(code))
                             .child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .min_w_0()
-                                    .child(subject_badge(code))
-                                    .child(
-                                        div()
-                                            .text_size(px(10.5))
-                                            .font_family(FONT_MONO)
-                                            .text_color(c(TEXT_SECONDARY))
-                                            .child(format!("{deck_count}d")),
-                                    ),
-                            )
-                            .child(elo_pill),
+                                    .text_size(px(10.5))
+                                    .font_family(FONT_MONO)
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child(format!("{deck_count}d")),
+                            ),
                     )
-                    .child(
-                        div()
-                            .w_full()
-                            .h(px(5.0))
-                            .rounded_full()
-                            .bg(bg)
-                            .border_1()
-                            .border_color(border)
-                            .overflow_hidden()
-                            .child(div().h_full().w(relative(dist_frac)).rounded_full().bg(fg)),
-                    ),
+                    .child(elo_pill),
             );
         }
 
         let subject_dist_card = dashboard_card()
             .child(card_title_row("Subject Distribution", "trophy"))
-            .child(subject_rows)
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(16.0))
+                    .child(render_subject_donut_chart(
+                        donut_segments,
+                        d.global.total_decks.to_string(),
+                    ))
+                    .child(subject_rows),
+            )
             .child(
                 div()
                     .pt(px(6.0))
@@ -1538,7 +1644,7 @@ impl EcEngineApp {
             )
             .child(sched_bars);
 
-        // 1C. Study Activity Heatmap (12-Week / Year selector)
+        // ── ROW 1B: Full-Width 52-Week GitHub Square-Pill Activity Heatmap ───
         let mut available_years: BTreeSet<i32> = BTreeSet::new();
         available_years.insert(current_year);
         for row in &d.activity_history {
@@ -1567,7 +1673,7 @@ impl EcEngineApp {
             year_pills = year_pills.child(
                 div()
                     .id(("dash-hm-yr", y_val as usize))
-                    .px(px(6.0))
+                    .px(px(7.0))
                     .py(px(2.0))
                     .rounded(px(4.0))
                     .bg(if is_active {
@@ -1597,6 +1703,7 @@ impl EcEngineApp {
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.dashboard.heatmap_year = y_val;
+                        this.dashboard.hovered_heatmap_cell = None;
                         cx.notify();
                     }))
                     .child(format!("{y_val}")),
@@ -1604,102 +1711,317 @@ impl EcEngineApp {
         }
 
         let mut activity_map: HashMap<NaiveDate, (i64, f64)> = HashMap::new();
-        let mut latest_in_year: Option<NaiveDate> = None;
+        let mut earliest_active: Option<NaiveDate> = None;
+        let mut latest_active: Option<NaiveDate> = None;
         for row in &d.activity_history {
             if let Some(nd) = parse_naive_date(Some(&row.day)) {
                 activity_map.insert(nd, (row.count, row.time_spent));
-                if nd.year() == selected_year && (row.count > 0 || row.time_spent > 0.0) {
-                    latest_in_year = Some(latest_in_year.map_or(nd, |prev| prev.max(nd)));
+                if nd.year() == selected_year && (row.time_spent > 0.0 || row.count > 0) {
+                    earliest_active = Some(earliest_active.map_or(nd, |p| p.min(nd)));
+                    latest_active = Some(latest_active.map_or(nd, |p| p.max(nd)));
                 }
             }
         }
 
-        let end_date = if selected_year == current_year {
-            today
+        // Electron ReviewHeatmap.tsx compact range: start at the 1st of the first active month
+        // in `selected_year` (no empty wasted months), extending through today & exam/preboard target!
+        let first_of_active_month = earliest_active
+            .and_then(|d0| NaiveDate::from_ymd_opt(d0.year(), d0.month(), 1))
+            .unwrap_or_else(|| {
+                if selected_year == current_year {
+                    today - Duration::days(112)
+                } else {
+                    NaiveDate::from_ymd_opt(selected_year, 1, 1).unwrap_or(today)
+                }
+            });
+        let mut range_end = if selected_year == current_year {
+            let mut end = today;
+            if let Some(ex) = exam_date {
+                if ex > end && (ex - first_of_active_month).num_days() <= 365 {
+                    end = ex;
+                }
+            }
+            if let Some(pb) = preboard_date {
+                if pb > end && (pb - first_of_active_month).num_days() <= 365 {
+                    end = pb;
+                }
+            }
+            end
         } else {
-            latest_in_year.unwrap_or_else(|| {
+            latest_active.unwrap_or_else(|| {
                 NaiveDate::from_ymd_opt(selected_year, 12, 31).unwrap_or(today)
             })
         };
-        let start_84 = end_date - Duration::days(83);
+        // Ensure at least ~24 weeks so the full-width card looks balanced and crisp
+        if (range_end - first_of_active_month).num_days() < 168 {
+            range_end = first_of_active_month + Duration::days(168);
+        }
+
+        let start_dow = first_of_active_month.weekday().num_days_from_sunday() as i64;
+        let grid_start_sun = first_of_active_month - Duration::days(start_dow);
+        let end_dow = range_end.weekday().num_days_from_sunday() as i64;
+        let grid_end_sat = range_end + Duration::days(6 - end_dow);
+        let total_days = ((grid_end_sat - grid_start_sun).num_days() + 1).max(7);
+        let num_weeks = ((total_days as usize) / 7).clamp(16, 53);
 
         let mut total_time = 0.0f64;
         let mut total_active_days = 0i64;
-        for row in &d.activity_history {
-            if let Some(nd) = parse_naive_date(Some(&row.day)) {
-                if nd.year() == selected_year {
-                    total_time += row.time_spent;
-                    if row.count > 0 || row.time_spent > 0.0 {
-                        total_active_days += 1;
+        let mut total_reviews = 0i64;
+        for w in 0..num_weeks {
+            for day_idx in 0..7 {
+                let date = grid_start_sun + Duration::days((w * 7 + day_idx) as i64);
+                if date <= today {
+                    if let Some(&(cnt, ts)) = activity_map.get(&date) {
+                        total_time += ts;
+                        total_reviews += cnt;
+                        if ts > 0.0 || cnt > 0 {
+                            total_active_days += 1;
+                        }
                     }
                 }
             }
         }
 
-        let mut weeks_grid = div().flex().flex_row().gap(px(3.5)).w_full().justify_between();
-        for w in 0..12 {
-            let mut col = div().flex().flex_col().gap(px(3.5)).flex_1().min_w_0();
+        const MONTHS_SHORT: [&str; 12] = [
+            "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
+        ];
+
+        let cell_px = if num_weeks <= 36 { 15.0 } else { 13.0 };
+
+        // Month header row aligned with week columns (minimum 3-column spacing prevents label collision)
+        let mut month_row = div()
+            .w_full()
+            .pl(px(30.0))
+            .flex()
+            .flex_row()
+            .justify_between()
+            .items_center();
+        let mut last_month = 0u32;
+        let mut last_label_col: Option<usize> = None;
+        for w in 0..num_weeks {
+            let col_sun = grid_start_sun + Duration::days((w * 7) as i64);
+            let m = col_sun.month();
+            let spaced_ok = last_label_col.map(|c_idx| w >= c_idx + 3).unwrap_or(true);
+            let label = if m != last_month && spaced_ok {
+                last_month = m;
+                last_label_col = Some(w);
+                if m == 1 && col_sun.year() != selected_year {
+                    format!("JAN '{:02}", col_sun.year() % 100)
+                } else {
+                    MONTHS_SHORT[(m - 1) as usize].to_string()
+                }
+            } else {
+                String::new()
+            };
+            month_row = month_row.child(
+                div()
+                    .w(px(cell_px))
+                    .font_family(font_display())
+                    .text_size(px(8.5))
+                    .text_color(c(TEXT_MUTED))
+                    .whitespace_nowrap()
+                    .child(label),
+            );
+        }
+
+        // Day-of-week left labels (Sun..Sat, showing Mon / Wed / Fri like GitHub)
+        let mut dow_col = div()
+            .w(px(26.0))
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .mr(px(4.0));
+        for d_idx in 0..7 {
+            let lbl = match d_idx {
+                1 => "Mon",
+                3 => "Wed",
+                5 => "Fri",
+                _ => "",
+            };
+            dow_col = dow_col.child(
+                div()
+                    .h(px(cell_px))
+                    .flex()
+                    .items_center()
+                    .font_family(font_ui())
+                    .text_size(px(10.0))
+                    .text_color(c(TEXT_MUTED))
+                    .child(lbl),
+            );
+        }
+
+        let mut weeks_grid = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_row()
+            .justify_between()
+            .items_start();
+        for w in 0..num_weeks {
+            let mut col = div().flex().flex_col().gap(px(4.0));
             for day_idx in 0..7 {
-                let offset = (w * 7 + day_idx) as i64;
-                let date = start_84 + Duration::days(offset);
-                let (cnt, ts) = activity_map.get(&date).copied().unwrap_or((0, 0.0));
+                let cell_idx = w * 7 + day_idx;
+                let date = grid_start_sun + Duration::days(cell_idx as i64);
+                let in_future = date > today;
+                let (cnt, ts) = if in_future {
+                    (0, 0.0)
+                } else {
+                    activity_map.get(&date).copied().unwrap_or((0, 0.0))
+                };
                 let is_today = date == today;
-                col = col.child(
-                    div()
-                        .w_full()
-                        .h(px(14.0))
-                        .rounded(px(2.5))
-                        .bg(heatmap_cell_color(cnt, ts))
-                        .border_1()
-                        .border_color(if is_today {
+                let is_exam = exam_date.map(|ex| ex == date).unwrap_or(false);
+                let is_preboard = preboard_date.map(|pb| pb == date).unwrap_or(false);
+
+                let (cell_bg, cell_border) = if is_exam {
+                    (c(DANGER), c(DANGER))
+                } else if is_preboard {
+                    (c(WARN), c(WARN))
+                } else if in_future {
+                    (c(0x161920_FF), c(0x2A303C_FF))
+                } else {
+                    (
+                        heatmap_cell_color(cnt, ts),
+                        if is_today {
                             c(ACCENT)
+                        } else if ts <= 0.0 {
+                            c(0x363D4A_FF)
                         } else {
                             c(BORDER_SUBTLE)
-                        }),
+                        },
+                    )
+                };
+
+                let mut tags: Vec<&'static str> = Vec::new();
+                if is_today {
+                    tags.push("Today");
+                }
+                if is_exam {
+                    tags.push("Board Exam");
+                }
+                if is_preboard {
+                    tags.push("Pre-Board");
+                }
+                let tag_suffix = if tags.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", tags.join(" · "))
+                };
+                let tooltip_txt = format!(
+                    "{}{} · {} study time · {} cards",
+                    date.format("%b %d, %Y"),
+                    tag_suffix,
+                    format_study_time(ts),
+                    cnt,
+                );
+
+                col = col.child(
+                    div()
+                        .id(("hm-cell", cell_idx))
+                        .size(px(cell_px))
+                        .rounded(px(2.5))
+                        .bg(cell_bg)
+                        .border_1()
+                        .border_color(cell_border)
+                        .when(is_today, |el| el.shadow(accent_glow_shadow()))
+                        .when(is_exam, |el| el.shadow(danger_glow_shadow()))
+                        .hover(|s| s.border_color(c(TEXT_PRIMARY)))
+                        .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
+                            if *hovering {
+                                this.dashboard.hovered_heatmap_cell = Some(tooltip_txt.clone());
+                            } else if this.dashboard.hovered_heatmap_cell.as_deref()
+                                == Some(tooltip_txt.as_str())
+                            {
+                                this.dashboard.hovered_heatmap_cell = None;
+                            }
+                            cx.notify();
+                        })),
                 );
             }
             weeks_grid = weeks_grid.child(col);
         }
 
+        let hovered_badge = d.hovered_heatmap_cell.clone();
         let heatmap_card = dashboard_card()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(6.0))
-                    .child(card_title_row("Activity Heatmap", "sparkles"))
-                    .child(year_pills),
-            )
-            .child(weeks_grid)
             .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .gap(px(6.0))
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(card_title_row("Activity Heatmap", "sparkles"))
+                            .child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .font_family(FONT_MONO)
+                                    .text_color(c(TEXT_MUTED))
+                                    .child(format!(
+                                        "{} total · {total_reviews} reviews",
+                                        format_study_time(total_time)
+                                    )),
+                            )
+                            .when_some(hovered_badge, |this, tip| {
+                                this.child(
+                                    div()
+                                        .px(px(8.0))
+                                        .py(px(2.0))
+                                        .rounded(px(5.0))
+                                        .bg(c(ACCENT_TINT))
+                                        .border_1()
+                                        .border_color(c(BORDER_ACCENT))
+                                        .text_size(px(10.0))
+                                        .font_family(FONT_MONO)
+                                        .text_color(c(ACCENT))
+                                        .child(tip),
+                                )
+                            }),
+                    )
+                    .child(year_pills),
+            )
+            .child(month_row)
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .child(dow_col)
+                    .child(weeks_grid),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
                     .pt(px(4.0))
-                    .text_size(px(9.5))
+                    .text_size(px(10.0))
                     .font_family(FONT_MONO)
                     .text_color(c(TEXT_SECONDARY))
                     .child(format!(
-                        "{total_active_days}d · {} · {streak}d streak",
+                        "{total_active_days} active days · {} · {streak}d streak",
                         format_study_time(total_time)
                     ))
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(3.0))
+                            .gap(px(4.0))
                             .text_color(c(TEXT_MUTED))
-                            .child("Less")
+                            .child("0H")
                             .child(legend_sq(c(BG_SURFACE_ALT)))
-                            .child(legend_sq(rgba(0x00FF41_33).into()))
-                            .child(legend_sq(rgba(0x00FF41_66).into()))
-                            .child(legend_sq(rgba(0x00FF41_A8).into()))
+                            .child(legend_sq(c(0x003311_FF)))
+                            .child(legend_sq(c(0x006E21_FF)))
+                            .child(legend_sq(c(0x00A630_FF)))
                             .child(legend_sq(c(ACCENT)))
-                            .child("More"),
+                            .child("2H+"),
                     ),
             );
 
@@ -1710,8 +2032,7 @@ impl EcEngineApp {
             .items_stretch()
             .gap(px(14.0))
             .child(div().flex_1().min_w_0().flex().child(subject_dist_card))
-            .child(div().flex_1().min_w_0().flex().child(schedule_card))
-            .child(div().flex_1().min_w_0().flex().child(heatmap_card));
+            .child(div().flex_1().min_w_0().flex().child(schedule_card));
 
         // ── ROW 2 (Dual-Tab Chart ~62% + Study Progress ~38%) ────────────────
         let mode_switcher = div()
@@ -1880,58 +2201,104 @@ impl EcEngineApp {
             }
             ChartTab::GauntletElo => {
                 let subj_filter = d.trend_subject.as_deref();
-                let mut pts: Vec<LineChartPoint> = Vec::new();
-                for pt in &d.elo_trajectory {
-                    let val = match subj_filter {
-                        Some("MATH") => pt.math,
-                        Some("GEAS") => pt.geas,
-                        Some("ELECS") => pt.elecs,
-                        Some("EST") => pt.est,
-                        _ => pt.overall,
-                    };
-                    if let Some(v) = val {
-                        let lbl = if pt.date.is_empty() {
-                            "--".to_string()
-                        } else {
-                            pt.date.clone()
-                        };
-                        pts.push(LineChartPoint {
-                            label: lbl,
-                            value: v,
-                        });
-                    }
-                }
-                let skip = pts.len().saturating_sub(24);
-                let visible: Vec<LineChartPoint> = pts.into_iter().skip(skip).collect();
+                let skip = d.elo_trajectory.len().saturating_sub(24);
+                let visible_pts: Vec<&GauntletEloTrajectoryPoint> =
+                    d.elo_trajectory.iter().skip(skip).collect();
 
-                let line_color = line_chart_color_for_subject(subj_filter);
-                if visible.is_empty() {
-                    render_line_chart(
-                        visible,
-                        1000.0,
-                        1400.0,
+                if visible_pts.is_empty() {
+                    render_multi_line_chart(
                         Vec::new(),
-                        line_color,
-                        String::new(),
-                        String::new(),
+                        Vec::new(),
+                        400.0,
+                        1600.0,
+                        Vec::new(),
+                        Some((500.0, "Base 500".into())),
+                        154.0,
                         "No Gauntlet runs recorded yet.",
                     )
                 } else {
-                    let raw_min = visible
+                    let x_labels: Vec<String> = visible_pts
                         .iter()
-                        .map(|p| p.value)
-                        .fold(f64::INFINITY, f64::min);
-                    let raw_max = visible
-                        .iter()
-                        .map(|p| p.value)
-                        .fold(f64::NEG_INFINITY, f64::max);
-                    let latest = visible.last().map(|p| p.value).unwrap_or(raw_max);
+                        .enumerate()
+                        .map(|(i, pt)| {
+                            if pt.date.is_empty() {
+                                format!("#{}", skip + i + 1)
+                            } else {
+                                pt.date.clone()
+                            }
+                        })
+                        .collect();
 
-                    let mut y_min = (((raw_min - 20.0) / 50.0).floor() * 50.0).max(0.0);
-                    let mut y_max = ((raw_max + 20.0) / 50.0).ceil() * 50.0;
+                    let series: Vec<ChartSeries> = match subj_filter {
+                        Some("MATH") => vec![ChartSeries {
+                            name: "MATH".into(),
+                            color: c(SUBJ_MATH),
+                            dashed: false,
+                            values: visible_pts.iter().map(|p| p.math).collect(),
+                        }],
+                        Some("GEAS") => vec![ChartSeries {
+                            name: "GEAS".into(),
+                            color: c(SUBJ_GEAS),
+                            dashed: false,
+                            values: visible_pts.iter().map(|p| p.geas).collect(),
+                        }],
+                        Some("ELECS") => vec![ChartSeries {
+                            name: "ELECS".into(),
+                            color: c(SUBJ_ELECS),
+                            dashed: false,
+                            values: visible_pts.iter().map(|p| p.elecs).collect(),
+                        }],
+                        Some("EST") => vec![ChartSeries {
+                            name: "EST".into(),
+                            color: c(SUBJ_EST),
+                            dashed: false,
+                            values: visible_pts.iter().map(|p| p.est).collect(),
+                        }],
+                        _ => vec![
+                            ChartSeries {
+                                name: "OVERALL".into(),
+                                color: c(0xA855F7_FF),
+                                dashed: true,
+                                values: visible_pts.iter().map(|p| p.overall).collect(),
+                            },
+                            ChartSeries {
+                                name: "MATH".into(),
+                                color: c(SUBJ_MATH),
+                                dashed: false,
+                                values: visible_pts.iter().map(|p| p.math).collect(),
+                            },
+                            ChartSeries {
+                                name: "GEAS".into(),
+                                color: c(SUBJ_GEAS),
+                                dashed: false,
+                                values: visible_pts.iter().map(|p| p.geas).collect(),
+                            },
+                            ChartSeries {
+                                name: "ELECS".into(),
+                                color: c(SUBJ_ELECS),
+                                dashed: false,
+                                values: visible_pts.iter().map(|p| p.elecs).collect(),
+                            },
+                            ChartSeries {
+                                name: "EST".into(),
+                                color: c(SUBJ_EST),
+                                dashed: false,
+                                values: visible_pts.iter().map(|p| p.est).collect(),
+                            },
+                        ],
+                    };
+
+                    let all_vals: Vec<f64> = series
+                        .iter()
+                        .flat_map(|s| s.values.iter().flatten().copied())
+                        .collect();
+                    let raw_min = all_vals.iter().copied().fold(f64::INFINITY, f64::min).min(500.0);
+                    let raw_max = all_vals.iter().copied().fold(f64::NEG_INFINITY, f64::max).max(600.0);
+
+                    let mut y_min = (((raw_min - 40.0) / 100.0).floor() * 100.0).max(0.0);
+                    let mut y_max = ((raw_max + 40.0) / 100.0).ceil() * 100.0;
                     if y_max - y_min < 200.0 {
-                        let center = ((raw_min + raw_max) * 0.5 / 50.0).round() * 50.0;
-                        y_min = (center - 100.0).max(0.0);
+                        y_min = (y_min - 50.0).max(0.0);
                         y_max = y_min + 200.0;
                     }
                     let step = (((y_max - y_min) / 4.0) / 50.0).ceil() * 50.0;
@@ -1944,14 +2311,14 @@ impl EcEngineApp {
                         })
                         .collect();
 
-                    render_line_chart(
-                        visible,
+                    render_multi_line_chart(
+                        x_labels,
+                        series,
                         y_min,
                         y_max,
                         y_ticks,
-                        line_color,
-                        format!("Latest: {latest:.0} Elo"),
-                        format!("Min {raw_min:.0} · Max {raw_max:.0}"),
+                        Some((500.0, "Base 500".into())),
+                        154.0,
                         "No Gauntlet runs recorded yet.",
                     )
                 }
@@ -2735,7 +3102,6 @@ impl EcEngineApp {
             .id("dashboard-scroll")
             .w_full()
             .h_full()
-            .bg(c(BG_CANVAS))
             .overflow_y_scroll()
             .p(px(22.0))
             .flex()
@@ -2744,6 +3110,7 @@ impl EcEngineApp {
             .child(header)
             .child(countdown_banner)
             .child(row_1)
+            .child(heatmap_card)
             .child(row_2)
             .child(sessions_card)
     }

@@ -5,13 +5,16 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use ecengine_core::images::read_image_dimensions;
-use ecengine_core::math::{format_rich_text, is_pure_math, latex_to_svg_measured, parse_rich_spans, RichSpan};
+use ecengine_core::math::{
+    compile_typst_inline_math_svg, format_rich_text, is_pure_math, latex_to_svg_measured,
+    latex_to_unicode, parse_rich_spans, RichSpan,
+};
 use gpui::{
-    div, ease_out_quint, img, linear_color_stop, linear_gradient, prelude::FluentBuilder, px,
-    relative, rgba, svg, Animation, AnimationExt, AnyElement, ClickEvent, Div, ElementId,
-    FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveElement, IntoElement, ObjectFit,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledImage, StyledText,
-    Window,
+    canvas, div, ease_out_quint, fill, img, linear_color_stop, linear_gradient, point,
+    prelude::FluentBuilder, px, relative, rgba, size, svg, Animation, AnimationExt, AnyElement,
+    Bounds, ClickEvent, Div, ElementId, FontStyle, FontWeight, HighlightStyle, Hsla,
+    InteractiveElement, IntoElement, ObjectFit, ParentElement, PathBuilder, SharedString,
+    StatefulInteractiveElement, Styled, StyledImage, StyledText, UnderlineStyle, Window,
 };
 
 use crate::theme::{
@@ -19,7 +22,7 @@ use crate::theme::{
     subject_filter_active_colors, ACCENT, ACCENT_TINT, ACCENT_TINT_HOVER, BG_BUTTON_DARK,
     BG_SURFACE, BG_SURFACE_ALT, BG_SURFACE_HOVER, BORDER_ACCENT, BORDER_DEFAULT, BORDER_STRONG,
     BORDER_SUBTLE, DANGER, DANGER_BORDER, DANGER_TINT, DANGER_TINT_HOVER, FONT_MONO, TEXT_MUTED,
-    TEXT_ON_LIGHT, TEXT_PRIMARY,
+    TEXT_ON_LIGHT, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -651,13 +654,96 @@ pub fn typst_math_view(
         .into_any_element()
 }
 
-/// Renders multiline notes, derivations, and AI explanations using native GPUI `StyledText`
-/// so paragraphs wrap cleanly inside their container with zero right-edge overflow.
+/// Renders multiline notes, derivations, and explanations using native GPUI `StyledText`
+/// plus true Typst/MiTeX SVG math rendering when inline or display LaTeX is present.
 pub fn rich_text_block(text: &str, size_px: f32, base_color: Hsla) -> AnyElement {
+    render_rich_block_impl(text, size_px, base_color, false, false)
+}
+
+/// Renders AI Explanations in `JetBrains Mono` with true Typst/MiTeX rendered formulas
+/// (green-highlighted math badges) and left-accent callouts for `Key Formula:` / `Memory Tip:`.
+pub fn rich_text_block_ai(text: &str, size_px: f32, base_color: Hsla) -> AnyElement {
+    render_rich_block_impl(text, size_px, base_color, true, true)
+}
+
+fn render_inline_math_pill(tex: &str, size_px: f32, green_highlight: bool) -> AnyElement {
+    let hex = if green_highlight { "#00FF41" } else { "#E8E8E8" };
+    if let Some(rendered) = compile_typst_inline_math_svg(tex, size_px + 0.5, hex) {
+        let max_w = 560.0;
+        let scale = if rendered.width > max_w && rendered.width > 1.0 {
+            max_w / rendered.width
+        } else {
+            1.0
+        };
+        let w = (rendered.width * scale).max(10.0);
+        let h = (rendered.height * scale).max(12.0);
+        let mut pill = div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .px(px(5.0))
+            .py(px(1.5))
+            .rounded(px(4.0))
+            .bg(if green_highlight {
+                c(ACCENT_TINT)
+            } else {
+                c(BG_SURFACE_ALT)
+            });
+        if green_highlight {
+            pill = pill.border_1().border_color(rgba(0x00FF41_33));
+        }
+        return pill
+            .child(
+                svg()
+                    .data(&rendered.svg)
+                    .w(px(w))
+                    .h(px(h))
+                    .text_color(if green_highlight {
+                        c(ACCENT)
+                    } else {
+                        c(TEXT_PRIMARY)
+                    }),
+            )
+            .into_any_element();
+    }
+
+    // Graceful Unicode fallback pill if a malformed expression fails Typst compilation
+    let fallback = latex_to_unicode(tex);
+    div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .px(px(5.0))
+        .py(px(1.0))
+        .rounded(px(4.0))
+        .bg(if green_highlight {
+            c(ACCENT_TINT)
+        } else {
+            c(BG_SURFACE_ALT)
+        })
+        .font_family(FONT_MONO)
+        .text_size(px(size_px))
+        .text_color(if green_highlight {
+            c(ACCENT)
+        } else {
+            c(TEXT_PRIMARY)
+        })
+        .child(fallback)
+        .into_any_element()
+}
+
+fn render_rich_block_impl(
+    text: &str,
+    size_px: f32,
+    base_color: Hsla,
+    use_mono: bool,
+    ai_callouts: bool,
+) -> AnyElement {
     let mut col = div()
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(px(if use_mono { 7.0 } else { 6.0 }))
         .w_full()
         .min_w_0();
 
@@ -667,79 +753,1271 @@ pub fn rich_text_block(text: &str, size_px: f32, base_color: Hsla) -> AnyElement
             col = col.child(div().h(px(4.0)));
             continue;
         }
-        let spans = parse_rich_spans(trimmed);
-        let mut full = String::new();
-        let mut highlights = Vec::new();
 
-        for span in spans {
-            let start = full.len();
-            match span {
-                RichSpan::Plain(s) => {
-                    full.push_str(&s);
-                }
-                RichSpan::Bold(s) => {
-                    full.push_str(&s);
-                    let end = full.len();
-                    if end > start {
-                        highlights.push((
-                            start..end,
-                            HighlightStyle {
-                                color: Some(c(TEXT_PRIMARY)),
-                                font_weight: Some(FontWeight::SEMIBOLD),
-                                ..Default::default()
-                            },
-                        ));
+        let clean_prefix = trimmed.trim_start_matches('*').trim_start();
+        let is_callout = ai_callouts
+            && (clean_prefix.starts_with("Key Formula:")
+                || clean_prefix.starts_with("Memory Tip:")
+                || clean_prefix.starts_with("Mnemonic:")
+                || clean_prefix.starts_with("Formula:"));
+
+        let spans = parse_rich_spans(trimmed);
+        let has_math = spans
+            .iter()
+            .any(|s| matches!(s, RichSpan::InlineMath(_) | RichSpan::DisplayMath(_)));
+
+        let line_el: AnyElement = if !has_math {
+            let mut full = String::new();
+            let mut highlights = Vec::new();
+            for span in spans {
+                let start = full.len();
+                match span {
+                    RichSpan::Plain(s) => full.push_str(&s),
+                    RichSpan::Bold(s) => {
+                        full.push_str(&s);
+                        let end = full.len();
+                        if end > start {
+                            highlights.push((
+                                start..end,
+                                HighlightStyle {
+                                    color: Some(c(TEXT_PRIMARY)),
+                                    font_weight: Some(FontWeight::BOLD),
+                                    ..Default::default()
+                                },
+                            ));
+                        }
                     }
-                }
-                RichSpan::Italic(s) => {
-                    full.push_str(&s);
-                    let end = full.len();
-                    if end > start {
-                        highlights.push((
-                            start..end,
-                            HighlightStyle {
-                                color: Some(c(TEXT_PRIMARY)),
-                                font_style: Some(FontStyle::Italic),
-                                ..Default::default()
-                            },
-                        ));
+                    RichSpan::Italic(s) => {
+                        full.push_str(&s);
+                        let end = full.len();
+                        if end > start {
+                            highlights.push((
+                                start..end,
+                                HighlightStyle {
+                                    color: Some(c(TEXT_PRIMARY)),
+                                    font_style: Some(FontStyle::Italic),
+                                    ..Default::default()
+                                },
+                            ));
+                        }
                     }
-                }
-                RichSpan::Code(s) => {
-                    full.push_str(&s);
-                    let end = full.len();
-                    if end > start {
-                        highlights.push((
-                            start..end,
-                            HighlightStyle {
-                                color: Some(c(ACCENT)),
-                                background_color: Some(c(ACCENT_TINT)),
-                                ..Default::default()
-                            },
-                        ));
+                    RichSpan::Underline(s) => {
+                        full.push_str(&s);
+                        let end = full.len();
+                        if end > start {
+                            highlights.push((
+                                start..end,
+                                HighlightStyle {
+                                    color: Some(c(TEXT_PRIMARY)),
+                                    underline: Some(UnderlineStyle {
+                                        thickness: px(1.0),
+                                        color: Some(c(ACCENT)),
+                                        wavy: false,
+                                    }),
+                                    ..Default::default()
+                                },
+                            ));
+                        }
                     }
+                    RichSpan::Code(s) => {
+                        full.push_str(&s);
+                        let end = full.len();
+                        if end > start {
+                            highlights.push((
+                                start..end,
+                                HighlightStyle {
+                                    color: Some(c(ACCENT)),
+                                    background_color: Some(c(ACCENT_TINT)),
+                                    ..Default::default()
+                                },
+                            ));
+                        }
+                    }
+                    RichSpan::InlineMath(_) | RichSpan::DisplayMath(_) => {}
                 }
             }
-        }
-
-        let styled = if highlights.is_empty() {
-            StyledText::new(full)
-        } else {
-            StyledText::new(full).with_highlights(highlights)
-        };
-
-        col = col.child(
+            let styled = if highlights.is_empty() {
+                StyledText::new(full)
+            } else {
+                StyledText::new(full).with_highlights(highlights)
+            };
             div()
                 .w_full()
                 .min_w_0()
+                .when(use_mono, |d| d.font_family(FONT_MONO))
                 .text_size(px(size_px))
-                .line_height(relative(1.55))
+                .line_height(relative(if use_mono { 1.68 } else { 1.55 }))
                 .text_color(base_color)
-                .child(styled),
-        );
+                .child(styled)
+                .into_any_element()
+        } else {
+            // Line contains inline or display Typst/MiTeX math spans
+            let mut block = div().w_full().min_w_0().flex().flex_col().gap(px(6.0));
+            let mut row = div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_x(px(3.0))
+                .gap_y(px(4.0))
+                .when(use_mono, |d| d.font_family(FONT_MONO))
+                .text_size(px(size_px))
+                .line_height(relative(if use_mono { 1.65 } else { 1.5 }))
+                .text_color(base_color);
+            let mut row_has_items = false;
+
+            for span in spans {
+                match span {
+                    RichSpan::DisplayMath(tex) => {
+                        if row_has_items {
+                            block = block.child(row);
+                            row = div()
+                                .w_full()
+                                .min_w_0()
+                                .flex()
+                                .flex_row()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_x(px(3.0))
+                                .gap_y(px(4.0))
+                                .when(use_mono, |d| d.font_family(FONT_MONO))
+                                .text_size(px(size_px))
+                                .line_height(relative(if use_mono { 1.65 } else { 1.5 }))
+                                .text_color(base_color);
+                            row_has_items = false;
+                        }
+                        let hex = if ai_callouts { "#00FF41" } else { "#E8E8E8" };
+                        block = block.child(
+                            div()
+                                .w_full()
+                                .px(px(12.0))
+                                .py(px(6.0))
+                                .rounded(px(6.0))
+                                .bg(if ai_callouts {
+                                    c(ACCENT_TINT)
+                                } else {
+                                    c(BG_SURFACE_ALT)
+                                })
+                                .border_1()
+                                .border_color(if ai_callouts {
+                                    c(0x00FF41_33)
+                                } else {
+                                    c(BORDER_SUBTLE)
+                                })
+                                .flex()
+                                .justify_center()
+                                .child(typst_math_view(&tex, size_px + 3.0, 580.0, hex)),
+                        );
+                    }
+                    RichSpan::InlineMath(tex) => {
+                        row = row.child(render_inline_math_pill(&tex, size_px, ai_callouts));
+                        row_has_items = true;
+                    }
+                    RichSpan::Plain(s) => {
+                        if !s.is_empty() {
+                            row = row.child(div().child(s));
+                            row_has_items = true;
+                        }
+                    }
+                    RichSpan::Bold(s) => {
+                        if !s.is_empty() {
+                            row = row.child(
+                                div()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child(s),
+                            );
+                            row_has_items = true;
+                        }
+                    }
+                    RichSpan::Italic(s) => {
+                        if !s.is_empty() {
+                            row = row.child(
+                                div()
+                                    .italic()
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child(s),
+                            );
+                            row_has_items = true;
+                        }
+                    }
+                    RichSpan::Underline(s) => {
+                        if !s.is_empty() {
+                            row = row.child(
+                                div()
+                                    .underline()
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child(s),
+                            );
+                            row_has_items = true;
+                        }
+                    }
+                    RichSpan::Code(s) => {
+                        if !s.is_empty() {
+                            row = row.child(
+                                div()
+                                    .px(px(5.0))
+                                    .py(px(1.0))
+                                    .rounded(px(4.0))
+                                    .bg(c(ACCENT_TINT))
+                                    .font_family(FONT_MONO)
+                                    .text_color(c(ACCENT))
+                                    .child(s),
+                            );
+                            row_has_items = true;
+                        }
+                    }
+                }
+            }
+            if row_has_items {
+                block = block.child(row);
+            }
+            block.into_any_element()
+        };
+
+        if is_callout {
+            col = col.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .rounded_r(px(6.0))
+                    .bg(rgba(0x00FF41_10))
+                    .border_l_2()
+                    .border_color(c(ACCENT))
+                    .child(line_el),
+            );
+        } else {
+            col = col.child(line_el);
+        }
     }
 
     col.into_any_element()
+}
+
+/// A single data series for `render_multi_line_chart`.
+#[derive(Debug, Clone)]
+pub struct ChartSeries {
+    pub name: String,
+    pub color: Hsla,
+    pub dashed: bool,
+    /// Value per X index (`None` skips that point).
+    pub values: Vec<Option<f64>>,
+}
+
+/// Reusable GPU-accelerated multi-series line chart used by Dashboard & Analytics.
+/// Supports multiple colored lines, optional dashed reference line (e.g. Base 500),
+/// area fill for single-series charts, Y-axis ticks, and thinned X-axis labels.
+pub fn render_multi_line_chart(
+    x_labels_raw: Vec<String>,
+    series: Vec<ChartSeries>,
+    y_min: f64,
+    y_max: f64,
+    y_ticks: Vec<(f64, String)>,
+    reference_line: Option<(f64, String)>,
+    height_px: f32,
+    empty_msg: &'static str,
+) -> gpui::Div {
+    let has_any = series
+        .iter()
+        .any(|s| s.values.iter().any(|v| v.is_some()));
+    if x_labels_raw.is_empty() || !has_any {
+        return div()
+            .w_full()
+            .h(px(height_px))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(8.0))
+            .bg(c(BG_SURFACE_ALT))
+            .border_1()
+            .border_color(c(BORDER_SUBTLE))
+            .text_xs()
+            .font_family(FONT_MONO)
+            .text_color(c(TEXT_MUTED))
+            .child(empty_msg);
+    }
+
+    let n_pts = x_labels_raw.len();
+    let max_x = 8usize;
+    let x_labels: Vec<String> = if n_pts <= max_x {
+        x_labels_raw.clone()
+    } else {
+        let mut keep = vec![false; n_pts];
+        keep[0] = true;
+        keep[n_pts - 1] = true;
+        let step = (n_pts - 1) as f64 / (max_x - 1) as f64;
+        for k in 1..(max_x - 1) {
+            keep[((k as f64) * step).round() as usize] = true;
+        }
+        x_labels_raw
+            .iter()
+            .enumerate()
+            .map(|(i, l)| if keep[i] { l.clone() } else { String::new() })
+            .collect()
+    };
+
+    let tick_values: Vec<f64> = y_ticks.iter().map(|(v, _)| *v).collect();
+    let span = (y_max - y_min).max(1.0);
+    let ref_val = reference_line.as_ref().map(|(v, _)| *v);
+    let draw_series = series.clone();
+    let single_series = draw_series.len() == 1;
+
+    let mut y_labels_col = div()
+        .w(px(40.0))
+        .h_full()
+        .py(px(6.0))
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .justify_between();
+    for (_, tick_label) in &y_ticks {
+        y_labels_col = y_labels_col.child(
+            div()
+                .text_right()
+                .text_size(px(9.0))
+                .font_family(FONT_MONO)
+                .text_color(c(TEXT_MUTED))
+                .child(tick_label.clone()),
+        );
+    }
+
+    let plot_canvas = canvas(
+        |bounds, _window, _cx| bounds,
+        move |bounds, _, window, _cx| {
+            let x0 = bounds.origin.x.as_f32() + 8.0;
+            let x1 = (bounds.origin.x + bounds.size.width).as_f32() - 8.0;
+            let y0 = bounds.origin.y.as_f32() + 12.0;
+            let y1 = (bounds.origin.y + bounds.size.height).as_f32() - 12.0;
+            let w = (x1 - x0).max(1.0);
+            let h = (y1 - y0).max(1.0);
+
+            let y_for = |val: f64| -> f32 {
+                let frac = ((val - y_min) / span).clamp(0.0, 1.0) as f32;
+                y1 - frac * h
+            };
+            let x_for = |idx: usize| -> f32 {
+                if n_pts <= 1 {
+                    x0 + w * 0.5
+                } else {
+                    x0 + (idx as f32 / (n_pts - 1) as f32) * w
+                }
+            };
+
+            // Horizontal dashed Y-axis gridlines
+            let grid_color: Hsla = rgba(0xFFFFFF_12).into();
+            for &tv in &tick_values {
+                let gy = y_for(tv);
+                let mut dash_x = x0;
+                while dash_x < x1 {
+                    let seg_end = (dash_x + 5.0).min(x1);
+                    let mut pb = PathBuilder::stroke(px(1.0));
+                    pb.move_to(point(px(dash_x), px(gy)));
+                    pb.line_to(point(px(seg_end), px(gy)));
+                    if let Ok(path) = pb.build() {
+                        window.paint_path(path, grid_color);
+                    }
+                    dash_x += 9.0;
+                }
+            }
+
+            // Optional reference line (e.g. Base 500)
+            if let Some(rv) = ref_val {
+                if rv >= y_min && rv <= y_max {
+                    let ry = y_for(rv);
+                    let ref_col: Hsla = rgba(0xFFFFFF_38).into();
+                    let mut dash_x = x0;
+                    while dash_x < x1 {
+                        let seg_end = (dash_x + 6.0).min(x1);
+                        let mut pb = PathBuilder::stroke(px(1.25));
+                        pb.move_to(point(px(dash_x), px(ry)));
+                        pb.line_to(point(px(seg_end), px(ry)));
+                        if let Ok(path) = pb.build() {
+                            window.paint_path(path, ref_col);
+                        }
+                        dash_x += 10.0;
+                    }
+                }
+            }
+
+            // Draw each series
+            for s in &draw_series {
+                let coords: Vec<(f32, f32)> = s
+                    .values
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, opt)| opt.map(|v| (x_for(i), y_for(v))))
+                    .collect();
+                if coords.is_empty() {
+                    continue;
+                }
+                if coords.len() == 1 {
+                    let (cx_pt, cy_pt) = coords[0];
+                    let r_outer = 4.25;
+                    window.paint_quad(
+                        fill(
+                            Bounds::new(
+                                point(px(cx_pt - r_outer), px(cy_pt - r_outer)),
+                                size(px(r_outer * 2.0), px(r_outer * 2.0)),
+                            ),
+                            s.color,
+                        )
+                        .corner_radii(px(r_outer)),
+                    );
+                    continue;
+                }
+
+                if single_series {
+                    let mut area = PathBuilder::fill();
+                    area.move_to(point(px(coords[0].0), px(y1)));
+                    for &(px_x, px_y) in &coords {
+                        area.line_to(point(px(px_x), px(px_y)));
+                    }
+                    if let Some(&(last_x, _)) = coords.last() {
+                        area.line_to(point(px(last_x), px(y1)));
+                    }
+                    area.close();
+                    if let Ok(path) = area.build() {
+                        window.paint_path(path, s.color.alpha(0.12));
+                    }
+                }
+
+                if s.dashed {
+                    for seg in coords.windows(2) {
+                        let (ax, ay) = seg[0];
+                        let (bx, by) = seg[1];
+                        let dx = bx - ax;
+                        let dy = by - ay;
+                        let dist = (dx * dx + dy * dy).sqrt().max(0.001);
+                        let mut t = 0.0f32;
+                        while t < dist {
+                            let t1 = (t + 6.0).min(dist);
+                            let mut pb = PathBuilder::stroke(px(1.75));
+                            pb.move_to(point(px(ax + dx * (t / dist)), px(ay + dy * (t / dist))));
+                            pb.line_to(point(px(ax + dx * (t1 / dist)), px(ay + dy * (t1 / dist))));
+                            if let Ok(path) = pb.build() {
+                                window.paint_path(path, s.color);
+                            }
+                            t += 10.0;
+                        }
+                    }
+                } else {
+                    let mut stroke = PathBuilder::stroke(px(if single_series { 2.25 } else { 2.0 }));
+                    stroke.move_to(point(px(coords[0].0), px(coords[0].1)));
+                    for &(px_x, px_y) in &coords[1..] {
+                        stroke.line_to(point(px(px_x), px(px_y)));
+                    }
+                    if let Ok(path) = stroke.build() {
+                        window.paint_path(path, s.color);
+                    }
+                }
+
+                // Point markers
+                let last_idx = coords.len() - 1;
+                for (i, &(px_x, px_y)) in coords.iter().enumerate() {
+                    let is_last = i == last_idx;
+                    if is_last {
+                        let r_halo = 6.0;
+                        window.paint_quad(
+                            fill(
+                                Bounds::new(
+                                    point(px(px_x - r_halo), px(px_y - r_halo)),
+                                    size(px(r_halo * 2.0), px(r_halo * 2.0)),
+                                ),
+                                s.color.alpha(0.26),
+                            )
+                            .corner_radii(px(r_halo)),
+                        );
+                    }
+                    let r_outer = if is_last {
+                        4.0
+                    } else if single_series {
+                        3.25
+                    } else {
+                        2.4
+                    };
+                    window.paint_quad(
+                        fill(
+                            Bounds::new(
+                                point(px(px_x - r_outer), px(px_y - r_outer)),
+                                size(px(r_outer * 2.0), px(r_outer * 2.0)),
+                            ),
+                            s.color,
+                        )
+                        .corner_radii(px(r_outer)),
+                    );
+                    if is_last || single_series {
+                        let r_inner = 1.5;
+                        window.paint_quad(
+                            fill(
+                                Bounds::new(
+                                    point(px(px_x - r_inner), px(px_y - r_inner)),
+                                    size(px(r_inner * 2.0), px(r_inner * 2.0)),
+                                ),
+                                c(TEXT_PRIMARY),
+                            )
+                            .corner_radii(px(r_inner)),
+                        );
+                    }
+                }
+            }
+        },
+    )
+    .w_full()
+    .h_full();
+
+    let mut x_axis_row = div()
+        .w_full()
+        .pl(px(46.0))
+        .pr(px(8.0))
+        .flex()
+        .items_center();
+    if x_labels.len() == 1 {
+        x_axis_row = x_axis_row.justify_center().child(
+            div()
+                .text_size(px(9.0))
+                .font_family(FONT_MONO)
+                .text_color(c(TEXT_MUTED))
+                .child(x_labels[0].clone()),
+        );
+    } else {
+        x_axis_row = x_axis_row.justify_between();
+        for lbl in x_labels {
+            if lbl.is_empty() {
+                continue;
+            }
+            x_axis_row = x_axis_row.child(
+                div()
+                    .text_size(px(9.0))
+                    .font_family(FONT_MONO)
+                    .text_color(c(TEXT_MUTED))
+                    .whitespace_nowrap()
+                    .child(lbl),
+            );
+        }
+    }
+
+    let mut legend = div().flex().flex_wrap().items_center().gap(px(10.0));
+    for s in &series {
+        let last_val = s.values.iter().rev().flatten().next().copied();
+        legend = legend.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .child(div().size(px(7.0)).rounded_full().bg(s.color))
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .font_family(FONT_MONO)
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(s.color)
+                        .child(match last_val {
+                            Some(v) => format!("{} {:.0}", s.name, v),
+                            None => s.name.clone(),
+                        }),
+                ),
+        );
+    }
+    if let Some((_, ref ref_lbl)) = reference_line {
+        legend = legend.child(
+            div()
+                .text_size(px(9.5))
+                .font_family(FONT_MONO)
+                .text_color(c(TEXT_MUTED))
+                .child(format!("--- {ref_lbl}")),
+        );
+    }
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(legend)
+        .child(
+            div()
+                .w_full()
+                .h(px(height_px))
+                .flex()
+                .items_stretch()
+                .gap(px(4.0))
+                .child(y_labels_col)
+                .child(div().flex_1().min_w_0().h_full().child(plot_canvas)),
+        )
+        .child(x_axis_row)
+}
+
+/// Structured context payload for Electron-parity `Get Context` (Text Explanation + Visual Breakdown).
+#[derive(Debug, Clone)]
+pub struct ContextPromptData {
+    pub kind: &'static str, // "mcq" | "flashcard" | "formula"
+    pub deck_name: String,
+    pub subject: String,
+    pub tos_topic: Option<String>,
+    pub card_index: usize,
+    pub total_cards: usize,
+    pub question_or_front: String,
+    pub choices: Vec<String>,
+    pub correct_index: Option<usize>,
+    pub answer_or_back: String,
+    pub explanation: String,
+    pub image_note: Option<String>,
+}
+
+/// Builds the 4-point structured ECE board exam Text Explanation prompt (matching Electron `contextPrompts.ts`).
+pub fn build_text_explanation_prompt(data: &ContextPromptData) -> String {
+    let mut s = String::new();
+    s.push_str(&format!(
+        "SUBJECT: {}\nDECK: {} (Card #{} of {})\n",
+        if data.subject.trim().is_empty() {
+            "ECE"
+        } else {
+            data.subject.trim()
+        },
+        data.deck_name,
+        data.card_index + 1,
+        data.total_cards.max(1),
+    ));
+    if let Some(ref topic) = data.tos_topic {
+        if !topic.trim().is_empty() {
+            s.push_str(&format!("PRC ToS TOPIC: {}\n", topic.trim()));
+        }
+    }
+    if let Some(ref img) = data.image_note {
+        if !img.trim().is_empty() {
+            s.push_str(&format!("IMAGE NOTE: {}\n", img.trim()));
+        }
+    }
+    s.push('\n');
+
+    if data.kind == "mcq" {
+        s.push_str(&format!("QUESTION:\n{}\n\nCHOICES:\n", data.question_or_front));
+        let letters = ["A", "B", "C", "D", "E", "F"];
+        for (i, ch) in data.choices.iter().enumerate() {
+            let l = letters.get(i).copied().unwrap_or("?");
+            s.push_str(&format!("{l}. {ch}\n"));
+        }
+        let ans_letter = data
+            .correct_index
+            .and_then(|idx| letters.get(idx).copied())
+            .unwrap_or("A");
+        s.push_str(&format!(
+            "\nCORRECT ANSWER: {ans_letter}. {}\n",
+            data.answer_or_back
+        ));
+        if !data.explanation.trim().is_empty() {
+            s.push_str(&format!("\nEXISTING NOTES:\n{}\n", data.explanation.trim()));
+        }
+        s.push_str(
+            "\nPlease explain this for a Filipino PRC ECE Board Exam student covering:\n\
+             1. Why the correct answer is right (step-by-step reasoning & derivation)\n\
+             2. Why each of the other choices is wrong or a distractor\n\
+             3. The key ECE formula, law, or standard involved (use LaTeX)\n\
+             4. A quick memory tip or exam shortcut to recall it fast.",
+        );
+    } else {
+        s.push_str(&format!(
+            "CONCEPT / FRONT:\n{}\n\nFORMULA / DEFINITION:\n{}\n",
+            data.question_or_front, data.answer_or_back
+        ));
+        if !data.explanation.trim().is_empty() {
+            s.push_str(&format!("\nNOTES:\n{}\n", data.explanation.trim()));
+        }
+        s.push_str(
+            "\nPlease explain this for a Filipino PRC ECE Board Exam student covering:\n\
+             1. Physical intuition & core meaning\n\
+             2. Relevant equations, units, and boundary conditions (use LaTeX)\n\
+             3. Practical Electronics/Communications engineering applications\n\
+             4. Common board exam pitfalls & a quick mnemonic.",
+        );
+    }
+    s
+}
+
+/// Builds the Electron-parity Visual Breakdown prompt (Mental Model + Mermaid/SVG Diagram + Image Gen Prompt).
+pub fn build_visual_breakdown_prompt(data: &ContextPromptData) -> String {
+    let mut s = String::new();
+    s.push_str("PRC ECE BOARD EXAM — VISUAL BREAKDOWN REQUEST\n");
+    s.push_str(&format!(
+        "SUBJECT: {}\nDECK: {} (Card #{} of {})\n",
+        if data.subject.trim().is_empty() {
+            "ECE"
+        } else {
+            data.subject.trim()
+        },
+        data.deck_name,
+        data.card_index + 1,
+        data.total_cards.max(1),
+    ));
+    if let Some(ref topic) = data.tos_topic {
+        if !topic.trim().is_empty() {
+            s.push_str(&format!("PRC ToS TOPIC: {}\n", topic.trim()));
+        }
+    }
+    if let Some(ref img) = data.image_note {
+        if !img.trim().is_empty() {
+            s.push_str(&format!("IMAGE NOTE: {}\n", img.trim()));
+        }
+    }
+    s.push('\n');
+
+    if data.kind == "mcq" {
+        s.push_str(&format!("QUESTION:\n{}\n", data.question_or_front));
+        let letters = ["A", "B", "C", "D", "E", "F"];
+        for (i, ch) in data.choices.iter().enumerate() {
+            let l = letters.get(i).copied().unwrap_or("?");
+            s.push_str(&format!("{l}. {ch}\n"));
+        }
+        let ans_letter = data
+            .correct_index
+            .and_then(|idx| letters.get(idx).copied())
+            .unwrap_or("A");
+        s.push_str(&format!(
+            "CORRECT ANSWER: {ans_letter}. {}\n",
+            data.answer_or_back
+        ));
+    } else {
+        s.push_str(&format!(
+            "CONCEPT: {}\nANSWER / FORMULA: {}\n",
+            data.question_or_front, data.answer_or_back
+        ));
+    }
+
+    s.push_str(
+        "\nGenerate a complete visual study breakdown with these 4 sections:\n\
+         1. 🧠 MENTAL MODEL & VISUAL INTUITION — concrete analogy & visual cues.\n\
+         2. 📐 TECHNICAL DIAGRAM / SCHEMATIC CODE — clean renderable Mermaid.js, SVG, or labeled ASCII schematic.\n\
+         3. 🎨 IMAGE GENERATION PROMPT — detailed prompt for DALL-E 3 / Midjourney / Imagen to generate a clean, high-contrast dark-background ECE textbook infographic (labeled axes, waveforms, or circuit blocks, zero gibberish text).\n\
+         4. ⚡ EXAM QUICK-IDENTIFICATION TIP — 1-line visual trigger to recognize the answer in under 5 seconds.",
+    );
+    s
+}
+
+/// Electron-parity split `Get Context` button with 1-click Text Explanation and dropdown
+/// for `Visual Breakdown` (Image/Diagram prompt).
+pub fn get_context_split_button(
+    id_prefix: impl Into<SharedString>,
+    is_open: bool,
+    open_up: bool,
+    on_copy_text: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+    on_copy_visual: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+    on_toggle: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    let prefix: SharedString = id_prefix.into();
+    let on_text_rc = std::rc::Rc::new(on_copy_text);
+    let on_text_main = {
+        let f = on_text_rc.clone();
+        move |ev: &ClickEvent, w: &mut Window, cx: &mut gpui::App| f(ev, w, cx)
+    };
+    let on_text_menu = move |ev: &ClickEvent, w: &mut Window, cx: &mut gpui::App| {
+        on_text_rc(ev, w, cx)
+    };
+
+    let mut wrapper = div().relative().flex().items_center();
+
+    // Split pill: [Copy | GET CONTEXT] | [▾]
+    let split = div()
+        .flex()
+        .items_center()
+        .rounded(px(8.0))
+        .bg(c(BG_BUTTON_DARK))
+        .border_1()
+        .border_color(if is_open {
+            c(ACCENT)
+        } else {
+            c(BORDER_DEFAULT)
+        })
+        .overflow_hidden()
+        .child(
+            div()
+                .id(SharedString::from(format!("{prefix}-main")))
+                .px(px(11.0))
+                .py(px(7.0))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .cursor_pointer()
+                .hover(|s| s.bg(c(BG_SURFACE_HOVER)))
+                .on_click(on_text_main)
+                .child(icon("copy", 13.5, c(TEXT_SECONDARY)))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_family(FONT_MONO)
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(c(TEXT_PRIMARY))
+                        .child("GET CONTEXT"),
+                ),
+        )
+        .child(div().w(px(1.0)).h(px(18.0)).bg(c(BORDER_DEFAULT)))
+        .child(
+            div()
+                .id(SharedString::from(format!("{prefix}-chev")))
+                .px(px(8.0))
+                .py(px(7.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(|s| s.bg(c(BG_SURFACE_HOVER)))
+                .on_click(on_toggle)
+                .child(icon(
+                    if is_open { "chevron-up" } else { "chevron-down" },
+                    13.0,
+                    if is_open { c(ACCENT) } else { c(TEXT_MUTED) },
+                )),
+        );
+
+    wrapper = wrapper.child(split);
+
+    if is_open {
+        let mut popover = div()
+            .absolute()
+            .left_0()
+            .w(px(292.0))
+            .p(px(6.0))
+            .rounded(px(9.0))
+            .bg(c(BG_SURFACE))
+            .border_1()
+            .border_color(c(BORDER_ACCENT))
+            .shadow(crate::theme::card_shadows())
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(
+                div()
+                    .id(SharedString::from(format!("{prefix}-opt-text")))
+                    .w_full()
+                    .p(px(9.0))
+                    .rounded(px(6.0))
+                    .bg(c(BG_SURFACE_ALT))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(c(BG_SURFACE_HOVER)))
+                    .on_click(on_text_menu)
+                    .flex()
+                    .items_start()
+                    .gap(px(9.0))
+                    .child(icon("file-text", 15.0, c(ACCENT)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(c(TEXT_PRIMARY))
+                                            .child("Text Explanation"),
+                                    )
+                                    .child(
+                                        div()
+                                            .px(px(5.0))
+                                            .py(px(1.0))
+                                            .rounded(px(4.0))
+                                            .bg(c(ACCENT_TINT))
+                                            .font_family(FONT_MONO)
+                                            .text_size(px(9.0))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(c(ACCENT))
+                                            .child("1-CLICK"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(c(TEXT_MUTED))
+                                    .child("Step-by-step reasoning, formula derivation & choice breakdown"),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("{prefix}-opt-visual")))
+                    .w_full()
+                    .p(px(9.0))
+                    .rounded(px(6.0))
+                    .bg(c(BG_SURFACE_ALT))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(c(BG_SURFACE_HOVER)))
+                    .on_click(on_copy_visual)
+                    .flex()
+                    .items_start()
+                    .gap(px(9.0))
+                    .child(icon("image", 15.0, c(0x00BFFF_FF)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(c(TEXT_PRIMARY))
+                                            .child("Visual Breakdown (Image)"),
+                                    )
+                                    .child(
+                                        div()
+                                            .px(px(5.0))
+                                            .py(px(1.0))
+                                            .rounded(px(4.0))
+                                            .bg(c(0x00BFFF_1A))
+                                            .font_family(FONT_MONO)
+                                            .text_size(px(9.0))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(c(0x00BFFF_FF))
+                                            .child("VISUAL"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(c(TEXT_MUTED))
+                                    .child("Mental model, Mermaid/SVG diagram code & image gen prompt"),
+                            ),
+                    ),
+            );
+
+        if open_up {
+            popover = popover.bottom(px(38.0));
+        } else {
+            popover = popover.top(px(38.0));
+        }
+        wrapper = wrapper.child(popover);
+    }
+
+    wrapper.into_any_element()
+}
+
+/// Hybrid AI Explanation Panel: clean green left-accent bar, compact header with
+/// `GPT-OSS-120B` badge & Copy button, JetBrains Mono body, true Typst/MiTeX formulas,
+/// and direct Settings link when Groq API key is missing.
+pub fn ai_explanation_panel(
+    id_prefix: impl Into<SharedString>,
+    loading: bool,
+    text: Option<&str>,
+    on_copy: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+    on_open_settings: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    let prefix: SharedString = id_prefix.into();
+    let raw_text = text.unwrap_or("");
+    let missing_key = !loading
+        && (raw_text.contains("API key") || raw_text.contains("NO_KEY") || raw_text.contains("Groq key"));
+
+    let header = div()
+        .w_full()
+        .pb(px(6.0))
+        .border_b_1()
+        .border_color(c(BORDER_SUBTLE))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(7.0))
+                .child(icon("sparkles", 14.0, c(ACCENT)))
+                .child(
+                    div()
+                        .font_family(crate::theme::font_display())
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(c(ACCENT))
+                        .child("AI EXPLANATION"),
+                )
+                .child(
+                    div()
+                        .px(px(6.0))
+                        .py(px(1.5))
+                        .rounded(px(4.0))
+                        .bg(c(BG_SURFACE_ALT))
+                        .border_1()
+                        .border_color(c(BORDER_SUBTLE))
+                        .font_family(FONT_MONO)
+                        .text_size(px(9.5))
+                        .text_color(c(TEXT_MUTED))
+                        .child("GPT-OSS-120B"),
+                ),
+        )
+        .when(!loading && !raw_text.is_empty(), |this| {
+            this.child(
+                div()
+                    .id(SharedString::from(format!("{prefix}-copy")))
+                    .px(px(8.0))
+                    .py(px(3.0))
+                    .rounded(px(5.0))
+                    .bg(c(BG_SURFACE_ALT))
+                    .border_1()
+                    .border_color(c(BORDER_DEFAULT))
+                    .cursor_pointer()
+                    .hover(|s| s.border_color(c(BORDER_ACCENT)).bg(c(BG_SURFACE_HOVER)))
+                    .on_click(on_copy)
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
+                    .child(icon("copy", 11.5, c(TEXT_SECONDARY)))
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(10.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(c(TEXT_SECONDARY))
+                            .child("COPY"),
+                    ),
+            )
+        });
+
+    let mut inner = div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .child(header)
+        .child(if loading {
+            div()
+                .font_family(FONT_MONO)
+                .text_size(px(13.0))
+                .text_color(c(TEXT_MUTED))
+                .child("Analyzing with Groq GPT-OSS-120B...")
+                .into_any_element()
+        } else {
+            rich_text_block_ai(raw_text, 13.5, c(TEXT_PRIMARY))
+        });
+
+    if missing_key {
+        inner = inner.child(
+            div().pt(px(2.0)).child(lab_button(
+                SharedString::from(format!("{prefix}-open-settings")),
+                "Go to Settings",
+                Some("settings"),
+                BtnVariant::Primary,
+                on_open_settings,
+            )),
+        );
+    }
+
+    accent_left_card(c(ACCENT), c(BG_BUTTON_DARK), inner).into_any_element()
+}
+
+/// Isolated GPUI view entity for the animated cyber-oscilloscope backdrop.
+/// Running its own ~24fps tick loop means ONLY this lightweight canvas repaints
+/// while `EcEngineApp` stays at ~0% idle CPU.
+pub struct BackdropView {
+    phase: f32,
+    full_intensity: bool,
+    reduced: bool,
+}
+
+impl BackdropView {
+    pub fn new(reduced: bool, cx: &mut gpui::Context<Self>) -> Self {
+        cx.spawn(async move |entity, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(42))
+                    .await;
+                let alive = entity.update(cx, |this, cx| {
+                    if !this.reduced {
+                        this.phase = (this.phase + 0.042) % 1000.0;
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        Self {
+            phase: 0.0,
+            full_intensity: false,
+            reduced,
+        }
+    }
+
+    pub fn sync_mode(&mut self, full_intensity: bool, reduced: bool, cx: &mut gpui::Context<Self>) {
+        if self.full_intensity != full_intensity || self.reduced != reduced {
+            self.full_intensity = full_intensity;
+            self.reduced = reduced;
+            cx.notify();
+        }
+    }
+}
+
+impl gpui::Render for BackdropView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        gauntlet_backdrop_layer(self.phase, self.full_intensity, self.reduced)
+    }
+}
+
+/// GPU-rendered animated cyber-oscilloscope backdrop matching Electron's `GauntletBackdrop.tsx`.
+/// Renders a 3D perspective scrolling neon-green grid floor, glowing phosphor horizon line,
+/// symmetric circuit-board pulse traces, drifting particles, and sweeping scanline.
+pub fn gauntlet_backdrop_layer(phase: f32, full_intensity: bool, reduced: bool) -> AnyElement {
+    if reduced {
+        return div().into_any_element();
+    }
+    let alpha_scale = if full_intensity { 1.0f32 } else { 0.32f32 };
+    let t = phase;
+
+    div()
+        .absolute()
+        .inset_0()
+        .overflow_hidden()
+        .child(
+            canvas(
+                |bounds, _window, _cx| bounds,
+                move |bounds, _, window, _cx| {
+                    let x0 = bounds.origin.x.as_f32();
+                    let y0 = bounds.origin.y.as_f32();
+                    let w = bounds.size.width.as_f32().max(1.0);
+                    let h = bounds.size.height.as_f32().max(1.0);
+                    let cx_pt = x0 + w * 0.5;
+                    let horizon_y = y0 + h * 0.56;
+                    let floor_h = (y0 + h - horizon_y).max(1.0);
+
+                    // 1. Glowing horizon band + crisp 1px phosphor horizon line
+                    window.paint_quad(fill(
+                        Bounds::new(
+                            point(px(x0), px(horizon_y - 26.0)),
+                            size(px(w), px(52.0)),
+                        ),
+                        c(ACCENT).alpha(0.06 * alpha_scale),
+                    ));
+                    window.paint_quad(fill(
+                        Bounds::new(point(px(x0), px(horizon_y)), size(px(w), px(1.2))),
+                        c(ACCENT).alpha(0.28 * alpha_scale),
+                    ));
+
+                    // 2. 3D perspective converging vertical grid rays (bottom 44%)
+                    let ray_count = 14i32;
+                    for i in -ray_count..=ray_count {
+                        let norm = i as f32 / ray_count as f32;
+                        let top_x = cx_pt + norm * (w * 0.34);
+                        let bot_x = cx_pt + norm * (w * 1.45);
+                        let edge_fade = (1.0 - norm.abs() * 0.65).clamp(0.15, 1.0);
+                        let mut pb = PathBuilder::stroke(px(1.0));
+                        pb.move_to(point(px(top_x), px(horizon_y)));
+                        pb.line_to(point(px(bot_x), px(y0 + h)));
+                        if let Ok(path) = pb.build() {
+                            window.paint_path(
+                                path,
+                                c(ACCENT).alpha(0.15 * edge_fade * alpha_scale),
+                            );
+                        }
+                    }
+
+                    // 3. Scrolling horizontal depth lines (exponential perspective spacing)
+                    let h_lines = 10usize;
+                    let scroll = (t * 0.35).fract();
+                    for i in 0..h_lines {
+                        let u = (i as f32 + scroll) / h_lines as f32;
+                        let depth = u * u; // perspective acceleration toward viewer
+                        let gy = horizon_y + depth * floor_h;
+                        let line_alpha = (0.04 + 0.22 * depth) * alpha_scale;
+                        let mut pb = PathBuilder::stroke(px(1.0 + depth * 0.6));
+                        pb.move_to(point(px(x0), px(gy)));
+                        pb.line_to(point(px(x0 + w), px(gy)));
+                        if let Ok(path) = pb.build() {
+                            window.paint_path(path, c(ACCENT).alpha(line_alpha));
+                        }
+                    }
+
+                    // 4. Symmetric left & right circuit traces with travelling neon pulses
+                    let trace_alpha = 0.14 * alpha_scale;
+                    for side in [-1.0f32, 1.0f32] {
+                        let base_x = if side < 0.0 { x0 + 28.0 } else { x0 + w - 28.0 };
+                        let dir = -side;
+                        for lane in 0..3 {
+                            let ly = y0 + h * (0.18 + lane as f32 * 0.13);
+                            let mid_x = base_x + dir * (64.0 + lane as f32 * 24.0);
+                            let end_x = mid_x + dir * 42.0;
+                            let end_y = ly + 28.0;
+
+                            let mut pb = PathBuilder::stroke(px(1.2));
+                            pb.move_to(point(px(base_x), px(ly)));
+                            pb.line_to(point(px(mid_x), px(ly)));
+                            pb.line_to(point(px(end_x), px(end_y)));
+                            if let Ok(path) = pb.build() {
+                                window.paint_path(path, c(ACCENT).alpha(trace_alpha));
+                            }
+
+                            // Travelling pulse dot along the circuit trace
+                            let p = (t * (0.28 + lane as f32 * 0.09) + lane as f32 * 0.33).fract();
+                            let (px_pt, py_pt) = if p < 0.65 {
+                                let k = p / 0.65;
+                                (base_x + (mid_x - base_x) * k, ly)
+                            } else {
+                                let k = (p - 0.65) / 0.35;
+                                (mid_x + (end_x - mid_x) * k, ly + (end_y - ly) * k)
+                            };
+                            let r = 2.6;
+                            window.paint_quad(
+                                fill(
+                                    Bounds::new(
+                                        point(px(px_pt - r), px(py_pt - r)),
+                                        size(px(r * 2.0), px(r * 2.0)),
+                                    ),
+                                    c(ACCENT).alpha(0.65 * alpha_scale),
+                                )
+                                .corner_radii(px(r)),
+                            );
+                        }
+                    }
+
+                    // 5. Drifting glowing phosphor particles
+                    for idx in 0..18usize {
+                        let fi = idx as f32;
+                        let px_norm = ((fi * 0.618034) + (t * 0.015 * ((idx % 3) as f32 + 0.5))).fract();
+                        let py_norm = (1.0 - ((fi * 0.381966) + t * (0.04 + (idx % 4) as f32 * 0.015)).fract()).clamp(0.04, 0.94);
+                        let p_x = x0 + px_norm * w;
+                        let p_y = y0 + py_norm * h;
+                        let r = 1.5 + (idx % 3) as f32 * 0.8;
+                        let pulse = 0.45 + 0.55 * (t * 2.0 + fi).sin().abs();
+                        window.paint_quad(
+                            fill(
+                                Bounds::new(
+                                    point(px(p_x - r), px(p_y - r)),
+                                    size(px(r * 2.0), px(r * 2.0)),
+                                ),
+                                c(ACCENT).alpha(0.32 * pulse * alpha_scale),
+                            )
+                            .corner_radii(px(r)),
+                        );
+                    }
+
+                    // 6. Subtle sweeping horizontal scanline
+                    let scan_y = y0 + ((t * 0.14).fract()) * h;
+                    window.paint_quad(fill(
+                        Bounds::new(point(px(x0), px(scan_y)), size(px(w), px(1.5))),
+                        c(ACCENT).alpha(0.08 * alpha_scale),
+                    ));
+                },
+            )
+            .size_full(),
+        )
+        .into_any_element()
 }
 
 /// Snappy interruptible slide + fade entrance animation (185ms quint ease-out)

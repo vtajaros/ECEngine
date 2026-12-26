@@ -257,11 +257,10 @@ pub fn get_answer_position_by_subject(conn: &Connection) -> Result<Vec<AnswerPos
     })? {
         let (raw_sub, raw_pos, n) = row?;
         let code = normalize_subject(raw_sub.as_deref());
-        if !subject_map.contains_key(&code) {
+        let entry = subject_map.entry(code.clone()).or_insert_with(|| {
             subject_order.push(code.clone());
-            subject_map.insert(code.clone(), ([0; 4], 0));
-        }
-        let entry = subject_map.get_mut(&code).unwrap();
+            ([0; 4], 0)
+        });
         if let Some(p) = parse_valid_answer_pos(&raw_pos) {
             entry.0[p as usize] += n;
         } else {

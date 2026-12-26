@@ -30,6 +30,16 @@ pub struct UiState {
     pub custom_wrong_sound: bool,
     #[serde(default = "default_true")]
     pub ambient_backdrop: bool,
+    #[serde(default = "default_true")]
+    pub use_electron_fonts: bool,
+    #[serde(default)]
+    pub reduce_motion: bool,
+    #[serde(default)]
+    pub folder_sidebar_collapsed: bool,
+    #[serde(default = "default_checklist_subject")]
+    pub checklist_subject: String,
+    #[serde(default = "default_bgm_volume")]
+    pub bgm_volume: f32,
     #[serde(default)]
     pub checklist_reviewed: HashMap<String, bool>,
     #[serde(default)]
@@ -42,6 +52,14 @@ pub struct UiState {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_checklist_subject() -> String {
+    "MATH".to_string()
+}
+
+fn default_bgm_volume() -> f32 {
+    0.35
 }
 
 impl Default for UiState {
@@ -57,6 +75,11 @@ impl Default for UiState {
             sound_enabled: true,
             custom_wrong_sound: true,
             ambient_backdrop: true,
+            use_electron_fonts: true,
+            reduce_motion: false,
+            folder_sidebar_collapsed: false,
+            checklist_subject: default_checklist_subject(),
+            bgm_volume: default_bgm_volume(),
             checklist_reviewed: HashMap::new(),
             checklist_refresher: HashMap::new(),
             checklist_self_review: HashMap::new(),
@@ -128,7 +151,7 @@ impl UiStateStore {
                 }
             }
             loaded.electron_migrated = true;
-            *store.state.lock().unwrap() = loaded.clone();
+            *store.state.lock().unwrap_or_else(|e| e.into_inner()) = loaded.clone();
             let _ = store.write_atomic(&loaded);
         }
 
@@ -155,14 +178,14 @@ impl UiStateStore {
     }
 
     pub fn snapshot(&self) -> UiState {
-        self.state.lock().unwrap().clone()
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn update<F>(&self, f: F) -> Result<UiState>
     where
         F: FnOnce(&mut UiState),
     {
-        let mut guard = self.state.lock().unwrap();
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         f(&mut guard);
         let cloned = guard.clone();
         self.write_atomic(&cloned)?;

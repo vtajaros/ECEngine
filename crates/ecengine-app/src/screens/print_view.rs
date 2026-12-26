@@ -54,6 +54,8 @@ enum PaperCard {
     Formula {
         name: String,
         latex: String,
+        variables: String,
+        back_is_plain_text: bool,
         description: String,
         explanation: String,
         image_path: Option<String>,
@@ -295,6 +297,15 @@ impl PrintViewWindow {
                             .and_then(Value::as_str)
                             .unwrap_or("")
                             .to_string();
+                        let variables = obj
+                            .get("variables")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let back_is_plain_text = obj
+                            .get("backIsPlainText")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
                         let description = obj
                             .get("description")
                             .and_then(Value::as_str)
@@ -313,6 +324,8 @@ impl PrintViewWindow {
                         cards.push(PaperCard::Formula {
                             name,
                             latex,
+                            variables,
+                            back_is_plain_text,
                             description,
                             explanation,
                             image_path,
@@ -414,6 +427,7 @@ impl PrintViewWindow {
             show_answers: self.show_answers,
             show_solutions: self.show_solutions,
             include_answer_key_page: self.include_answer_key_page,
+            images_dir: Some(self.services.config.resolve_images_path()),
         };
         let db = self.services.db.clone();
         self.exporting = true;
@@ -745,7 +759,7 @@ impl PrintViewWindow {
                     ))
                     .child(toggle_chip(
                         "pv-sol",
-                        "SOL",
+                        "SOLN",
                         self.show_solutions,
                         Box::new(|this, cx| {
                             this.show_solutions = !this.show_solutions;
@@ -946,12 +960,12 @@ impl PrintViewWindow {
             .flex()
             .flex_col()
             .gap(px(16.0))
-            // Paper Header
+            // Paper Header (1:1 parity with Electron PrintView & Exported PDF)
             .child(
                 div()
                     .w_full()
-                    .pb(px(16.0))
-                    .border_b_1()
+                    .pb(px(14.0))
+                    .border_b_2()
                     .border_color(pal.rule)
                     .flex()
                     .flex_col()
@@ -960,6 +974,7 @@ impl PrintViewWindow {
                     .child(
                         div()
                             .text_size(px(title_size))
+                            .font_family(crate::theme::font_display())
                             .font_weight(FontWeight::BOLD)
                             .text_color(pal.text_primary)
                             .text_center()
@@ -973,18 +988,7 @@ impl PrintViewWindow {
                                 .text_center()
                                 .child(SharedString::from(self.deck_description.clone())),
                         )
-                    })
-                    .child(
-                        div()
-                            .text_size(px(11.0 * scale))
-                            .font_family(FONT_MONO)
-                            .text_color(pal.text_muted)
-                            .child(format!(
-                                "{}  ·  {} items",
-                                self.deck_subject,
-                                filtered.len()
-                            )),
-                    ),
+                    }),
             );
 
         if filtered.is_empty() {
@@ -1142,6 +1146,8 @@ impl PrintViewWindow {
                     PaperCard::Formula {
                         name,
                         latex,
+                        variables,
+                        back_is_plain_text,
                         description,
                         explanation,
                         ..
@@ -1174,14 +1180,29 @@ impl PrintViewWindow {
                                     .p(px(6.0))
                                     .rounded(px(4.0))
                                     .bg(pal.formula_bg)
-                                    .child(math_or_text_view(
-                                        latex,
-                                        choice_size,
-                                        210.0,
-                                        pal.answer_text,
-                                        pal.answer_text_hex,
-                                    )),
+                                    .child(if *back_is_plain_text {
+                                        crate::components::rich_text_block(
+                                            latex,
+                                            choice_size,
+                                            pal.answer_text,
+                                        )
+                                    } else {
+                                        math_or_text_view(
+                                            latex,
+                                            choice_size,
+                                            210.0,
+                                            pal.answer_text,
+                                            pal.answer_text_hex,
+                                        )
+                                    }),
                             )
+                            .when(!variables.trim().is_empty(), |d| {
+                                d.child(crate::components::rich_text_block(
+                                    variables,
+                                    meta_size,
+                                    pal.text_body,
+                                ))
+                            })
                             .when(self.show_solutions && !explanation.trim().is_empty(), |d| {
                                 d.child(
                                     div()
@@ -1459,6 +1480,8 @@ impl PrintViewWindow {
                 PaperCard::Formula {
                     name,
                     latex,
+                    variables,
+                    back_is_plain_text,
                     description,
                     explanation,
                     image_path,
@@ -1480,7 +1503,15 @@ impl PrintViewWindow {
                                 .text_color(pal.text_primary)
                                 .child(format!("{num}. {}", format_rich_text(name))),
                         )
-                        .child(
+                        .child(if *back_is_plain_text {
+                            div().w_full().py(px(4.0)).child(
+                                crate::components::rich_text_block(
+                                    latex,
+                                    choice_size,
+                                    pal.answer_text,
+                                ),
+                            )
+                        } else {
                             div().w_full().flex().justify_center().py(px(6.0)).child(
                                 math_or_text_view(
                                     latex,
@@ -1489,8 +1520,15 @@ impl PrintViewWindow {
                                     pal.answer_text,
                                     pal.answer_text_hex,
                                 ),
-                            ),
-                        );
+                            )
+                        });
+                    if !variables.trim().is_empty() {
+                        block = block.child(crate::components::rich_text_block(
+                            variables,
+                            meta_size,
+                            pal.text_body,
+                        ));
+                    }
                     if !description.trim().is_empty() {
                         block = block.child(
                             div()
@@ -1634,6 +1672,7 @@ impl Render for PrintViewWindow {
             .relative()
             .size_full()
             .bg(c(BG_CANVAS))
+            .font_family(crate::theme::font_ui())
             .flex()
             .flex_col()
             .child(self.render_toolbar(match_count, cx))

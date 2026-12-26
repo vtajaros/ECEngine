@@ -3,6 +3,8 @@
 //! Ported 1:1 from `tailwind.config.ts`, `src/lib/subjectColors.ts`,
 //! `src/pages/LooksFamStudy.tsx`, `FlashCard.tsx`, and `MCQCard.tsx`.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use gpui::{point, px, rgba, App, BoxShadow, Hsla};
 use gpui_component::theme::{Theme, ThemeMode};
 
@@ -74,7 +76,38 @@ pub const SUBJ_EST: u32 = 0x22C55E_FF; // #22C55E green
 pub const SUBJ_EST_BG: u32 = 0x22C55E_1A;
 pub const SUBJ_EST_BORDER: u32 = 0x22C55E_44;
 
+pub const FONT_DISPLAY: &str = "Orbitron";
+pub const FONT_UI: &str = "Rajdhani";
 pub const FONT_MONO: &str = "JetBrains Mono";
+pub const FONT_SYSTEM: &str = "sans-serif";
+
+static USE_ELECTRON_FONTS: AtomicBool = AtomicBool::new(true);
+
+pub fn set_use_electron_fonts(enabled: bool) {
+    USE_ELECTRON_FONTS.store(enabled, Ordering::Relaxed);
+}
+
+pub fn use_electron_fonts() -> bool {
+    USE_ELECTRON_FONTS.load(Ordering::Relaxed)
+}
+
+#[inline]
+pub fn font_display() -> &'static str {
+    if use_electron_fonts() {
+        FONT_DISPLAY
+    } else {
+        FONT_SYSTEM
+    }
+}
+
+#[inline]
+pub fn font_ui() -> &'static str {
+    if use_electron_fonts() {
+        FONT_UI
+    } else {
+        FONT_SYSTEM
+    }
+}
 
 #[inline]
 pub fn c(hex_rgba: u32) -> Hsla {
@@ -210,4 +243,18 @@ pub fn apply_theme(cx: &mut App) {
     theme.colors.scrollbar_thumb_hover = rgba(0x00FF41_66).into();
     theme.radius = px(8.0);
     theme.radius_lg = px(12.0);
+    apply_font_preset(cx, use_electron_fonts());
+}
+
+/// Applies the selected font preset (`Electron Stack`: Rajdhani/Orbitron/JetBrains Mono
+/// vs `System Default`) to `gpui-component`'s global theme.
+pub fn apply_font_preset(cx: &mut App, electron_fonts: bool) {
+    set_use_electron_fonts(electron_fonts);
+    let theme = Theme::global_mut(cx);
+    theme.font_family = if electron_fonts {
+        FONT_UI.into()
+    } else {
+        FONT_SYSTEM.into()
+    };
+    theme.mono_font_family = FONT_MONO.into();
 }

@@ -78,6 +78,8 @@ impl DeckItem {
 #[derive(Debug, Clone)]
 pub struct ParsedMcq {
     pub id: String,
+    pub subject: String,
+    pub tos_topic_id: Option<String>,
     pub question: String,
     pub choices: Vec<String>,
     pub answer_index: usize,
@@ -156,8 +158,21 @@ impl ParsedMcq {
             .filter(|s| !s.is_empty())
             .map(str::to_string);
 
+        let tos_topic_id = r
+            .tos_topic_id
+            .clone()
+            .filter(|s| !s.trim().is_empty());
+        let subject = tos_topic_id
+            .as_deref()
+            .and_then(|t| t.split('-').next())
+            .filter(|s| matches!(*s, "MATH" | "GEAS" | "ELECS" | "EST"))
+            .unwrap_or("ECE")
+            .to_string();
+
         Some(Self {
             id: r.id.clone(),
+            subject,
+            tos_topic_id,
             question,
             choices,
             answer_index,
@@ -175,6 +190,8 @@ pub struct ParsedStudyCard {
     pub front: String,
     pub back: String,
     pub latex: Option<String>,
+    pub variables: String,
+    pub back_is_plain_text: bool,
     pub explanation: String,
     pub image_front: Option<String>,
     pub image_back: Option<String>,
@@ -189,126 +206,137 @@ impl ParsedStudyCard {
         let v: Value = serde_json::from_str(&r.data).ok()?;
         let obj = v.as_object()?;
 
-        let (front, back, latex, explanation, image_front, image_back) = match r.card_type.as_str()
-        {
-            "formula" => {
-                let name = obj
-                    .get("name")
-                    .or_else(|| obj.get("title"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("Formula")
-                    .to_string();
-                let latex_str = obj
-                    .get("latex")
-                    .or_else(|| obj.get("formula"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let desc = obj
-                    .get("description")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let expl = obj
-                    .get("explanation")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let img_f = obj
-                    .get("imagePath")
-                    .or_else(|| obj.get("imagePathFront"))
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string);
-                let img_b = obj
-                    .get("explanationImagePath")
-                    .or_else(|| obj.get("imageBack"))
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string);
-                (
-                    name,
-                    desc,
-                    if latex_str.is_empty() {
-                        None
-                    } else {
-                        Some(latex_str)
-                    },
-                    expl,
-                    img_f,
-                    img_b,
-                )
-            }
-            "mcq" => {
-                let q = obj
-                    .get("question")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let choices: Vec<String> = obj
-                    .get("choices")
-                    .and_then(Value::as_array)
-                    .map(|a| {
-                        a.iter()
-                            .map(|c| c.as_str().unwrap_or("").to_string())
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let ans_idx = obj.get("answer").and_then(Value::as_u64).unwrap_or(0) as usize;
-                let ans_text = choices.get(ans_idx).cloned().unwrap_or_default();
-                let expl = obj
-                    .get("explanation")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let img_f = obj
-                    .get("imagePath")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string);
-                let img_b = obj
-                    .get("solutionImagePath")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string);
-                (q, ans_text, None, expl, img_f, img_b)
-            }
-            _ => {
-                let front = obj
-                    .get("front")
-                    .or_else(|| obj.get("term"))
-                    .or_else(|| obj.get("title"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let back = obj
-                    .get("back")
-                    .or_else(|| obj.get("definition"))
-                    .or_else(|| obj.get("body"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let expl = obj
-                    .get("explanation")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let img_f = obj
-                    .get("imagePathFront")
-                    .or_else(|| obj.get("imageFront"))
-                    .or_else(|| obj.get("imagePath"))
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string);
-                let img_b = obj
-                    .get("imageBack")
-                    .or_else(|| obj.get("imagePathBack"))
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string);
-                (front, back, None, expl, img_f, img_b)
-            }
-        };
+        let (front, back, latex, variables, back_is_plain_text, explanation, image_front, image_back) =
+            match r.card_type.as_str() {
+                "formula" => {
+                    let name = obj
+                        .get("name")
+                        .or_else(|| obj.get("title"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("Formula")
+                        .to_string();
+                    let latex_str = obj
+                        .get("latex")
+                        .or_else(|| obj.get("formula"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let desc = obj
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let vars = obj
+                        .get("variables")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let back_plain = obj
+                        .get("backIsPlainText")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let expl = obj
+                        .get("explanation")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let img_f = obj
+                        .get("imagePath")
+                        .or_else(|| obj.get("imagePathFront"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    let img_b = obj
+                        .get("explanationImagePath")
+                        .or_else(|| obj.get("imageBack"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    (
+                        name,
+                        desc,
+                        if latex_str.is_empty() {
+                            None
+                        } else {
+                            Some(latex_str)
+                        },
+                        vars,
+                        back_plain,
+                        expl,
+                        img_f,
+                        img_b,
+                    )
+                }
+                "mcq" => {
+                    let q = obj
+                        .get("question")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let choices: Vec<String> = obj
+                        .get("choices")
+                        .and_then(Value::as_array)
+                        .map(|a| {
+                            a.iter()
+                                .map(|c| c.as_str().unwrap_or("").to_string())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let ans_idx = obj.get("answer").and_then(Value::as_u64).unwrap_or(0) as usize;
+                    let ans_text = choices.get(ans_idx).cloned().unwrap_or_default();
+                    let expl = obj
+                        .get("explanation")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let img_f = obj
+                        .get("imagePath")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    let img_b = obj
+                        .get("solutionImagePath")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    (q, ans_text, None, String::new(), false, expl, img_f, img_b)
+                }
+                _ => {
+                    let front = obj
+                        .get("front")
+                        .or_else(|| obj.get("term"))
+                        .or_else(|| obj.get("title"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let back = obj
+                        .get("back")
+                        .or_else(|| obj.get("definition"))
+                        .or_else(|| obj.get("body"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let expl = obj
+                        .get("explanation")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let img_f = obj
+                        .get("imagePathFront")
+                        .or_else(|| obj.get("imageFront"))
+                        .or_else(|| obj.get("imagePath"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    let img_b = obj
+                        .get("imageBack")
+                        .or_else(|| obj.get("imagePathBack"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    (front, back, None, String::new(), false, expl, img_f, img_b)
+                }
+            };
 
         Some(Self {
             id: r.id.clone(),
@@ -316,6 +344,8 @@ impl ParsedStudyCard {
             front,
             back,
             latex,
+            variables,
+            back_is_plain_text,
             explanation,
             image_front,
             image_back,

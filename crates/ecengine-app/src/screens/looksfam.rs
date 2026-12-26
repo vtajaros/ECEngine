@@ -26,12 +26,14 @@ use uuid::Uuid;
 use crate::app::{EcEngineApp, NavTab};
 use crate::audio::SoundCue;
 use crate::components::{
-    accent_left_card, animate_badge_pop, animate_mcq_correct, animate_mcq_wrong_shake,
-    animate_slide_in, constrained_image, icon, icon_button, lab_button, math_or_text_view,
-    rich_text_block, should_stack_choices, stacked_deck_card, study_progress_bar, subject_badge,
-    subject_filter_pill, toggle_switch_row, BtnVariant,
+    accent_left_card, ai_explanation_panel, animate_badge_pop, animate_mcq_correct,
+    animate_mcq_wrong_shake, animate_slide_in, build_text_explanation_prompt,
+    build_visual_breakdown_prompt, constrained_image, get_context_split_button, icon, icon_button,
+    lab_button, math_or_text_view, rich_text_block, should_stack_choices, stacked_deck_card,
+    study_progress_bar, subject_badge, subject_filter_pill, toggle_switch_row, BtnVariant,
+    ContextPromptData,
 };
-use crate::folder_panel::deck_matches_folder;
+use crate::folder_panel::{deck_matches_folder, DragDeck};
 use crate::models::{DeckItem, ParsedMcq};
 use crate::theme::{
     accent_glow_shadow, c, card_shadows, mcq_correct_glow_shadow, mcq_wrong_glow_shadow, ACCENT,
@@ -1301,7 +1303,7 @@ impl EcEngineApp {
 
         actions = actions.child(icon_button(
             ("lf-print", idx),
-            "printer",
+            "scroll-text",
             false,
             c(ACCENT),
             cx.listener(move |this, _, _, cx| {
@@ -1439,11 +1441,22 @@ impl EcEngineApp {
             .child(bottom_row);
 
         // Uniform row wrapper for GPUI uniform_list virtualization (224px with 4px top hover cushion!)
+        let drag_deck = DragDeck {
+            topic_id: deck.id.clone(),
+            name: deck.name.clone(),
+        };
         div()
+            .id(("lf-deck-drag", idx))
             .w_full()
             .h(px(224.0))
             .px(px(28.0))
             .pb(px(18.0))
+            .when(!deck.id.starts_with("tos:"), |el| {
+                el.on_drag(drag_deck, |drag, _, _, cx| {
+                    let lbl = drag.name.clone();
+                    cx.new(|_| crate::folder_panel::DragDeckPreview { label: lbl })
+                })
+            })
             .child(stacked_deck_card(("lf-deck-card", idx), body))
             .into_any_element()
     }
@@ -1978,31 +1991,7 @@ impl EcEngineApp {
         }
 
         // Legend strip matching Electron Screenshot 4
-        let legend_item = |ic: &'static str, lbl: &'static str| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(5.0))
-                .text_size(px(10.5))
-                .font_family(FONT_MONO)
-                .text_color(c(TEXT_MUTED))
-                .child(icon(ic, 11.5, c(TEXT_MUTED)))
-                .child(lbl)
-        };
-        let legend_strip = div()
-            .w_full()
-            .pt(px(2.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(px(18.0))
-            .flex_wrap()
-            .child(legend_item("play", "LEARN MODE"))
-            .child(legend_item("trophy", "TEST MODE"))
-            .child(legend_item("printer", "TEST PAPER PDF"))
-            .child(legend_item("edit", "EDIT DECK"))
-            .child(legend_item("trash", "DELETE DECK"))
-            .child(legend_item("bookmark", "BOOKMARKED ITEMS"));
+        // Compact 2-row command bar (removed non-interactive static legend strip)
 
         // Advanced Filters collapsible panel
         let adv_panel = if self.looksfam.show_advanced_filters {
@@ -2224,6 +2213,7 @@ impl EcEngineApp {
                                             .gap(px(1.0))
                                             .child(
                                                 div()
+                                                    .font_family(crate::theme::font_display())
                                                     .text_xl()
                                                     .font_weight(FontWeight::BOLD)
                                                     .text_color(c(TEXT_PRIMARY))
@@ -2368,7 +2358,8 @@ impl EcEngineApp {
                     .flex_wrap()
                     .child(
                         div()
-                            .w(px(280.0))
+                            .flex_1()
+                            .min_w(px(240.0))
                             .child(Input::new(&self.looksfam.search_input)),
                     )
                     .child(
@@ -2413,7 +2404,6 @@ impl EcEngineApp {
         if let Some(ap) = adv_panel {
             header = header.child(ap);
         }
-        header = header.child(legend_strip);
 
         // Virtualized single-column list via GPUI uniform_list (renders ONLY visible cards -> 60+ FPS!)
         let list_count = filtered.len();
@@ -3984,43 +3974,56 @@ impl EcEngineApp {
             study_card = study_card.child(accent_left_card(c(INFO), c(BG_BUTTON_DARK), inner));
         }
 
-        // AI Explanation panel (ONLY post-answer) — neon green highlight & JetBrains Mono header, crisp white body text!
+        // Hybrid AI Explanation panel (ONLY post-answer) — JetBrains Mono + Typst/MiTeX formulas + Copy + Settings shortcut
         if is_feedback && (sess.ai_loading || sess.ai_text.is_some()) {
-            let ai_inner = div()
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(7.0))
-                        .text_xs()
-                        .font_family(FONT_MONO)
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(c(ACCENT))
-                        .child(icon("sparkles", 14.0, c(ACCENT)))
-                        .child("AI EXPLANATION"),
-                )
-                .child(if sess.ai_loading {
-                    div()
-                        .text_sm()
-                        .text_color(c(TEXT_SECONDARY))
-                        .child("Analyzing question with Groq...")
-                        .into_any_element()
-                } else {
-                    rich_text_block(
-                        sess.ai_text.as_deref().unwrap_or(""),
-                        14.0,
-                        c(TEXT_PRIMARY),
-                    )
-                });
-            study_card = study_card.child(accent_left_card(c(ACCENT), c(BG_BUTTON_DARK), ai_inner));
+            let ai_copy = sess.ai_text.clone().unwrap_or_default();
+            study_card = study_card.child(ai_explanation_panel(
+                "learn-ai-panel",
+                sess.ai_loading,
+                sess.ai_text.as_deref(),
+                cx.listener(move |this, _, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(ai_copy.clone()));
+                    this.set_toast("Copied AI explanation", false, cx);
+                }),
+                cx.listener(|this, _, _, cx| {
+                    this.switch_nav(NavTab::Settings, cx);
+                }),
+            ));
         }
+
+        let learn_ctx_data = ContextPromptData {
+            kind: "mcq",
+            deck_name: sess.deck_name.clone(),
+            subject: card.subject.clone(),
+            tos_topic: card.tos_topic_id.clone(),
+            card_index: sess
+                .all_cards
+                .iter()
+                .position(|c| c.id == card.id)
+                .unwrap_or(0),
+            total_cards: sess.all_cards.len(),
+            question_or_front: card.question.clone(),
+            choices: card.choices.clone(),
+            correct_index: Some(card.answer_index),
+            answer_or_back: card
+                .choices
+                .get(card.answer_index)
+                .cloned()
+                .unwrap_or_default(),
+            explanation: card.explanation.clone(),
+            image_note: card
+                .image_path
+                .clone()
+                .or_else(|| card.solution_image_path.clone()),
+        };
+        let learn_text_prompt = build_text_explanation_prompt(&learn_ctx_data);
+        let learn_visual_prompt = build_visual_breakdown_prompt(&learn_ctx_data);
+        let learn_ctx_open = self.open_context_menu.as_deref() == Some("learn-ctx");
+        let _ = copy_ctx_str;
 
         // Footer inside card matching Electron LearnMode.tsx:
         // Before answer: ONLY "I Don't Know" (NO Explain spoiler!).
-        // After answer: Prominent "Next (Space)" + "Copy Context" + "Explain [E]".
+        // After answer: Prominent "Next (Space)" + Split "GET CONTEXT" (Text + Visual Breakdown) + "EXPLAIN".
         let card_footer = if !is_feedback {
             div()
                 .w_full()
@@ -4072,16 +4075,31 @@ impl EcEngineApp {
                         .flex()
                         .items_center()
                         .gap(px(10.0))
-                        .child(lab_button(
-                            "learn-copy-ctx",
-                            "GET CONTEXT",
-                            Some("copy"),
-                            BtnVariant::Secondary,
+                        .child(get_context_split_button(
+                            "learn-ctx",
+                            learn_ctx_open,
+                            true,
                             cx.listener(move |this, _, _, cx| {
+                                this.open_context_menu = None;
                                 cx.write_to_clipboard(ClipboardItem::new_string(
-                                    copy_ctx_str.clone(),
+                                    learn_text_prompt.clone(),
                                 ));
-                                this.set_toast("Copied question context to clipboard", false, cx);
+                                this.set_toast("Copied Text Explanation context", false, cx);
+                            }),
+                            cx.listener(move |this, _, _, cx| {
+                                this.open_context_menu = None;
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    learn_visual_prompt.clone(),
+                                ));
+                                this.set_toast("Copied Visual Breakdown (Image) context", false, cx);
+                            }),
+                            cx.listener(|this, _, _, cx| {
+                                if this.open_context_menu.as_deref() == Some("learn-ctx") {
+                                    this.open_context_menu = None;
+                                } else {
+                                    this.open_context_menu = Some("learn-ctx".into());
+                                }
+                                cx.notify();
                             }),
                         ))
                         .child(lab_button(
@@ -4265,23 +4283,74 @@ impl EcEngineApp {
                                     "#00FF41",
                                 )),
                         )
-                    })
-                    .child(
+                    });
+
+                    let tr_ctx_data = ContextPromptData {
+                        kind: "mcq",
+                        deck_name: sess.deck_name.clone(),
+                        subject: card.subject.clone(),
+                        tos_topic: card.tos_topic_id.clone(),
+                        card_index: i,
+                        total_cards: sess.cards.len(),
+                        question_or_front: card.question.clone(),
+                        choices: card.choices.clone(),
+                        correct_index: Some(card.answer_index),
+                        answer_or_back: card
+                            .choices
+                            .get(card.answer_index)
+                            .cloned()
+                            .unwrap_or_default(),
+                        explanation: card.explanation.clone(),
+                        image_note: card
+                            .image_path
+                            .clone()
+                            .or_else(|| card.solution_image_path.clone()),
+                    };
+                    let tr_text = build_text_explanation_prompt(&tr_ctx_data);
+                    let tr_visual = build_visual_breakdown_prompt(&tr_ctx_data);
+                    let tr_menu_id = format!("tr-ctx-{i}");
+                    let tr_menu_open =
+                        self.open_context_menu.as_deref() == Some(tr_menu_id.as_str());
+                    let tr_menu_id_toggle = tr_menu_id.clone();
+                    let _ = copy_ctx;
+
+                    item = item.child(
                         div()
                             .pt(px(4.0))
                             .flex()
                             .items_center()
                             .gap(px(8.0))
-                            .child(lab_button(
-                                ("tr-ctx", i),
-                                "Copy Context",
-                                Some("copy"),
-                                BtnVariant::Secondary,
+                            .child(get_context_split_button(
+                                tr_menu_id,
+                                tr_menu_open,
+                                false,
                                 cx.listener(move |this, _, _, cx| {
+                                    this.open_context_menu = None;
                                     cx.write_to_clipboard(ClipboardItem::new_string(
-                                        copy_ctx.clone(),
+                                        tr_text.clone(),
                                     ));
-                                    this.set_toast("Copied context to clipboard", false, cx);
+                                    this.set_toast("Copied Text Explanation context", false, cx);
+                                }),
+                                cx.listener(move |this, _, _, cx| {
+                                    this.open_context_menu = None;
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        tr_visual.clone(),
+                                    ));
+                                    this.set_toast(
+                                        "Copied Visual Breakdown (Image) context",
+                                        false,
+                                        cx,
+                                    );
+                                }),
+                                cx.listener(move |this, _, _, cx| {
+                                    if this.open_context_menu.as_deref()
+                                        == Some(tr_menu_id_toggle.as_str())
+                                    {
+                                        this.open_context_menu = None;
+                                    } else {
+                                        this.open_context_menu = Some(tr_menu_id_toggle.clone());
+                                    }
+                                    cx.notify();
                                 }),
                             ))
                             .child(lab_button(
@@ -4305,38 +4374,18 @@ impl EcEngineApp {
                     );
 
                 if ai_open {
-                    item = item.child(accent_left_card(
-                        c(ACCENT),
-                        c(BG_BUTTON_DARK),
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .text_xs()
-                                    .font_family(FONT_MONO)
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(c(ACCENT))
-                                    .child(icon("sparkles", 13.0, c(ACCENT)))
-                                    .child("AI EXPLANATION"),
-                            )
-                            .child(if sess.review_ai_loading {
-                                div()
-                                    .text_xs()
-                                    .text_color(c(TEXT_SECONDARY))
-                                    .child("Analyzing with Groq...")
-                                    .into_any_element()
-                            } else {
-                                rich_text_block(
-                                    sess.review_ai_text.as_deref().unwrap_or(""),
-                                    13.5,
-                                    c(TEXT_PRIMARY),
-                                )
-                            }),
+                    let rev_ai_copy = sess.review_ai_text.clone().unwrap_or_default();
+                    item = item.child(ai_explanation_panel(
+                        format!("tr-ai-panel-{i}"),
+                        sess.review_ai_loading,
+                        sess.review_ai_text.as_deref(),
+                        cx.listener(move |this, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(rev_ai_copy.clone()));
+                            this.set_toast("Copied AI explanation", false, cx);
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.switch_nav(NavTab::Settings, cx);
+                        }),
                     ));
                 }
 
