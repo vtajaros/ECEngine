@@ -1,208 +1,212 @@
 <div align="center">
   <img src="resources/ecengine_icon.png" alt="ECEngine Logo" width="110" />
   <h1>⚡ ECEngine</h1>
-  <p><strong>Offline-first study command center for the Philippine Electronics Engineering (ECE) &amp; ECT Licensure Exams.</strong></p>
+  <p><strong>Native Rust offline-first study command center for the Philippine Electronics Engineering (ECE) &amp; ECT Licensure Exams.</strong></p>
 
   <p>
-    <img src="https://img.shields.io/badge/version-0.1.1-00FF41.svg?style=flat-square" alt="version" />
+    <img src="https://img.shields.io/badge/version-1.0.0-00FF41.svg?style=flat-square" alt="version 1.0.0" />
+    <img src="https://img.shields.io/badge/Rust-Pure%20Native-DEA584.svg?style=flat-square&logo=rust" alt="Rust" />
+    <img src="https://img.shields.io/badge/UI-GPUI%200.3-00FF41.svg?style=flat-square" alt="GPUI 0.3" />
+    <img src="https://img.shields.io/badge/Math%20%26%20PDF-Typst%200.15%20%2B%20MiTeX-239DAD.svg?style=flat-square" alt="Typst + MiTeX" />
+    <img src="https://img.shields.io/badge/SQLite-Local--First%20(v18)-003B57.svg?style=flat-square&logo=sqlite" alt="SQLite" />
     <img src="https://img.shields.io/badge/license-MIT-00FF41.svg?style=flat-square" alt="MIT License" />
-    <img src="https://img.shields.io/badge/Electron-31.0-47848F.svg?style=flat-square&logo=electron" alt="Electron" />
-    <img src="https://img.shields.io/badge/React-18.3-61DAFB.svg?style=flat-square&logo=react" alt="React" />
-    <img src="https://img.shields.io/badge/TypeScript-5.5-3178C6.svg?style=flat-square&logo=typescript" alt="TypeScript" />
-    <img src="https://img.shields.io/badge/SQLite-Local--First-003B57.svg?style=flat-square&logo=sqlite" alt="SQLite" />
-    <img src="https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux-222222.svg?style=flat-square" alt="Platforms" />
   </p>
 
   <p>
-    <a href="#features">Features</a> •
-    <a href="#quick-reference">Cheatsheet &amp; Hotkeys</a> •
-    <a href="#download--first-launch">Download</a> •
-    <a href="#getting-started">Development</a> •
-    <a href="#architecture">Architecture</a>
+    <a href="#rust-port-progress">Port Progress</a> •
+    <a href="#performance-rust-gpui-vs-electron">Performance</a> •
+    <a href="#os-compatibility">OS Compatibility</a> •
+    <a href="#features--screenshots">Screenshots</a> •
+    <a href="#building--running-rust-v100">Build &amp; Run</a> •
+    <a href="#architecture">Architecture</a> •
+    <a href="#legacy-electron-reference">Legacy Electron</a>
   </p>
 </div>
 
 ---
 
-**ECEngine** combines spaced-repetition flashcards (SM-2), multiple-choice drills, a competitive Elo speed-run arena, PRC Table of Specifications (TOS) tracking, and printable mock exams in a single local-first desktop app. All decks, diagrams, and progress stay on your machine in SQLite—no internet required for core study.
+**ECEngine `v1.0.0`** is a ground-up **pure-Rust + GPUI** native desktop rewrite of ECEngine—combining spaced-repetition flashcards (SM-2), multiple-choice drills (**LooksFam**), a competitive Elo speed-run arena (**Gauntlet**), official 2022 PRC Table of Specifications (ToS) tracking, statistical EDA, Groq AI explanations, and in-process Typst A4 PDF exam sheets in a single self-contained native binary.
 
-![ECEngine Review Dashboard & Command Center](resources/screenshots/dashboard-overview.png)
+All decks, diagrams, ratings, and study logs live locally in **SQLite (schema v18)**—100% compatible with the legacy Electron app (`v0.1.x`) and the **[ECEngine Companion Mobile App](https://github.com/vtajaros/ECEngine-companion-app)**.
 
-| Pillar | What It Does |
-|---|---|
-| **Active Recall (SM-2)** | Spaced-repetition flashcards, written-answer drills, keyboard hotkeys, and TTS audio. |
-| **LooksFam MCQ Engine** | Partitioned Learn Mode, timed Test Mode, adaptive choice layouts, and TOS-scoped review. |
-| **Gauntlet Arena** | Timed & Survival speed runs with PRC-weighted subject Elo ratings and rank progression. |
-| **PRC TOS & Data Lab** | Official 34-topic / 181-subtopic syllabus mapping, review checklist, and statistical EDA. |
-| **Authoring & PrintView** | Visual LaTeX equation editor (KaTeX + MathLive), AI explanations, and themed PDF exam sheets. |
+![ECEngine v1.0.0 Rust GPUI Dashboard](resources/screenshots/rust/dashboard.png)
+
+> **Legacy Reference Retained:** The original Electron + React + TypeScript implementation remains in `src/` and `electron/` for functional/visual parity reference and legacy Windows/macOS builds while cross-platform Rust packaging is finalized.
 
 ---
 
-## Features
+## Performance: Rust GPUI vs. Electron
 
-### 🧠 Active Recall & Spaced Repetition (SM-2)
+Measured directly on this repository against a real study database (**293 decks / 11,405 cards**) on Linux (Wayland / Hyprland):
 
-![Active Recall SM-2 Flashcard Study Session](resources/screenshots/flashcard-study-sm2.png)
+| Metric | Legacy Electron (`v0.1.x`) | Native Rust GPUI (`v1.0.0`) | Improvement |
+|---|---|---|---|
+| **Distributable Binary** | 151 MB AppImage (~431 MB unpacked) | **104 MB** single stripped binary | **−31%** vs AppImage / **−76%** vs unpacked |
+| **Runtime Dependencies** | 820 MB `node_modules/` + Chromium + V8 | **0 MB** external runtime (statically linked) | Self-contained native executable |
+| **Cold Start to Window** | ~1.5–3.0s (Chromium + V8 + React hydration) | **0.43 s** (measured to live Wayland frame) | Instant GPU-accelerated launch |
+| **Live Memory (RSS)** | ~250–450 MB across 4–6 Chromium processes | **156 MB** single process (293 decks / 11,405 cards loaded) | **~2–3× lower RAM**, zero GC pauses |
+| **Core SQLite Parity Suite** | Node.js IPC serialization ↔ `better-sqlite3` | **< 5 ms (`0.00s`)** in-process `rusqlite` (`--release`) | Zero JSON/IPC bridge overhead |
+| **A4 PDF Export Engine** | Spawns hidden Chromium `BrowserWindow` + `printToPDF` | Embedded **Typst 0.15 + MiTeX** in-process (< 0.5s) | Zero headless browser overhead |
+| **Idle CPU Usage** | Background Chromium/canvas timers | Isolated `BackdropView` GPUI entity (~0% idle app CPU) | Smooth 24fps optional backdrop |
 
-- **SuperMemo-2 Scheduling**: Automatically schedules reviews using `Again` (`1`), `Hard` (`2`), `Good` (`3`), and `Easy` (`4`) ratings, prioritizing unreviewed and due cards while deferring future reviews.
-- **Keyboard-First Study Flow**: Flip cards (`Space`/`↑`/`↓`), rate (`1`–`4`), advance (`Space`/`Enter`), swap term/definition (`F`), and expand explanations without touching the mouse.
-- **Written Mode & Audio**: Type exact answers for active validation, with synced sound effects and automatic Web Speech / Piper TTS voice cutoff on navigation.
-- **Post-Session Retry Drills**: Review retention stats and re-drill lapsed (`Again`) or difficult (`Hard`) cards in one click.
+---
 
-### 📝 Multiple Choice (MCQ) & "LooksFam" Engine
+## Rust Port Progress
+
+ECEngine `v1.0.0` (`feat/rust-native-ui`) has achieved full core & UI parity with the Electron app and introduces several native upgrades:
+
+| Subsystem | Status | Highlights in `v1.0.0` |
+|---|---|---|
+| **`ecengine-core` Backend** | ✅ Complete | Pure-Rust SQLite (schema v18, 20/20 unit & parity tests passing), SM-2 scheduler, Gauntlet Elo/scoring engine, deck JSON/TXT/Quizlet parsers, ZIP backup & companion export. |
+| **Dashboard & Telemetry** | ✅ Complete | Board exam countdown, circular Subject Distribution donut + Elo tier badges, 7-day SM-2 schedule bars, full-width GitHub-style **Study-Time Activity Heatmap** (`0H–2H+`, Today/Exam/Pre-Board markers), dual-tab Accuracy & Elo multi-line chart. |
+| **LooksFam (MCQ Engine)** | ✅ Complete | Learn Mode (partitioned rounds + retry queue), timed Test Mode, ToS Topics virtual decks, Bookmarks, adaptive 2×2 / stacked choice layouts, `ScrollText` Test Paper View trigger. |
+| **Flashcards & Formulas (SM-2)** | ✅ Complete | Full SM-2 rating flow (`Again`/`Hard`/`Good`/`Easy`), keyboard hotkeys, Written Mode, formula `backIsPlainText` & `variables` rendering, per-card summary breakdown + Drill Weak Cards. |
+| **Obsidian-Style Folder Tree** | ✅ Complete | Separate `study` and `formula` folder scopes, recursive multi-level nesting with cycle protection, inline create/rename, right-click context menu, sort/expand-collapse toolbar, native drag-and-drop for folders & decks. |
+| **Gauntlet Arena** | ✅ Complete | Timed & Survival modes, `3-2-1-GO!` countdown, 6 PRC-weighted Elo tiers (*Insulator → Superconductor*), Rank-Up promotion banner, persisted BGM volume stepper (`rodio`), post-run tactical review with AI Explain, Get Context, and card flagging. |
+| **Analytics & Statistical EDA** | ✅ Complete | PRC ToS Coverage Matrix (34 parent / 181 subtopics), inline card inspector, Elo trajectory line chart, Par Benchmark Track for Speed vs. Par, Weak ToS Matrix with 1-click drill, Endurance histogram, 4×4 Answer Position Contingency Heatmap. |
+| **EELE ToS & Checklist** | ✅ Complete | Official 2022 EELE blueprint with search highlighting, inline deck/mastery coverage badges, weighted Review (10%) / Refresher (20%) / Self-Review (70%) checklist with clickable subject filter cards. |
+| **Deck Authoring & Editor** | ✅ Complete | MCQ / Flashcard / Formula authoring, live Format Guide + math snippet palette, `Ctrl+B/I/U/Tab` shortcuts, image attachments, live dirty-state leave guard (`LeaveConfirmModal`), clean Add Decks reset. |
+| **PrintView & 1:1 Typst PDF** | ✅ Complete | Floating native Test Paper View window (`Light`/`Sepia`/`Dark`, `Glossary`/`Table`/`Q&A`, `ANS`/`SOLN`/`KEY` toggles, `Ctrl+F` search, image lightbox) + 1:1 embedded **Typst 0.15 + MiTeX** A4 PDF export using the unified 3-font stack (`Orbitron`, `Rajdhani`, `JetBrains Mono`). |
+| **AI Explain & Get Context** | ✅ Complete | On-demand Groq AI explanations rendered in `JetBrains Mono` with native Typst/MiTeX SVG math pills + rate-limit telemetry, plus dual **Get Context** split-button (**Text Explanation** & **Visual Breakdown**). |
+| **Cross-Platform Packaging** | 🚧 In Progress | Linux Wayland/X11 release binary is built and verified; Windows & macOS target-gating, native SAPI/`say` TTS backends, and GitHub Actions release builds are next on the roadmap. |
+
+---
+
+## OS Compatibility
+
+| Platform | Rust GPUI (`v1.0.0`) | Audio & SFX (`rodio`) | Local TTS | Legacy Electron (`v0.1.1`) | Notes |
+|---|---|---|---|---|---|
+| **Linux (Wayland / Hyprland)** | ✅ **Fully Supported** | ✅ ALSA / PipeWire / PulseAudio | ✅ Piper + `aplay` | ✅ `.AppImage` | Primary tested environment; native Vulkan GPU rendering. |
+| **Linux (X11)** | ✅ **Supported** | ✅ ALSA / PipeWire / PulseAudio | ✅ Piper + `aplay` | ✅ `.AppImage` | Enabled alongside Wayland in `gpui_platform`. |
+| **Windows (x86_64)** | 🟡 **Pending Target Gate** | ✅ Native WASAPI (`rodio`) | 🚧 Planned (Windows SAPI) | ✅ `.exe` Installer | `ecengine-core` & GPUI (DirectX) support Windows; needs target-gated Linux features in `crates/ecengine-app/Cargo.toml` + CI verification. |
+| **macOS (Apple Silicon / Intel)** | 🟡 **Pending Target Gate** | ✅ Native CoreAudio (`rodio`) | 🚧 Planned (`say` / AVSpeech) | ✅ `.dmg` Installer | GPUI (Metal) supports macOS natively; needs target-gated Linux features + CI verification. |
+
+> **Database Portability:** Both the Rust `v1.0.0` app and the legacy Electron `v0.1.x` app read and write the exact same SQLite schema (`v18`). You can switch between them or export directly to the Android Companion app without losing progress.
+
+---
+
+## Features & Screenshots
+
+### Native Rust GPUI `v1.0.0` Interface
 
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="resources/screenshots/looksfam-deck-browser.png" alt="LooksFam MCQ Decks Browser" /><br />
-      <sub>Deck browser with subject filters, folders &amp; ToS Topics</sub>
+      <img src="resources/screenshots/rust/looksfam-printview.png" alt="LooksFam, Obsidian Folder Sidebar, and Native Typst PrintView" /><br />
+      <sub>LooksFam browser, Obsidian-style nested folders &amp; floating Typst Test Paper View</sub>
     </td>
     <td width="50%" align="center">
-      <img src="resources/screenshots/looksfam-mcq-learn-mode.png" alt="LooksFam MCQ Learn Mode" /><br />
-      <sub>Learn Mode with instant validation &amp; AI explanation</sub>
+      <img src="resources/screenshots/rust/analytics-tos.png" alt="Analytics and PRC ToS Matrix" /><br />
+      <sub>Analytics &amp; EDA — PRC ToS Coverage Matrix (181/181 subtopics mapped)</sub>
     </td>
   </tr>
   <tr>
-    <td width="50%" align="center">
-      <img src="resources/screenshots/looksfam-learn-settings-modal.png" alt="LooksFam Learn Settings Modal" /><br />
-      <sub>Batch size &amp; study session settings</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="resources/screenshots/looksfam-round-complete-summary.png" alt="LooksFam Round Complete Summary" /><br />
-      <sub>Partitioned round summary &amp; retry queue</sub>
+    <td colspan="2" align="center">
+      <img src="resources/screenshots/rust/deck-editor.png" alt="Native Rust Deck Editor" width="85%" /><br />
+      <sub>Deck Editor with ToS tagging, source tags, bulk import, and unsaved-changes guard</sub>
     </td>
   </tr>
 </table>
 
-- **Learn Mode**: Partitioned rounds (default 5 questions) with instant answer validation, retry queues for missed items, and isolated practice runs that won't disturb SM-2 history.
-- **Test Mode**: Full exam simulation with choice shuffling, countdown timer, optional auto-submit, and end-of-test breakdown.
-- **Adaptive Choice Layout**: Displays choices in natural row-first order (`[A][B]` / `[C][D]`) and automatically switches to single-column stacking for long text or complex equations.
-- **ToS Topics & Bookmarks**: Browse questions by official PRC subject → parent topic → decimal subtopic, or manage bookmarked items from any deck.
+### Core Study Pillars
 
-### ⚔️ Gauntlet Arena: Speed, Survival & Elo Ratings
+- **Unified 3-Font Cyberpunk Typography**: Embedded **Orbitron** (display titles), **Rajdhani** (crisp UI & cards), and **JetBrains Mono** (metrics, AI explanations, badges, and LaTeX telemetry), with a live **Settings** toggle back to System Default.
+- **Pure-Rust LaTeX & ECE Math Engine**: Hybrid rich-text + **MiTeX + Typst** inline/display SVG math rendering with ECE symbol normalization (`\phase{}`, `\SI{}{}`, `\ang{}`), currency `$` protection, and a 2,048-entry render cache.
+- **LooksFam & Active Recall (SM-2)**: Partitioned Learn Mode, timed Test Mode, SM-2 spaced repetition (`Again`/`Hard`/`Good`/`Easy`), Written Mode, and isolated retry drills that protect review schedules.
+- **Gauntlet Arena**: Timed & Survival runs, 6 PRC-weighted subject Elo tiers (*Insulator → Superconductor*), adaptive BGM with persisted volume control, and tactical post-run review.
+- **Data Lab & PRC ToS**: Official 2022 EELE 34-topic / 181-subtopic blueprint, weighted Review/Refresher/Self-Review checklist, and full statistical EDA (Elo trajectory, Speed vs. Par, Chi-Square answer balance, Z-score outliers, and endurance curves).
+- **Groq AI & Dual Get Context**: On-demand step-by-step AI explanations with math rendering and live rate-limit monitoring, plus 1-click **Text Explanation** and **Visual Breakdown** prompt exporters for ChatGPT, Claude, or Gemini.
+
+<details>
+<summary><b>📸 View Legacy Electron v0.1.x Feature Gallery (Reference)</b></summary>
 
 <table>
   <tr>
+    <td width="50%" align="center">
+      <img src="resources/screenshots/flashcard-study-sm2.png" alt="SM-2 Flashcard Study" /><br />
+      <sub>Active Recall SM-2 Flashcard Study</sub>
+    </td>
     <td width="50%" align="center">
       <img src="resources/screenshots/gauntlet-mode-hub.png" alt="Gauntlet Arena Hub" /><br />
-      <sub>Gauntlet Arena hub &amp; live rank telemetry</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="resources/screenshots/gauntlet-survival-setup.png" alt="Gauntlet Survival Mode Setup" /><br />
-      <sub>Survival setup, lives &amp; per-question timer presets</sub>
+      <sub>Gauntlet Arena Hub &amp; Live Rank Telemetry</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="resources/screenshots/gauntlet-elo-ranking-tiers.png" alt="Gauntlet Elo Ranking Tiers" /><br />
-      <sub>6 progression tiers (Insulator → Superconductor)</sub>
+      <img src="resources/screenshots/eele-tos-syllabus-breakdown.png" alt="EELE ToS Syllabus" /><br />
+      <sub>2022 EELE Table of Specifications</sub>
     </td>
     <td width="50%" align="center">
-      <img src="resources/screenshots/gauntlet-elo-trend-chart.png" alt="Gauntlet Elo Rating Trend Chart" /><br />
-      <sub>Per-subject Elo history &amp; trajectory chart</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center">
-      <img src="resources/screenshots/gauntlet-post-run-review.png" alt="Gauntlet Post-Run Review" /><br />
-      <sub>Post-run tactical breakdown &amp; missed-item review</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="resources/screenshots/gauntlet-faq-modal.png" alt="Gauntlet Rules and FAQ Modal" /><br />
-      <sub>In-game scoring rules, multipliers &amp; FAQ</sub>
+      <img src="resources/screenshots/ai-explanation-breakdown.png" alt="Groq AI Breakdown" /><br />
+      <sub>Groq AI Step-by-Step Explanation</sub>
     </td>
   </tr>
 </table>
 
-- **Two Arcade Modes**:
-  - **Timed ("Race the Clock")**: 5m / 10m / 25m / 1hr runs with PRC TOS allocation (20% MATH, 20% GEAS, 30% ELECS, 30% EST), Equal Split, or Custom counts, plus skip credits every 20-streak.
-  - **Survival ("Beat the Timer")**: 3 Lives, 5 Lives, or Unlimited lives with 30s / 1m / 2m / Unlimited (Accuracy Mode) per-question timers and uncapped extra lives every 10-streak.
-- **PRC-Weighted Elo & Rank Tiers**: Tracks per-subject ratings across **MATH**, **GEAS**, **ELECS**, and **EST** (with 50/50 Elo split on shared syllabus topics) across 6 tiers—*Insulator*, *Semiconductor*, *Conductor*, *Copper*, *Silver*, and *Superconductor*—while protecting your core SM-2 schedules from speed-run errors.
-- **Multi-Topic Filtering & Adaptive Audio**: Solo or combine subjects, filter down to specific PRC parent/decimal subtopics, and play with intensity-reactive background music.
-- **Post-Run Tactical Review**: Inspect accuracy, speed, struggling topics, source deck numbers, flag broken questions out of the pool, override TOS tags inline, or launch an isolated **Learn Missed Items** drill.
+</details>
 
-### 📊 PRC Table of Specifications (TOS) & Review Tracker
+---
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="resources/screenshots/eele-tos-syllabus-breakdown.png" alt="PRC Table of Specifications Breakdown" /><br />
-      <sub>2022 EELE Table of Specifications syllabus overview</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="resources/screenshots/tos-cognitive-level-breakdown.png" alt="TOS Cognitive Level Breakdown" /><br />
-      <sub>Per-row item mapping &amp; cognitive level badges</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center">
-      <img src="resources/screenshots/review-checklist-tracker.png" alt="Interactive Review Checklist Tracker" /><br />
-      <sub>Weighted Review / Refresher / Self-Review checklist</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="resources/screenshots/tos-card-inspector-modal.png" alt="TOS Card Inspector Modal" /><br />
-      <sub>Card inspector for auditing tagged &amp; untagged pools</sub>
-    </td>
-  </tr>
-</table>
+## Building & Running (Rust `v1.0.0`)
 
-- **Official 2022 PRC Taxonomy**: Covers all **34 parent topics** (`x.0`) and **181 decimal subtopics** (`x.x`) across MATH, ELECS, GEAS, and EST with difficulty distributions and cognitive level badges (*Knowledge → Evaluation*).
-- **Weighted Review Checklist**: Track progress across *Review* (10%), *Refresher* (20%), and *Self Review* (70%) with offline persistence, alongside a 12+ month scrollable activity heatmap (with today's glow and Exam Target / Preboard calendar markers) and Board Exam countdown clock.
-- **Batch Auto-Tagging**: Assign default TOS codes per deck or run the built-in AI/regex batch classifier to tag your database automatically.
+### Prerequisites (Linux)
 
-### 🔬 Data Lab & Performance Analytics
+- **Rust** stable toolchain (`rustup` — edition 2021)
+- **Vulkan GPU drivers** + Wayland/X11 & ALSA development libraries:
+  - **Arch / CachyOS / EndeavourOS:** `sudo pacman -S base-devel vulkan-icd-loader alsa-lib libxkbcommon wayland`
+  - **Ubuntu / Debian:** `sudo apt install build-essential pkg-config libasound2-dev libxkbcommon-dev libwayland-dev libvulkan-dev`
+  - **Fedora:** `sudo dnf install gcc-c++ pkgconf-pkg-config alsa-lib-devel libxkbcommon-devel wayland-devel vulkan-loader-devel`
 
-![Topic Accuracy & Mastery Analytics Matrix](resources/screenshots/analytics-topic-mastery.png)
+### Commands
 
-- **TOS Coverage Matrix & Full-Text Search**: Master-detail syllabus coverage tracker with subject filter pills, card inspector modal, and global card search across MCQs, flashcards, and formulas.
-- **Statistical EDA**: Live inferential analysis of your question bank—TOS target vs. actual balance, Chi-Square answer-key balance & subject independence heatmaps, one-way ANOVA on question length, Z-score outlier detection, and response-time distributions (each with interactive KaTeX formula explanations).
-- **Gauntlet Telemetry**: Weak-spot detection (`<70%` accuracy), calibrated mastery tags (*Calibrating*, *Critical Weakness*, *Needs Review*, *Solid*, *Mastered*), speed-vs-par curves, endurance streaks, and 1-click **Learn All** drills for any parent topic.
+```bash
+# 1. Clone the repository and switch to the Rust native branch
+git clone https://github.com/vtajaros/ECEngine.git
+cd ECEngine
+git checkout feat/rust-native-ui
 
-### 🤖 AI Explanations & Context Export
+# 2. Run the backend unit & parity test suite (20 tests)
+cargo test -p ecengine-core
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="resources/screenshots/ai-explanation-breakdown.png" alt="Groq AI Step-by-Step Explanation" /><br />
-      <sub>On-demand Groq AI step-by-step breakdown &amp; memory tip</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="resources/screenshots/ai-usage-rate-limits.png" alt="Groq AI Rate-Limit Dashboard" /><br />
-      <sub>Live Groq API rate-limit &amp; token telemetry</sub>
-    </td>
-  </tr>
-</table>
+# 3. Run in fast development mode (line-tables-only debuginfo)
+cargo run -p ecengine-app
 
-- **Groq AI Integration**: On-demand step-by-step explanations and 1-click deck summaries powered by Groq (`openai/gpt-oss-120b`), with a real-time rate-limit and token usage monitor in Settings.
-- **Dual "Get Context" Exporter**: Copy any question as a structured prompt for external AIs (ChatGPT, Claude, Gemini)—either for a **Text Explanation** (derivations, distractor analysis, memory tips) or a **Visual/Diagram Prompt** (Mermaid, ASCII schematics, SVG).
+# 4. Build the optimized, stripped single-binary release (~104 MB)
+cargo build --release -p ecengine-app
+./target/release/ecengine-app
+```
 
-### 🗂️ Deck Authoring, LaTeX & PrintView PDF Engine
+> **Build Profile Optimization:** The workspace `Cargo.toml` configures `[profile.dev]` with `debug = "line-tables-only"` (and `debug = false` for dependencies) to keep dev builds fast and disk usage low, while `[profile.release]` enables `strip = true`, `lto = "thin"`, and `codegen-units = 1` for a lean release binary.
 
-![Deck Editor with LaTeX MathLive and TOS Classification](resources/screenshots/deck-editor-authoring.png)
+### 🔊 Optional: Linux Neural TTS Setup (Piper)
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="resources/screenshots/printview-dark-exam-sheet.png" alt="PrintView Dark Exam Sheet" /><br />
-      <sub>PrintView mock exam sheet (Dark Theme)</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="resources/screenshots/printview-light-table-mode.png" alt="PrintView Light Table Mode" /><br />
-      <sub>PrintView compact Table Mode (Light Theme)</sub>
-    </td>
-  </tr>
-</table>
+On Linux, ECEngine uses [Piper](https://github.com/rhasspy/piper) + ALSA (`aplay`) for local neural TTS.
 
-- **Rich Deck Editor**: Author MCQ, Flashcard, and Formula decks with drag-and-drop reordering, Obsidian-style nested folders, favorite decks, diagram attachments, collapsible solutions, and per-choice LaTeX toggles.
-- **Fast LaTeX & ECE Math Engine**: Hybrid KaTeX + plain-text parser with flush-left display equations, interactive **MathLive** equation editor, ECE symbol normalization (`\phase{}`, `\SI{}{}`, `\ang{}`), and an in-memory render cache.
-- **PrintView & Themed PDF Export**: Turn any deck into printable **Glossary**, **Table**, or **Q&A** sheets in **Dark**, **Sepia**, or **Light** themes, complete with answer/solution toggles, `Ctrl+F` search highlighting, image lightbox, and multi-page PDF export.
+<details>
+<summary><b>Install Piper &amp; Download a Voice Model</b></summary>
 
-### 📥 Import, Offline Sync & Android Companion
+**Arch / Manjaro / EndeavourOS:**
+```bash
+yay -S piper-tts-bin alsa-utils
+```
 
-- **Quizlet & Plain-Text Import**: Paste Quizlet exports directly or bulk-import questions with simple text blocks (`Q:`, `A:`–`D:`, `ANS:`).
-- **Deck-Only JSON Export & Import Wizard**: Export selected decks by card type (Flashcards, MCQ, Formulas) without leaking study progress or mastery. Importing previews detected decks, skips identical ones, and lets you choose **Overwrite** or **Keep both (copy)** on conflicts.
-- **One-Click Companion Export**: Export your active `ecengine.sqlite` database and zipped diagrams (`ece-images.zip`) for offline backup or syncing to the **[ECEngine Companion Mobile App](https://github.com/vtajaros/ECEngine-companion-app)** (matching dark cyberpunk UI, LaTeX rendering, and ToS Topics navigation).
-- **System Customization & Updates**: Custom images folder, KaTeX scale & bold toggle, global app zoom (`80%`–`130%`), master SFX volume, cross-platform TTS controls, auto-hiding titlebar window controls on Hyprland / Linux tiling WMs, and built-in GitHub update checks.
+**Ubuntu / Debian / Fedora / openSUSE:**
+```bash
+wget https://github.com/rhasspy/piper/releases/latest/download/piper_linux_x86_64.tar.gz
+tar -xzf piper_linux_x86_64.tar.gz && sudo cp -r piper/* /usr/local/
+rm -rf piper piper_linux_x86_64.tar.gz
+```
+
+**Download recommended voice (`en_US-ryan-medium`):**
+```bash
+mkdir -p ~/.local/share/piper-voices && cd ~/.local/share/piper-voices
+wget https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/ryan/medium/en_US-ryan-medium.onnx
+wget https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/ryan/medium/en_US-ryan-medium.onnx.json
+```
+
+ECEngine automatically discovers `.onnx` voices in `~/.local/share/piper-voices/` (configurable in **Settings → Reading Voice**).
+
+</details>
 
 ---
 
@@ -219,8 +223,8 @@
 | `x^2` / `R_L` | Single-char super/subscript | x², R<sub>L</sub> |
 | `10^{-8}` / `V_{out}` | Multi-char super/subscript | 10⁻⁸, V<sub>out</sub> |
 | `e^(v - u)` / `f_(n + 1)` | Parenthesized super/subscript | e<sup>(v - u)</sup>, f<sub>(n + 1)</sub> |
-| `$\sin\theta$` | Inline LaTeX | $\sin\theta$ |
-| `$$E = mc^2$$` | Left-aligned block equation | $$E = mc^2$$ |
+| `$\sin\theta$` | Inline LaTeX (MiTeX + Typst) | $\sin\theta$ |
+| `$$E = mc^2$$` | Display equation | $$E = mc^2$$ |
 | `\phase{30}` | Electrical phasor / angle | $\angle 30^{\circ}$ |
 | `\SI{10}{k\Omega}` | SI unit formatting | $10\text{ k}\Omega$ |
 
@@ -232,7 +236,6 @@
 | Key | Action | Behavior |
 |---|---|---|
 | `Space` / `↑` / `↓` | **Flip Card** | Toggle Front / Back |
-| `↓` / `↑` (flipped) | **Toggle Explanation** | Expand or collapse inline solution / AI breakdown |
 | `1` / `2` / `3` / `4` | **SM-2 Rating** | `Again` (`<1m`), `Hard` (`~5m`), `Good` (`~10m`), `Easy` (`4d+`) |
 | `Space` / `Enter` | **Next Card** | Advance after rating |
 | `←` / `→` | **Prev / Skip** | Navigate without rating |
@@ -258,150 +261,46 @@ ANS: B
 
 ---
 
-## Getting Started
-
-### Prerequisites
-
-- **Node.js** `v20.x` or `v22.x` LTS (with `npm`)
-- **C++ Build Tools** (for native `better-sqlite3` compilation):
-  - **Windows**: Visual Studio C++ Build Tools
-  - **Linux**: `build-essential`, `python3`
-  - **macOS**: `xcode-select --install`
-
-### Installation & Development
-
-```bash
-# 1. Clone and install dependencies
-git clone https://github.com/vtajaros/ECEngine.git
-cd ecengine
-npm install
-
-# 2. Seed the local SQLite database
-#    (Seeding uses system Node.js; the app uses Electron's Node ABI)
-npm rebuild better-sqlite3
-npm run seed
-npx electron-rebuild -f
-
-# 3. Launch in development mode
-npm run dev
-```
-
-### Developer Commands
-
-| Command | Purpose |
-|---|---|
-| `npm run dev` | Start Electron + Vite dev server with HMR |
-| `npm run build` | Type-check and bundle main & renderer processes |
-| `npm run preview` | Preview production build locally |
-| `npm run seed` | Seed `content/` JSON decks into `ecengine.sqlite` |
-| `npm run test` | Run Vitest unit test suite |
-| `npm run package` | Build installer for the current OS (`package:win`, `package:mac`, `package:linux`) |
-
-### 🔊 Optional: Linux Neural TTS Setup (Piper)
-
-Windows and macOS use the built-in Web Speech API with zero setup. On Linux, ECEngine uses [Piper](https://github.com/rhasspy/piper) + ALSA (`aplay`) for local neural TTS.
-
-<details>
-<summary><b>Step 1 — Install Piper &amp; ALSA (Ubuntu/Debian, Fedora, Arch, openSUSE, pipx)</b></summary>
-
-**Ubuntu / Debian / Mint / Pop!_OS:**
-```bash
-sudo apt update && sudo apt install -y alsa-utils wget tar
-wget https://github.com/rhasspy/piper/releases/latest/download/piper_linux_x86_64.tar.gz
-tar -xzf piper_linux_x86_64.tar.gz && sudo cp -r piper/* /usr/local/
-rm -rf piper piper_linux_x86_64.tar.gz
-```
-
-**Fedora / RHEL / Rocky:**
-```bash
-sudo dnf install -y alsa-utils wget tar
-wget https://github.com/rhasspy/piper/releases/latest/download/piper_linux_x86_64.tar.gz
-tar -xzf piper_linux_x86_64.tar.gz && sudo cp -r piper/* /usr/local/
-rm -rf piper piper_linux_x86_64.tar.gz
-```
-
-**Arch / Manjaro / EndeavourOS:**
-```bash
-yay -S piper-tts-bin alsa-utils
-```
-
-**openSUSE:**
-```bash
-sudo zypper install -y alsa-utils wget tar
-wget https://github.com/rhasspy/piper/releases/latest/download/piper_linux_x86_64.tar.gz
-tar -xzf piper_linux_x86_64.tar.gz && sudo cp -r piper/* /usr/local/
-rm -rf piper piper_linux_x86_64.tar.gz
-```
-
-**Universal (Python `pipx`):**
-```bash
-pipx install piper-tts && pipx ensurepath
-```
-
-</details>
-
-<details>
-<summary><b>Step 2 — Download Voice Model &amp; Verify</b></summary>
-
-ECEngine automatically detects `.onnx` voices placed in `~/.local/share/piper-voices/` (or browse manually in **Settings → Sound & Feedback → Reading Voice**).
-
-```bash
-mkdir -p ~/.local/share/piper-voices && cd ~/.local/share/piper-voices
-
-# Recommended voice: Ryan (Medium)
-wget https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/ryan/medium/en_US-ryan-medium.onnx
-wget https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/ryan/medium/en_US-ryan-medium.onnx.json
-
-# Verify playback
-echo "ECEngine neural text-to-speech is ready." | piper --model ~/.local/share/piper-voices/en_US-ryan-medium.onnx --output_file - | aplay
-```
-
-More voices are available on the [Piper HuggingFace Voice Library](https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_US).
-
-</details>
-
----
-
 ## Architecture
 
-ECEngine is an Electron desktop app where the React 18 renderer communicates with a local `better-sqlite3` database through a typed preload IPC bridge.
+ECEngine `v1.0.0` is a two-crate Rust workspace where the GPU-accelerated **GPUI** frontend (`ecengine-app`) calls directly into the pure-Rust core library (`ecengine-core`) with zero IPC bridge overhead.
 
 ```mermaid
 flowchart LR
-    subgraph Renderer [React 18 + Vite]
-        UI[Pages & Components] --> Stores[Zustand Stores]
-        Stores --> Service[db.service.ts]
+    subgraph App ["ecengine-app (GPUI 0.3 Native UI)"]
+        Screens["Screens & Modals\n(Dashboard, LooksFam, Gauntlet, Analytics, Editor, PrintView)"]
+        Backdrop["Isolated BackdropView Entity"]
+        Audio["rodio SFX & Adaptive BGM"]
     end
-    subgraph Bridge [Preload]
-        IPCBridge[window.electron.*]
+    subgraph Core ["ecengine-core (Pure Rust Engine)"]
+        DB["DbWorker (rusqlite v18)"]
+        Math["MiTeX + Typst 0.15\n(SVG Math & A4 PDF)"]
+        Engines["SM-2, Gauntlet Elo,\nEDA Analytics, Parsers"]
+        Integrations["Groq AI (reqwest/rustls),\nPiper TTS, ZIP Companion Sync"]
     end
-    subgraph Main [Electron Main Process]
-        Handlers[electron/ipc/*] --> SQLite[better-sqlite3]
-        SQLite --> DB[(ecengine.sqlite)]
-    end
-    Service --> IPCBridge --> Handlers
+    Screens --> DB --> SQLite[("ecengine.sqlite")]
+    Screens --> Math
+    Screens --> Engines
+    Screens --> Integrations
 ```
 
 ### Project Structure
 
 ```text
 ecengine/
-├── electron/         # Main process, preload bridge, SQLite migrations & IPC handlers
-├── src/
-│   ├── components/   # Feature UI (gauntlet, mcq, flashcard, deck, dashboard, stats, toc, ui)
-│   ├── pages/        # Top-level views (Dashboard, Gauntlet, Lab, LooksFam, PrintView, Settings)
-│   ├── hooks/        # SM-2, timers, TTS, audio & import hooks
-│   ├── lib/          # LaTeX parser, Gauntlet Elo/scoring, TOS taxonomy & statistical EDA
-│   ├── services/     # Database access layer & Groq AI client
-│   ├── store/        # Zustand state stores
-│   └── styles/       # Semantic Tailwind tokens, CSS variables & KaTeX overrides
-├── content/          # Seed JSON deck files
-├── scripts/          # DB seeder (seed-db.ts) & Python TOS auto-classifier
-└── resources/        # App icons & README screenshots
+├── Cargo.toml                  # Rust workspace manifest (v1.0.0) & optimized dev/release profiles
+├── crates/
+│   ├── ecengine-core/          # Pure-Rust backend: SQLite v18, SM-2, Gauntlet, EDA, MiTeX+Typst PDF, Groq AI, Piper TTS
+│   └── ecengine-app/           # Native GPUI 0.3 desktop UI: screens, Obsidian folder panel, theme, embedded fonts & icons
+├── content/                    # Seed JSON deck files
+├── scripts/                    # DB seeder & Python ToS auto-classifier
+├── resources/                  # App icons & README screenshots (rust/ + legacy Electron)
+├── electron/                   # [Legacy v0.1.x] Electron main process, preload IPC & migrations
+└── src/                        # [Legacy v0.1.x] React 18 + Vite + TypeScript frontend reference
 ```
 
 <details>
-<summary><b>🗄️ View SQLite Database Schema</b></summary>
+<summary><b>🗄️ View SQLite Database Schema (v18 — Shared by Rust, Electron & Mobile Companion)</b></summary>
 
 ```sql
 -- Decks / Topics
@@ -447,7 +346,7 @@ CREATE TABLE progress (
   last_result TEXT
 );
 
--- Folder Hierarchy
+-- Nested Folder Hierarchy
 CREATE TABLE folders (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -557,21 +456,29 @@ CREATE TABLE gauntlet_daily_review_elo (
 
 </details>
 
-### Key Design Principles
-
-- **Offline-First**: All study data stays local on disk; no backend server required.
-- **Unified Cyberpunk Typography**: **Orbitron** (display headers), **Rajdhani** (UI & cards), and **JetBrains Mono** (metrics, tables, code, and choice prefixes).
-- **Semantic Design Tokens**: Colors are driven by CSS variables in `src/styles/theme.css` rather than arbitrary hex values.
-- **Clean Service Boundary**: React components access SQLite through `src/services/db.service.ts` instead of direct Electron IPC calls.
-
 ---
 
-## Download & First Launch
+## Legacy Electron Reference
 
-- **Standalone Installers**: Download the installer for **Windows** (`.exe`), **macOS** (`.dmg`), or **Linux** (`.AppImage`) from [GitHub Releases](https://github.com/vtajaros/ECEngine/releases)—no Node.js installation required. See [CHANGELOG.md](CHANGELOG.md) for release notes.
-- **Clean First Launch**: Packaged builds initialize a fresh local SQLite database in your OS user-data directory; import decks or backups directly inside the app.
-- **Updates**: ECEngine checks GitHub for new releases on launch (configurable in **Settings → About**). Packaged Windows (NSIS) and Linux (AppImage) builds support in-app download progress and automatic restart; macOS opens the GitHub release page.
-- **Platform Notes**: On Linux, make the `AppImage` executable before running (`chmod +x ECEngine-*.AppImage && ./ECEngine-*.AppImage`). Windows and macOS installers are currently unsigned, so SmartScreen or Gatekeeper may prompt on first launch.
+The original Electron + React + TypeScript codebase (`v0.1.1`) is preserved in `src/` and `electron/` as a live parity reference and fallback for Windows/macOS users until native Rust installers are published.
+
+- **Prebuilt Electron Installers (`v0.1.1`)**: Download `.exe`, `.dmg`, or `.AppImage` from [GitHub Releases](https://github.com/vtajaros/ECEngine/releases).
+- **Running Legacy Electron Locally**:
+
+<details>
+<summary><b>Node.js / Electron Development Commands</b></summary>
+
+Requires **Node.js `v20.x` / `v22.x` LTS** and C++ build tools (`better-sqlite3`).
+
+```bash
+npm install
+npm rebuild better-sqlite3
+npm run seed
+npx electron-rebuild -f
+npm run dev
+```
+
+</details>
 
 ---
 
@@ -582,5 +489,5 @@ Licensed under the [MIT License](LICENSE) — © 2026 vtajaros.
 ---
 
 <div align="center">
-  <i>Engineered for future Electronics Engineers &amp; Electronics Technicians.</i>
+  <i>Engineered in Rust for future Electronics Engineers &amp; Electronics Technicians.</i>
 </div>
