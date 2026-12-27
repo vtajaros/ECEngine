@@ -739,6 +739,76 @@ impl EcEngineApp {
                             cx.notify();
                         }),
                     ))
+            })
+            .child(div().w_full().h(px(1.0)).bg(c(BORDER_SUBTLE)))
+            .child({
+                let pub_cfg = self.services.config.get_public_settings();
+                let current_mode = pub_cfg.window_controls_mode;
+                let auto_subtitle = if let Some(ref reason) = pub_cfg.window_controls_auto_reason {
+                    format!(
+                        "Auto hides titlebar & window buttons on tiling WMs (detected: {reason}). Shortcuts: Alt+Enter maximize, F11 fullscreen."
+                    )
+                } else {
+                    "Auto hides titlebar & window buttons on tiling WMs (e.g. Hyprland). Shortcuts: Alt+Enter maximize, F11 fullscreen.".to_string()
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .py(px(4.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child("Window Titlebar & Controls"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(c(TEXT_MUTED))
+                                    .child(auto_subtitle),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .children([
+                                ("set-win-ctrl-auto", "auto", "Auto"),
+                                ("set-win-ctrl-show", "show", "Show"),
+                                ("set-win-ctrl-hide", "hide", "Hide"),
+                            ].into_iter().map(|(id, mode, label)| {
+                                let active = current_mode == mode;
+                                lab_button(
+                                    id,
+                                    label,
+                                    None,
+                                    if active {
+                                        BtnVariant::Primary
+                                    } else {
+                                        BtnVariant::Secondary
+                                    },
+                                    cx.listener(move |this, _, _, cx| {
+                                        let patch = SettingsPatch {
+                                            window_controls_mode: Some(mode.to_string()),
+                                            ..Default::default()
+                                        };
+                                        if this.services.config.update_settings(&patch).is_ok() {
+                                            this.config = this.services.config.get_config();
+                                            cx.notify();
+                                        }
+                                    }),
+                                )
+                            })),
+                    )
             });
 
         // 2. AI Integration (Multi-Provider BYOK + Gemini Decision 2 Bulk ToS)

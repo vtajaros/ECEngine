@@ -11,8 +11,8 @@ use ecengine_core::ui_state::UiState;
 use gpui::{
     div, img, prelude::FluentBuilder, px, rgba, size, AppContext, Bounds, Context, Entity,
     FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ObjectFit,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window,
-    WindowBounds, WindowHandle, WindowKind, WindowOptions, Subscription,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage,
+    Subscription, Window, WindowHandle, WindowKind,
 };
 use gpui_component::input::InputState;
 use gpui_component::scroll::ScrollableElement;
@@ -22,7 +22,8 @@ use crate::assets::APP_LOGO_PATH;
 use crate::audio::{MusicRegion, SoundPlayer};
 use crate::focus_drawer::{FocusDockView, FocusDrawerState, FocusDrawerView};
 use crate::components::{
-    ambient_glow_layer, icon, icon_button, lab_button, BackdropView, BtnVariant,
+    ambient_glow_layer, app_window_options, handle_window_shortcuts, icon, icon_button, lab_button,
+    render_app_titlebar, should_show_titlebar, BackdropView, BtnVariant,
 };
 use crate::models::DeckItem;
 use crate::screens::analytics::AnalyticsState;
@@ -54,6 +55,23 @@ pub enum NavTab {
     Checklist,
     Editor,
     Settings,
+}
+
+impl NavTab {
+    pub fn title_label(self) -> &'static str {
+        match self {
+            Self::Dashboard => "Dashboard",
+            Self::LooksFam => "LooksFam",
+            Self::Flashcards => "Flashcards",
+            Self::Formulas => "Formulas",
+            Self::Gauntlet => "Gauntlet",
+            Self::Analytics => "Analytics",
+            Self::Tos => "EELE ToS",
+            Self::Checklist => "Checklist",
+            Self::Editor => "Add Decks",
+            Self::Settings => "Settings",
+        }
+    }
 }
 
 pub fn default_save_dir() -> PathBuf {
@@ -542,17 +560,12 @@ impl EcEngineApp {
         let bounds = Bounds::centered(None, size(px(1160.0), px(860.0)), cx);
 
         let open_task = cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                kind: WindowKind::Floating,
-                titlebar: Some(gpui::TitlebarOptions {
-                    title: Some(win_title.into()),
-                    ..Default::default()
-                }),
-                window_min_size: Some(size(px(680.0), px(540.0))),
-                app_id: Some("ecengine".into()),
-                ..Default::default()
-            },
+            app_window_options(
+                win_title,
+                bounds,
+                size(px(680.0), px(540.0)),
+                WindowKind::Floating,
+            ),
             move |window, cx| {
                 let view = cx.new(|cx| PrintViewWindow::new(services, did, dname, window, cx));
                 cx.new(|cx| Root::new(view, window, cx))
@@ -634,6 +647,10 @@ impl EcEngineApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if handle_window_shortcuts(event, window) {
+            cx.notify();
+            return;
+        }
         let key = event.keystroke.key.as_str();
 
         // Editor markdown formatting shortcuts: Ctrl+B, Ctrl+I, Ctrl+U
@@ -1454,26 +1471,39 @@ impl Render for EcEngineApp {
         self.backdrop_view
             .update(cx, |bv, cx| bv.sync_mode(full_backdrop, reduced_motion, cx));
 
+        let show_titlebar = should_show_titlebar(&self.services, window);
+
         let mut root = div()
             .id("ecengine-root")
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
             .relative()
             .flex()
+            .flex_col()
             .size_full()
             .bg(c(BG_CANVAS))
             .font_family(font_ui())
             .text_color(c(TEXT_PRIMARY))
-            .child(self.render_sidebar(cx))
+            .when(show_titlebar, |el| {
+                el.child(render_app_titlebar(Some(self.nav.title_label())))
+            })
             .child(
                 div()
-                    .relative()
                     .flex_1()
-                    .h_full()
-                    .overflow_hidden()
-                    .child(ambient_glow_layer(self.ui_state.ambient_backdrop))
-                    .child(self.backdrop_view.clone())
-                    .child(div().relative().size_full().flex().flex_col().child(content)),
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .child(self.render_sidebar(cx))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .h_full()
+                            .overflow_hidden()
+                            .child(ambient_glow_layer(self.ui_state.ambient_backdrop))
+                            .child(self.backdrop_view.clone())
+                            .child(div().relative().size_full().flex().flex_col().child(content)),
+                    ),
             );
 
         root = root.child(self.focus_drawer_view.clone());

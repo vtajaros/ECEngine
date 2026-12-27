@@ -14,7 +14,7 @@ mod theme;
 
 use std::borrow::Cow;
 
-use gpui::{px, size, AppContext, Bounds, WindowBounds, WindowOptions};
+use gpui::{px, size, AppContext, Bounds, WindowKind};
 use gpui_component::Root;
 
 use crate::app::EcEngineApp;
@@ -23,6 +23,7 @@ use crate::assets::{
     FONT_ORBITRON_BOLD, FONT_ORBITRON_REGULAR, FONT_RAJDHANI_BOLD, FONT_RAJDHANI_MEDIUM,
     FONT_RAJDHANI_REGULAR, FONT_RAJDHANI_SEMIBOLD,
 };
+use crate::components::app_window_options;
 
 fn main() {
     gpui_platform::application()
@@ -46,16 +47,12 @@ fn main() {
 
             let bounds = Bounds::centered(None, size(px(1360.0), px(860.0)), cx);
             let open_task = cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    titlebar: Some(gpui::TitlebarOptions {
-                        title: Some("ECEngine".into()),
-                        ..Default::default()
-                    }),
-                    window_min_size: Some(size(px(960.0), px(640.0))),
-                    app_id: Some("ecengine".into()),
-                    ..Default::default()
-                },
+                app_window_options(
+                    "ECEngine",
+                    bounds,
+                    size(px(960.0), px(640.0)),
+                    WindowKind::Normal,
+                ),
                 |window, cx| {
                     let view = cx.new(|cx| EcEngineApp::new(window, cx));
                     cx.new(|cx| Root::new(view, window, cx))

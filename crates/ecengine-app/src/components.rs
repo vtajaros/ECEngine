@@ -13,17 +13,20 @@ use gpui::{
     canvas, div, ease_out_quint, fill, img, linear_color_stop, linear_gradient, point,
     prelude::FluentBuilder, px, relative, rgba, size, svg, Animation, AnimationExt, AnyElement,
     Bounds, ClickEvent, Div, ElementId, FontStyle, FontWeight, HighlightStyle, Hsla,
-    InteractiveElement, IntoElement, ObjectFit, ParentElement, PathBuilder, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, StyledText, UnderlineStyle, Window,
+    InteractiveElement, IntoElement, KeyDownEvent, ObjectFit, ParentElement, PathBuilder, Pixels,
+    SharedString, Size, StatefulInteractiveElement, Styled, StyledImage, StyledText,
+    UnderlineStyle, Window, WindowBounds, WindowKind, WindowOptions,
 };
 
+use crate::assets::APP_LOGO_PATH;
+use crate::services::AppServices;
 use crate::theme::{
-    accent_glow_shadow, c, mcq_correct_glow_shadow, mcq_wrong_glow_shadow, subject_badge_colors,
-    subject_filter_active_colors, subject_filter_active_colors_rgb, ACCENT, ACCENT_TINT,
-    ACCENT_TINT_HOVER, BG_BUTTON_DARK,
-    BG_SURFACE, BG_SURFACE_ALT, BG_SURFACE_HOVER, BORDER_ACCENT, BORDER_DEFAULT, BORDER_STRONG,
-    BORDER_SUBTLE, DANGER, DANGER_BORDER, DANGER_TINT, DANGER_TINT_HOVER, FONT_MONO, TEXT_MUTED,
-    TEXT_ON_LIGHT, TEXT_PRIMARY, TEXT_SECONDARY,
+    accent_glow_shadow, c, font_display, mcq_correct_glow_shadow, mcq_wrong_glow_shadow,
+    subject_badge_colors, subject_filter_active_colors, subject_filter_active_colors_rgb, ACCENT,
+    ACCENT_TINT, ACCENT_TINT_HOVER, BG_BUTTON_DARK, BG_SURFACE, BG_SURFACE_ALT, BG_SURFACE_HOVER,
+    BORDER_ACCENT, BORDER_DEFAULT, BORDER_STRONG, BORDER_SUBTLE, DANGER, DANGER_BORDER,
+    DANGER_TINT, DANGER_TINT_HOVER, FONT_MONO, TEXT_MUTED, TEXT_ON_LIGHT, TEXT_PRIMARY,
+    TEXT_SECONDARY, TEXT_WHITE,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2210,4 +2213,115 @@ pub fn animate_badge_pop<T: Styled + AnimationExt + IntoElement + 'static>(
             this.opacity(0.2 + 0.8 * delta).mr(px(inv * 6.0))
         },
     )
+}
+
+/// Shared `WindowOptions` for ECEngine windows (main app & floating Test Paper View).
+///
+/// Uses `gpui_component::TitleBar::window_options()` so Windows/macOS/Linux render a
+/// draggable client-side titlebar with native min/max/close controls and Snap Layouts.
+/// On Linux we request `WindowDecorations::Client` so floating DEs (GNOME/KDE/XFCE)
+/// don't stack a duplicate server-side titlebar while Hyprland/tiling WMs stay borderless.
+pub fn app_window_options(
+    title: impl Into<SharedString>,
+    bounds: Bounds<Pixels>,
+    min_size: Size<Pixels>,
+    kind: WindowKind,
+) -> WindowOptions {
+    let mut opts = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        kind,
+        titlebar: Some(gpui::TitlebarOptions {
+            title: Some(title.into()),
+            ..gpui_component::TitleBar::title_bar_options()
+        }),
+        window_min_size: Some(min_size),
+        app_id: Some("ecengine".into()),
+        ..gpui_component::TitleBar::window_options()
+    };
+    #[cfg(target_os = "linux")]
+    {
+        opts.window_decorations = Some(gpui::WindowDecorations::Client);
+    }
+    opts
+}
+
+/// Returns whether the custom app titlebar should be shown right now.
+///
+/// Always hidden in fullscreen (`F11`), and respects `window_controls_mode`:
+/// - `"show"` → always show
+/// - `"hide"` → always hide
+/// - `"auto"` (default) → hide on Hyprland & other tiling WMs, show on Windows/macOS/DEs
+pub fn should_show_titlebar(services: &AppServices, window: &Window) -> bool {
+    if window.is_fullscreen() {
+        return false;
+    }
+    let pub_cfg = services.config.get_public_settings();
+    match pub_cfg.window_controls_mode.as_str() {
+        "show" => true,
+        "hide" => false,
+        _ => !pub_cfg.window_controls_auto_hide,
+    }
+}
+
+/// Cross-platform window keyboard shortcuts:
+/// - `F11` → toggle fullscreen (auto-hides custom titlebar)
+/// - `Alt+Enter` → toggle maximize / restore
+pub fn handle_window_shortcuts(event: &KeyDownEvent, window: &mut Window) -> bool {
+    let key = event.keystroke.key.as_str();
+    let mods = event.keystroke.modifiers;
+    if !mods.control && !mods.alt && !mods.platform && key.eq_ignore_ascii_case("f11") {
+        window.toggle_fullscreen();
+        return true;
+    }
+    if mods.alt && !mods.control && !mods.platform && key.eq_ignore_ascii_case("enter") {
+        window.zoom_window();
+        return true;
+    }
+    false
+}
+
+/// Renders ECEngine's custom dark titlebar with centered logo + `ECEngine · <subtitle>`,
+/// drag-to-move, double-click maximize, Windows 11 Snap Layouts, and min/max/close buttons.
+pub fn render_app_titlebar(subtitle: Option<&str>) -> gpui_component::TitleBar {
+    let mut title_row = div()
+        .flex_1()
+        .h_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(8.0))
+        .child(
+            img(APP_LOGO_PATH)
+                .size(px(16.0))
+                .object_fit(ObjectFit::Contain),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .font_family(font_display())
+                .text_size(px(12.0))
+                .font_weight(FontWeight::BOLD)
+                .child(div().text_color(c(ACCENT)).child("ECE"))
+                .child(div().text_color(c(TEXT_WHITE)).child("ngine")),
+        );
+
+    if let Some(sub) = subtitle.filter(|s| !s.trim().is_empty()) {
+        title_row = title_row
+            .child(div().text_size(px(12.0)).text_color(c(TEXT_MUTED)).child("·"))
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(c(TEXT_PRIMARY))
+                    .child(SharedString::from(sub.to_string())),
+            );
+    }
+
+    gpui_component::TitleBar::new()
+        .bg(c(BG_SURFACE))
+        .border_b_1()
+        .border_color(c(BORDER_SUBTLE))
+        .text_color(c(TEXT_SECONDARY))
+        .child(title_row)
 }

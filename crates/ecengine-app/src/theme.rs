@@ -238,6 +238,8 @@ pub fn apply_theme(cx: &mut App) {
     let theme = Theme::global_mut(cx);
     theme.colors.background = c(BG_BUTTON_DARK);
     theme.colors.foreground = c(TEXT_PRIMARY);
+    theme.colors.title_bar = c(BG_SURFACE);
+    theme.colors.title_bar_border = c(BORDER_SUBTLE);
     theme.colors.border = c(BORDER_DEFAULT);
     theme.colors.input = c(BORDER_DEFAULT);
     theme.colors.ring = c(ACCENT);

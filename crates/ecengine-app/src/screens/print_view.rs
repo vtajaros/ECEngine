@@ -31,9 +31,8 @@ use serde_json::Value;
 
 use crate::assets::APP_LOGO_PATH;
 use crate::components::{
-    icon, icon_button, lab_button, lightbox_image_view, math_or_text_view, paper_image,
-    should_stack_choices,
-    BtnVariant,
+    handle_window_shortcuts, icon, icon_button, lab_button, lightbox_image_view, math_or_text_view,
+    paper_image, render_app_titlebar, should_show_titlebar, should_stack_choices, BtnVariant,
 };
 use crate::services::AppServices;
 use crate::theme::{
@@ -499,6 +498,10 @@ impl PrintViewWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if handle_window_shortcuts(event, window) {
+            cx.notify();
+            return;
+        }
         let key = event.keystroke.key.as_str();
         if event.keystroke.modifiers.control && key.eq_ignore_ascii_case("f") {
             self.search_open = !self.search_open;
@@ -1641,8 +1644,10 @@ impl PrintViewWindow {
 }
 
 impl Render for PrintViewWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pal = paper_palette(self.theme);
+        let show_titlebar = should_show_titlebar(&self.services, window);
+        let win_subtitle = format!("Test Paper View — {}", self.deck_name);
         let query = if self.search_open {
             self.search_input.read(cx).value().to_string()
         } else {
@@ -1670,6 +1675,9 @@ impl Render for PrintViewWindow {
             .font_family(crate::theme::font_ui())
             .flex()
             .flex_col()
+            .when(show_titlebar, |el| {
+                el.child(render_app_titlebar(Some(&win_subtitle)))
+            })
             .child(self.render_toolbar(match_count, cx))
             .child(
                 div()

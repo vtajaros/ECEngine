@@ -58,7 +58,9 @@ use crate::theme::{
 const DEFAULT_ELO: f64 = 500.0;
 const INITIAL_SKIP_CREDITS: i64 = 3;
 const LOW_QUEUE_THRESHOLD: usize = 6;
-const FEEDBACK_DELAY_MS: u64 = 550;
+/// Reveal linger after answering/skipping/timeout before advancing to the next question
+/// (matches Electron's `LINGER_CORRECT_MS` / `LINGER_WRONG_MS` / `LINGER_SKIP_MS = 1800ms`).
+const FEEDBACK_DELAY_MS: u64 = 1800;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GauntletPhase {
@@ -918,8 +920,10 @@ impl EcEngineApp {
                             return true;
                         }
 
-                        run.run_elapsed_ms += dt_ms;
+                        // Freeze both run clock (Timed) and question clock (Survival) during the
+                        // 1800ms reveal linger so feedback consumes zero run time (Electron parity).
                         if run.feedback.is_none() {
+                            run.run_elapsed_ms += dt_ms;
                             run.question_elapsed_ms += dt_ms;
                         }
 
@@ -933,11 +937,13 @@ impl EcEngineApp {
                                 let region = timed_music_region(rem_sec_f, total_sec);
                                 let low_hp = total_sec > 0.0 && rem_sec_f <= (total_sec * 0.15).max(15.0);
                                 music_update = Some((region, low_hp));
-                                if rem_sec <= 0 {
-                                    timed_out_run = true;
-                                } else if rem_sec <= 5 && run.last_tick_sound_sec != Some(rem_sec) {
-                                    run.last_tick_sound_sec = Some(rem_sec);
-                                    should_tick_sound = true;
+                                if run.feedback.is_none() {
+                                    if rem_sec <= 0 {
+                                        timed_out_run = true;
+                                    } else if rem_sec <= 5 && run.last_tick_sound_sec != Some(rem_sec) {
+                                        run.last_tick_sound_sec = Some(rem_sec);
+                                        should_tick_sound = true;
+                                    }
                                 }
                             }
                             GauntletMode::Survival => {

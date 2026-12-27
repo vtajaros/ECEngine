@@ -2,6 +2,25 @@
 
 All notable changes to ECEngine are documented in this file.
 
+## [v1.0.1] - 2026-12-27
+
+### Added
+- **Custom Dark Titlebar & Window Controls (Windows / macOS / Floating Linux DEs)**:
+  - Added a custom dark `gpui_component::TitleBar` displaying the centered ECEngine logo and active view (`ECEngine · <Page>`) with drag-to-move, double-click maximize/restore, Windows 11 Snap Layouts, and Minimize / Maximize / Close buttons for both the main window and the floating **Test Paper View** window.
+  - Automatically hides the custom titlebar on Hyprland and other tiling window managers (`Sway`, `i3`, `Niri`, etc.), with a new **Window Titlebar & Controls** (`Auto` / `Show` / `Hide`) override in **Settings → Study Environment**.
+- **Cross-Platform Window Shortcuts**:
+  - Added `Alt+Enter` to toggle maximize/restore and `F11` to toggle fullscreen (automatically hiding the custom titlebar while fullscreen is active).
+- **Windows Executable Icon & Version Metadata**:
+  - Added `crates/ecengine-app/build.rs` (`winresource`) to embed `resources/ecengine_icon.ico` and Windows file metadata into `ECEngine.exe` so File Explorer, taskbar, and Alt-Tab display the ECEngine logo.
+
+### Fixed
+- **Gauntlet Answer Reveal Linger (Electron Parity)**:
+  - Increased the post-answer / skip / timeout reveal linger in Gauntlet from `550ms` to `1800ms` (matching Electron's `LINGER_CORRECT_MS` / `LINGER_WRONG_MS` / `LINGER_SKIP_MS`) and froze both the **Timed** run clock and **Survival** per-question clock during the reveal window so feedback consumes zero run time.
+
+**Full Diff:** [v1.0.0...v1.0.1](https://github.com/vtajaros/ECEngine/compare/v1.0.0...v1.0.1)
+
+---
+
 ## [v1.0.0] - 2026-12-27
 
 ### Added
