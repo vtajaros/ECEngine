@@ -85,6 +85,10 @@ jobs:
       - name: Run workspace tests
         run: cargo test --workspace
 
+      - name: Free debug build artifacts on macOS
+        if: matrix.platform == 'macos'
+        run: rm -rf target/debug
+
       - name: Build release binary
         run: cargo build --release -p ecengine-app
 
@@ -166,9 +170,12 @@ jobs:
           mkdir -p "${DMG_STAGE}"
           cp -R "${APP_DIR}" "${DMG_STAGE}/ECEngine.app"
           ln -s /Applications "${DMG_STAGE}/Applications"
+          SIZE_MB=$(( $(du -sm "${DMG_STAGE}" | awk '{print $1}') + 100 ))
           hdiutil create \
             -volname "ECEngine ${VERSION}" \
             -srcfolder "${DMG_STAGE}" \
+            -fs HFS+ \
+            -size "${SIZE_MB}m" \
             -ov -format UDZO \
             "dist/ECEngine-${VERSION}-macos-arm64.dmg"
 
