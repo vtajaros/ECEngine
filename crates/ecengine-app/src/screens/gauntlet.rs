@@ -203,7 +203,7 @@ impl GauntletQuestion {
             .map(str::to_string);
 
         let par_ms = estimate_par_ms(&question, &choices, image_path.is_some());
-        let subject_code = if SUBJECT_CODES.contains(&r.subject_code.as_str()) {
+        let subject_code = if !r.subject_code.trim().is_empty() {
             r.subject_code.clone()
         } else {
             "MATH".to_string()
@@ -577,11 +577,13 @@ impl EcEngineApp {
             .as_ref()
             .map(|(id, _)| id.clone());
 
+        let extra_subjects = self.config.custom_subjects.clone();
         let result = self.services.db.call_blocking(move |conn| {
             let pool_opts = PoolSizesOptions {
                 allow_solutions: Some(allow_solutions),
                 tos_topic_id,
                 tos_topic_ids: None,
+                extra_subjects: Some(extra_subjects),
             };
             let pool_sizes = get_pool_sizes(conn, &pool_opts).unwrap_or_default();
             let ratings = get_ratings(conn).unwrap_or_default();
@@ -2460,18 +2462,24 @@ impl EcEngineApp {
                 }),
             ));
 
-        // 4 Interactive Subject Cards (MATH / GEAS / ELECS / EST) — Click to isolate, Shift+click to combine!
-        let mut subject_cards = div().w_full().grid().grid_cols(4).gap(px(10.0));
-        for (code_idx, &code) in SUBJECT_CODES.iter().enumerate() {
-            let code_owned = code.to_string();
+        // Interactive Subject Cards (active ECE + custom subjects) — Click to isolate, Shift+click to combine!
+        let active_subjects = self.config.active_subjects();
+        let cols = active_subjects.len().clamp(1, 4);
+        let mut subject_cards = div().w_full().grid().grid_cols(cols as u16).gap(px(10.0));
+        for (code_idx, code) in active_subjects.into_iter().enumerate() {
+            let code_owned = code.clone();
+            let display_label = self.config.subject_label(&code);
             let is_selected = cfg
                 .selected_subjects
                 .iter()
-                .any(|s| s == code)
+                .any(|s| s.eq_ignore_ascii_case(&code))
                 && cfg.tos_topic_filter.is_none();
-            let (fg, bg, border) = subject_badge_colors(code);
-            let sub_pool = *self.gauntlet.pool_sizes.get(code).unwrap_or(&0);
-            let (sub_elo, _, _) = self.gauntlet.rating_for(code);
+            let rgb_shift = (self.config.subject_color_rgb(&code) & 0x00FF_FFFF) << 8;
+            let fg: gpui::Hsla = rgba(rgb_shift | 0xFF).into();
+            let bg: gpui::Hsla = rgba(rgb_shift | 0x20).into();
+            let border: gpui::Hsla = rgba(rgb_shift | 0x66).into();
+            let sub_pool = *self.gauntlet.pool_sizes.get(&code).unwrap_or(&0);
+            let (sub_elo, _, _) = self.gauntlet.rating_for(&code);
 
             subject_cards = subject_cards.child(
                 div()
@@ -2480,7 +2488,7 @@ impl EcEngineApp {
                     .rounded(px(10.0))
                     .bg(if is_selected { bg } else { c(BG_SURFACE_ALT) })
                     .border_1()
-                    .border_color(if is_selected { fg } else { c(BORDER_SUBTLE) })
+                    .border_color(if is_selected { border } else { c(BORDER_SUBTLE) })
                     .opacity(if is_selected { 1.0 } else { 0.45 })
                     .cursor_pointer()
                     .hover(|s| s.border_color(border).opacity(1.0))
@@ -2493,7 +2501,7 @@ impl EcEngineApp {
                                 .config
                                 .selected_subjects
                                 .iter()
-                                .position(|s| s == &code_owned)
+                                .position(|s| s.eq_ignore_ascii_case(&code_owned))
                             {
                                 if this.gauntlet.config.selected_subjects.len() > 1 {
                                     this.gauntlet.config.selected_subjects.remove(pos);
@@ -2502,12 +2510,13 @@ impl EcEngineApp {
                                 this.gauntlet.config.selected_subjects.push(code_owned.clone());
                             }
                         } else {
-                            // Plain click isolates ONLY this subject (clicking again when sole restores all 4)
+                            // Plain click isolates ONLY this subject (clicking again when sole restores active subjects)
                             let already_sole = this.gauntlet.config.selected_subjects.len() == 1
-                                && this.gauntlet.config.selected_subjects[0] == code_owned;
+                                && this.gauntlet.config.selected_subjects[0]
+                                    .eq_ignore_ascii_case(&code_owned);
                             if already_sole {
                                 this.gauntlet.config.selected_subjects =
-                                    SUBJECT_CODES.iter().map(|s| (*s).to_string()).collect();
+                                    this.config.active_subjects();
                             } else {
                                 this.gauntlet.config.selected_subjects = vec![code_owned.clone()];
                             }
@@ -2537,7 +2546,7 @@ impl EcEngineApp {
                                     .font_family(FONT_MONO)
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(if is_selected { fg } else { c(TEXT_SECONDARY) })
-                                    .child(code),
+                                    .child(display_label),
                             )
                             .child(if is_selected {
                                 icon("check-circle", 14.0, fg).into_any_element()

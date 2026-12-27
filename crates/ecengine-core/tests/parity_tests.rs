@@ -839,3 +839,74 @@ fn config_workspace_customization_subject_labels_and_tab_toggles_roundtrip() {
     assert_eq!(after_del.active_profile_name(), "ECE");
     assert!(after_del.workspace_profiles.is_empty());
 }
+
+#[test]
+fn gauntlet_sampler_supports_custom_subjects_and_24h_cooldown() {
+    let mut conn = open_in_memory().unwrap();
+    let cards: Vec<CardInput> = (1..=4)
+        .map(|i| CardInput {
+            id: format!("c-ect-{i}"),
+            card_type: "mcq".into(),
+            data: serde_json::json!({
+                "question": format!("Concept question {i}?"),
+                "choices": ["Alpha", "Beta", "Gamma", "Delta"],
+                "answer": 0
+            })
+            .to_string(),
+            tos_topic_id: None,
+            is_custom: Some(1),
+            is_new: None,
+        })
+        .collect();
+
+    add_deck_with_cards(
+        &mut conn,
+        &AddDeckPayload {
+            topic_id: "d-ect".into(),
+            name: "ECT Basics".into(),
+            subject: "ECT".into(),
+            description: "".into(),
+            tags: "[]".into(),
+            folder_name: "Uncategorized".into(),
+            folder_id: None,
+            scope: Some("study".into()),
+            default_tos_topic_id: None,
+            cards,
+        },
+    )
+    .unwrap();
+
+    // Pool sizes include custom subject ECT
+    let sizes = get_pool_sizes(
+        &conn,
+        &PoolSizesOptions {
+            allow_solutions: Some(true),
+            tos_topic_id: None,
+            tos_topic_ids: None,
+            extra_subjects: Some(vec!["ECT".into()]),
+        },
+    )
+    .unwrap();
+    assert_eq!(sizes.get("ECT"), Some(&4));
+
+    // Mark cards 1 & 2 as answered just now (within 24h cooldown)
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    conn.execute(
+        "INSERT INTO gauntlet_answers (run_id, seq, card_id, subject, chosen, answer_index, outcome, time_ms, par_ms, points, streak_after, choices, answered_at)
+         VALUES ('r1', 0, 'c-ect-1', 'ECT', 0, 0, 'correct', 3000, 8000, 100, 1, '[]', ?1),
+                ('r1', 1, 'c-ect-2', 'ECT', 0, 0, 'correct', 3000, 8000, 100, 2, '[]', ?1)",
+        rusqlite::params![now_ms],
+    )
+    .unwrap();
+
+    // Sampling 2 cards should prefer unseen cards 3 & 4 over cards 1 & 2 in 24h cooldown
+    let sampled = sample_questions(&conn, "ECT", 2, &[], true, None, None, "gauntlet").unwrap();
+    assert_eq!(sampled.len(), 2);
+    let ids: Vec<&str> = sampled.iter().map(|s| s.id.as_str()).collect();
+    assert!(ids.contains(&"c-ect-3"));
+    assert!(ids.contains(&"c-ect-4"));
+
+    // Sampling 4 cards gracefully falls back to cooldown cards so the run never starves
+    let all_four = sample_questions(&conn, "ECT", 4, &[], true, None, None, "gauntlet").unwrap();
+    assert_eq!(all_four.len(), 4);
+}

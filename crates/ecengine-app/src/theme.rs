@@ -126,21 +126,14 @@ pub fn subject_badge_colors(code: &str) -> (Hsla, Hsla, Hsla) {
 }
 
 /// Active subject filter pill colors `(bg, fg, border, glow_shadow)` matching `getSubjectFilterClasses`.
-/// Electron-style translucent tinted subject filter pill colors (bg, fg, border, glow)
-/// for any 24-bit `0xRRGGBB` accent color.
+/// Flat Electron deck-tag style for active subject filter pills (tinted bg, subtle border,
+/// crisp colored text, zero glow/shadow) for any 24-bit `0xRRGGBB` accent color.
 pub fn subject_filter_active_colors_rgb(rgb: u32) -> (Hsla, Hsla, Hsla, Vec<BoxShadow>) {
     let rgb_shift = (rgb & 0x00FF_FFFF) << 8;
-    let bg = rgba(rgb_shift | 0x24).into();
+    let bg = rgba(rgb_shift | 0x20).into();
     let fg = rgba(rgb_shift | 0xFF).into();
-    let border = rgba(rgb_shift | 0xB8).into();
-    let shadow = vec![BoxShadow {
-        color: rgba(rgb_shift | 0x38).into(),
-        offset: point(px(0.0), px(0.0)),
-        blur_radius: px(12.0),
-        spread_radius: px(0.0),
-        inset: false,
-    }];
-    (bg, fg, border, shadow)
+    let border = rgba(rgb_shift | 0x66).into();
+    (bg, fg, border, Vec::new())
 }
 
 pub fn subject_filter_active_colors(code: &str) -> (Hsla, Hsla, Hsla, Vec<BoxShadow>) {

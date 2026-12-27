@@ -18,6 +18,23 @@ pub fn subject_db_name(code: &str) -> Option<&'static str> {
     }
 }
 
+/// Returns all database `topics.subject` strings that match `code` (supports both the 4
+/// built-in ECE subject codes and user-defined custom subject titles).
+pub fn subject_db_match_values(code: &str) -> Vec<String> {
+    let trimmed = code.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let upper = trimmed.to_ascii_uppercase();
+    match upper.as_str() {
+        "MATH" => vec!["Mathematics".into(), "MATH".into()],
+        "GEAS" => vec!["General Engineering & Applied Sciences".into(), "GEAS".into()],
+        "ELECS" => vec!["Electronics Engineering".into(), "ELECS".into()],
+        "EST" => vec!["Electronics Systems & Technologies".into(), "EST".into()],
+        _ => vec![trimmed.to_string()],
+    }
+}
+
 fn db_name_to_code(name: &str) -> &'static str {
     match name {
         "Mathematics" | "MATH" => "MATH",
@@ -105,6 +122,8 @@ pub struct PoolSizesOptions {
     pub allow_solutions: Option<bool>,
     pub tos_topic_id: Option<String>,
     pub tos_topic_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub extra_subjects: Option<Vec<String>>,
 }
 
 pub fn get_pool_sizes(
@@ -128,22 +147,33 @@ pub fn get_pool_sizes(
         format!("({NOT_PROBLEM_SOLVING} OR {ALLOWED_OVERRIDE})")
     };
     let (topic_clause, topic_params) = build_tos_topic_clause(&topic_ids);
-    let sql = format!(
-        "SELECT COUNT(*) AS n
-         FROM cards c JOIN topics t ON t.id = c.topic_id
-         WHERE c.type = 'mcq' AND t.subject = ? AND {solution_clause} AND {VALID_MCQ} AND {NOT_FLAGGED} AND {topic_clause}"
-    );
-    let mut stmt = conn.prepare(&sql)?;
+    let mut subjects_to_check: Vec<String> = SUBJECT_CODES.iter().map(|s| (*s).to_string()).collect();
+    if let Some(ref extras) = opts.extra_subjects {
+        for s in extras {
+            let t = s.trim();
+            if !t.is_empty() && !subjects_to_check.iter().any(|x| x.eq_ignore_ascii_case(t)) {
+                subjects_to_check.push(t.to_string());
+            }
+        }
+    }
+
     let mut out = HashMap::new();
-    for code in SUBJECT_CODES {
-        let Some(db_subj) = subject_db_name(code) else {
+    for code in subjects_to_check {
+        let matches = subject_db_match_values(&code);
+        if matches.is_empty() {
             continue;
-        };
-        let mut p = Vec::with_capacity(1 + topic_params.len());
-        p.push(db_subj.to_string());
+        }
+        let subj_placeholders = vec!["t.subject = ? COLLATE NOCASE"; matches.len()].join(" OR ");
+        let sql = format!(
+            "SELECT COUNT(*) AS n
+             FROM cards c JOIN topics t ON t.id = c.topic_id
+             WHERE c.type = 'mcq' AND ({subj_placeholders}) AND {solution_clause} AND {VALID_MCQ} AND {NOT_FLAGGED} AND {topic_clause}"
+        );
+        let mut p = Vec::with_capacity(matches.len() + topic_params.len());
+        p.extend(matches);
         p.extend(topic_params.iter().cloned());
-        let n: i64 = stmt.query_row(params_from_iter(p.iter()), |r| r.get(0))?;
-        out.insert(code.to_string(), n);
+        let n: i64 = conn.query_row(&sql, params_from_iter(p.iter()), |r| r.get(0))?;
+        out.insert(code, n);
     }
     Ok(out)
 }
@@ -427,6 +457,27 @@ pub struct GetQuestionsInput {
     pub scope: Option<String>,
 }
 
+/// Fast in-memory Fisher-Yates shuffle seeded by timestamp (avoids expensive SQLite `ORDER BY RANDOM()`).
+fn shuffle_slice<T>(slice: &mut [T], seed: u64) {
+    let mut state = seed ^ 0x9E37_79B9_7F4A_7C15;
+    let len = slice.len();
+    for i in (1..len).rev() {
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        let j = (z as usize) % (i + 1);
+        slice.swap(i, j);
+    }
+}
+
+/// Optimized Gauntlet question sampler:
+/// - Supports both built-in ECE subjects and user-defined custom subjects.
+/// - Single fast SQL candidate pass + lightweight aggregated telemetry map (no `ORDER BY RANDOM()`).
+/// - 24-hour recency cooldown (with graceful fallback when the eligible pool is small).
+/// - Stratified pedagogical blend: ~35% weak/missed, ~45% unseen, ~20% spaced review.
+/// - Computes `card_number` / `total_in_deck` only for the final sampled cards.
 #[allow(clippy::too_many_arguments)]
 pub fn sample_questions(
     conn: &Connection,
@@ -441,9 +492,12 @@ pub fn sample_questions(
     if count <= 0 {
         return Ok(Vec::new());
     }
-    let Some(db_subject) = subject_db_name(subject) else {
+    let subj_matches = subject_db_match_values(subject);
+    if subj_matches.is_empty() {
         return Ok(Vec::new());
-    };
+    }
+    let target_n = count as usize;
+
     let filter_topic_ids: Vec<String> = match tos_topic_ids {
         Some(ids) if !ids.is_empty() => ids.to_vec(),
         _ => tos_topic_id.map(|s| vec![s.to_string()]).unwrap_or_default(),
@@ -453,102 +507,220 @@ pub fn sample_questions(
     } else {
         format!("({NOT_PROBLEM_SOLVING} OR {ALLOWED_OVERRIDE})")
     };
-    let weak_topics: Vec<String> = get_weak_tos_topics(conn, Some(subject), 5, None, "accuracy", scope)?
-        .into_iter()
-        .map(|w| w.tos_topic_id)
-        .collect();
+    let weak_topics: HashSet<String> =
+        get_weak_tos_topics(conn, Some(subject), 5, None, "accuracy", scope)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|w| w.tos_topic_id)
+            .collect();
     let (topic_clause, extra_params) = build_tos_topic_clause(&filter_topic_ids);
-    let has_attempt_log = scope == "all" && has_table(conn, "attempt_log");
-    let answered_subquery = if has_attempt_log {
-        "(SELECT card_id FROM gauntlet_answers UNION SELECT card_id FROM attempt_log)"
-    } else {
-        "(SELECT DISTINCT card_id FROM gauntlet_answers)"
-    };
+    let exclude_set: HashSet<&str> = exclude_ids.iter().map(String::as_str).collect();
 
+    // 1. Single fast pass to fetch eligible candidate cards (NOT EXISTS instead of NOT IN)
+    let subj_placeholders = vec!["t.subject = ? COLLATE NOCASE"; subj_matches.len()].join(" OR ");
     let sql = format!(
-        "SELECT c.id, c.topic_id, c.type, c.data, c.difficulty, c.tags, c.is_custom, c.created_at, c.tos_topic_id, t.subject, t.name AS deck_name
+        "SELECT c.id, c.topic_id, c.type, c.data, c.difficulty, c.tags, c.is_custom, c.created_at,
+                c.tos_topic_id, t.subject, t.name AS deck_name, c.order_index
          FROM cards c
          JOIN topics t ON t.id = c.topic_id
-         LEFT JOIN {answered_subquery} g ON g.card_id = c.id
-         WHERE c.type = 'mcq' AND t.subject = ? AND {solution_clause} AND {VALID_MCQ} AND {NOT_FLAGGED} AND {topic_clause}
-           AND c.id NOT IN (SELECT value FROM json_each(?))
-         ORDER BY
-           CASE WHEN c.tos_topic_id IN (SELECT value FROM json_each(?)) THEN 0 ELSE 1 END,
-           (g.card_id IS NOT NULL),
-           RANDOM()
-         LIMIT ?"
+         WHERE c.type = 'mcq'
+           AND ({subj_placeholders})
+           AND {solution_clause}
+           AND {VALID_MCQ}
+           AND NOT EXISTS (SELECT 1 FROM gauntlet_flagged_cards f WHERE f.card_id = c.id)
+           AND {topic_clause}"
     );
 
     let mut qparams: Vec<rusqlite::types::Value> = Vec::new();
-    qparams.push(rusqlite::types::Value::Text(db_subject.to_string()));
+    for sm in &subj_matches {
+        qparams.push(rusqlite::types::Value::Text(sm.clone()));
+    }
     for ep in extra_params {
         qparams.push(rusqlite::types::Value::Text(ep));
     }
-    qparams.push(rusqlite::types::Value::Text(serde_json::to_string(exclude_ids)?));
-    qparams.push(rusqlite::types::Value::Text(serde_json::to_string(&weak_topics)?));
-    qparams.push(rusqlite::types::Value::Integer(count));
 
-    let mut stmt = conn.prepare(&sql)?;
-    let mut sampled: Vec<SampledQuestionRow> = stmt
-        .query_map(params_from_iter(qparams.iter()), |r| {
-            let deck_name: Option<String> = r.get(10)?;
-            Ok(SampledQuestionRow {
-                id: r.get(0)?,
-                topic_id: r.get(1)?,
-                card_type: r.get(2)?,
-                data: r.get(3)?,
-                difficulty: r.get(4)?,
-                tags: r.get(5)?,
-                is_custom: r.get(6)?,
-                created_at: r.get(7)?,
-                tos_topic_id: r.get(8)?,
-                subject: r.get(9)?,
-                subject_code: subject.to_string(),
-                deck_name: deck_name.unwrap_or_else(|| "Deck".to_string()),
-                card_number: 1,
-                total_in_deck: 1,
-            })
-        })?
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-
-    if sampled.is_empty() {
-        return Ok(sampled);
+    struct Candidate {
+        row: SampledQuestionRow,
+        order_index: i64,
     }
 
-    let topic_ids: Vec<String> = sampled
-        .iter()
-        .map(|r| r.topic_id.clone())
-        .collect::<HashSet<_>>()
-        .into_iter()
+    let mut stmt = conn.prepare(&sql)?;
+    let candidates: Vec<Candidate> = stmt
+        .query_map(params_from_iter(qparams.iter()), |r| {
+            let deck_name: Option<String> = r.get(10)?;
+            Ok(Candidate {
+                row: SampledQuestionRow {
+                    id: r.get(0)?,
+                    topic_id: r.get(1)?,
+                    card_type: r.get(2)?,
+                    data: r.get(3)?,
+                    difficulty: r.get(4)?,
+                    tags: r.get(5)?,
+                    is_custom: r.get(6)?,
+                    created_at: r.get(7)?,
+                    tos_topic_id: r.get(8)?,
+                    subject: r.get(9)?,
+                    subject_code: subject.to_string(),
+                    deck_name: deck_name.unwrap_or_else(|| "Deck".to_string()),
+                    card_number: 1,
+                    total_in_deck: 1,
+                },
+                order_index: r.get::<_, Option<i64>>(11)?.unwrap_or(0),
+            })
+        })?
+        .filter_map(|res| res.ok())
+        .filter(|c| !exclude_set.contains(c.row.id.as_str()))
         .collect();
 
-    if !topic_ids.is_empty() {
-        let placeholders = vec!["?"; topic_ids.len()].join(",");
-        let pos_sql = format!(
-            "SELECT id, topic_id FROM cards WHERE topic_id IN ({placeholders}) ORDER BY order_index ASC, created_at ASC"
-        );
-        let mut pos_stmt = conn.prepare(&pos_sql)?;
-        let pairs: Vec<(String, String)> = pos_stmt
-            .query_map(params_from_iter(topic_ids.iter()), |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
 
-        let mut by_topic: HashMap<String, Vec<String>> = HashMap::new();
-        for (cid, tid) in pairs {
-            by_topic.entry(tid).or_default().push(cid);
-        }
-        let mut card_pos: HashMap<String, (usize, usize)> = HashMap::new();
-        for ids in by_topic.values() {
-            let total = ids.len();
-            for (idx, cid) in ids.iter().enumerate() {
-                card_pos.insert(cid.clone(), (idx + 1, total));
+    // 2. Aggregated per-card telemetry (last_ts, wrong_cnt, correct_cnt) in one lightweight query
+    let has_attempt_log = scope == "all" && has_table(conn, "attempt_log");
+    let telem_sql = if has_attempt_log {
+        "SELECT card_id, MAX(ts), SUM(wrong), SUM(correct) FROM (
+            SELECT card_id, answered_at AS ts,
+                   CASE WHEN outcome IN ('wrong','timeout') THEN 1 ELSE 0 END AS wrong,
+                   CASE WHEN outcome = 'correct' THEN 1 ELSE 0 END AS correct
+            FROM gauntlet_answers
+            UNION ALL
+            SELECT card_id, ts,
+                   CASE WHEN correct = 0 THEN 1 ELSE 0 END AS wrong,
+                   CASE WHEN correct = 1 THEN 1 ELSE 0 END AS correct
+            FROM attempt_log
+        ) GROUP BY card_id"
+    } else {
+        "SELECT card_id, MAX(answered_at),
+                SUM(CASE WHEN outcome IN ('wrong','timeout') THEN 1 ELSE 0 END),
+                SUM(CASE WHEN outcome = 'correct' THEN 1 ELSE 0 END)
+         FROM gauntlet_answers
+         GROUP BY card_id"
+    };
+
+    let mut telemetry: HashMap<String, (i64, i64, i64)> = HashMap::new();
+    if let Ok(mut tstmt) = conn.prepare(telem_sql) {
+        if let Ok(rows) = tstmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<i64>>(1)?.unwrap_or(0),
+                r.get::<_, Option<i64>>(2)?.unwrap_or(0),
+                r.get::<_, Option<i64>>(3)?.unwrap_or(0),
+            ))
+        }) {
+            for (cid, last_ts, w, c) in rows.flatten() {
+                telemetry.insert(cid, (last_ts, w, c));
             }
         }
-        for row in &mut sampled {
-            if let Some(&(num, total)) = card_pos.get(&row.id) {
-                row.card_number = num;
-                row.total_in_deck = total;
+    }
+
+    // 3. Apply 24-hour recency cooldown & partition into Weak/Missed, Unseen, Review buckets
+    let now_ms = now_millis();
+    let cooldown_cutoff = now_ms - 86_400_000; // 24 hours
+
+    let mut weak_bucket: Vec<Candidate> = Vec::new();
+    let mut unseen_bucket: Vec<Candidate> = Vec::new();
+    let mut review_bucket: Vec<(i64, Candidate)> = Vec::new();
+    let mut recent_fallback: Vec<(i64, Candidate)> = Vec::new();
+
+    for cand in candidates {
+        let in_weak_topic = cand
+            .row
+            .tos_topic_id
+            .as_deref()
+            .is_some_and(|tid| weak_topics.contains(tid));
+
+        match telemetry.get(&cand.row.id) {
+            None => {
+                if in_weak_topic {
+                    weak_bucket.push(cand);
+                } else {
+                    unseen_bucket.push(cand);
+                }
+            }
+            Some(&(last_ts, wrong_cnt, correct_cnt)) => {
+                if last_ts >= cooldown_cutoff {
+                    recent_fallback.push((last_ts, cand));
+                } else if in_weak_topic || wrong_cnt > correct_cnt {
+                    weak_bucket.push(cand);
+                } else {
+                    review_bucket.push((last_ts, cand));
+                }
             }
         }
+    }
+
+    let seed = (now_ms as u64).wrapping_mul(0x517C_C1B7_2722_0A95);
+    shuffle_slice(&mut weak_bucket, seed ^ 1);
+    shuffle_slice(&mut unseen_bucket, seed ^ 2);
+    // Oldest-reviewed first, with light jitter inside review bucket
+    review_bucket.sort_by_key(|(ts, _)| *ts);
+    let mut review_cands: Vec<Candidate> = review_bucket.into_iter().map(|(_, c)| c).collect();
+    if review_cands.len() > 4 {
+        let head = (review_cands.len() / 2).max(target_n);
+        let head = head.min(review_cands.len());
+        shuffle_slice(&mut review_cands[..head], seed ^ 3);
+    }
+
+    // Stratified blend: 35% Weak/Missed, 45% Unseen, 20% Spaced Review
+    let want_weak = ((target_n as f64) * 0.35).round() as usize;
+    let want_unseen = ((target_n as f64) * 0.45).round() as usize;
+    let want_review = target_n.saturating_sub(want_weak + want_unseen);
+
+    let mut chosen: Vec<Candidate> = Vec::with_capacity(target_n);
+    let take_from = |src: &mut Vec<Candidate>, dst: &mut Vec<Candidate>, n: usize| {
+        let k = n.min(src.len());
+        dst.extend(src.drain(..k));
+    };
+
+    take_from(&mut weak_bucket, &mut chosen, want_weak);
+    take_from(&mut unseen_bucket, &mut chosen, want_unseen);
+    take_from(&mut review_cands, &mut chosen, want_review);
+
+    // Backfill any shortfall from remaining non-recent buckets
+    if chosen.len() < target_n {
+        let rem = target_n - chosen.len();
+        take_from(&mut unseen_bucket, &mut chosen, rem);
+    }
+    if chosen.len() < target_n {
+        let rem = target_n - chosen.len();
+        take_from(&mut weak_bucket, &mut chosen, rem);
+    }
+    if chosen.len() < target_n {
+        let rem = target_n - chosen.len();
+        take_from(&mut review_cands, &mut chosen, rem);
+    }
+    // Graceful fallback to recent (<24h) cards only if non-recent pool was exhausted (oldest first)
+    if chosen.len() < target_n && !recent_fallback.is_empty() {
+        recent_fallback.sort_by_key(|(ts, _)| *ts);
+        let rem = target_n - chosen.len();
+        for (_, c) in recent_fallback.into_iter().take(rem) {
+            chosen.push(c);
+        }
+    }
+
+    // Shuffle final batch so weak/unseen/review cards are interleaved naturally
+    shuffle_slice(&mut chosen, seed ^ 4);
+
+    // 4. Lightweight deck position lookup ONLY for the final sampled cards (no full-deck scans)
+    let mut pos_stmt = conn.prepare(
+        "SELECT
+           (SELECT COUNT(*) FROM cards WHERE topic_id = ?1
+              AND (COALESCE(order_index, 0) < ?2
+                   OR (COALESCE(order_index, 0) = ?2 AND COALESCE(created_at, 0) <= ?3))),
+           (SELECT COUNT(*) FROM cards WHERE topic_id = ?1)",
+    )?;
+    let mut sampled = Vec::with_capacity(chosen.len());
+    for mut cand in chosen {
+        let created = cand.row.created_at.unwrap_or(0);
+        if let Ok((num, total)) = pos_stmt.query_row(
+            params![cand.row.topic_id, cand.order_index, created],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+        ) {
+            cand.row.card_number = (num.max(1)) as usize;
+            cand.row.total_in_deck = (total.max(1)) as usize;
+        }
+        sampled.push(cand.row);
     }
 
     Ok(sampled)

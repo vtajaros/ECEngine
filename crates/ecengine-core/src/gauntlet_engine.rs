@@ -44,39 +44,40 @@ pub struct GauntletRank {
     pub description: &'static str,
 }
 
-/// Official Electron Gauntlet 6-tier Elo ladder (`src/lib/gauntlet.ts`).
+/// Rebalanced 7-tier Gauntlet Elo ladder with smooth progressive gaps
+/// (200 -> 250 -> 300 -> 350 -> 400 -> 400 -> Apex 2400+).
 pub const GAUNTLET_RANKS: &[GauntletRank] = &[
     GauntletRank {
         name: "INSULATOR",
         min_elo: 500,
-        next_elo: Some(850),
+        next_elo: Some(700),
         color_hex: 0x00FF41_FF,
-        description: "Foundational state. Early calibration phase with reduced wrong penalties.",
+        description: "Foundational state. Early calibration phase with forgiving wrong penalties.",
     },
     GauntletRank {
         name: "SEMICONDUCTOR",
-        min_elo: 850,
-        next_elo: Some(1200),
+        min_elo: 700,
+        next_elo: Some(950),
         color_hex: 0xFACC15_FF,
         description: "Transitional state. Controlled conduction emerging with developing consistency.",
     },
     GauntletRank {
         name: "CONDUCTOR",
-        min_elo: 1200,
-        next_elo: Some(1500),
+        min_elo: 950,
+        next_elo: Some(1250),
         color_hex: 0xC084FC_FF,
-        description: "Free-flowing charge. Strong baseline competency across core engineering topics.",
+        description: "Free-flowing charge. Solid baseline competency across core topics.",
     },
     GauntletRank {
         name: "COPPER",
-        min_elo: 1500,
-        next_elo: Some(1800),
+        min_elo: 1250,
+        next_elo: Some(1600),
         color_hex: 0xF97316_FF,
-        description: "High conductivity. Rapid pattern recognition and solid recall under pressure.",
+        description: "High conductivity. Rapid pattern recognition and reliable recall under pressure.",
     },
     GauntletRank {
         name: "SILVER",
-        min_elo: 1800,
+        min_elo: 1600,
         next_elo: Some(2000),
         color_hex: 0xE2E8F0_FF,
         description: "Superior connectivity. Elite board exam readiness and sustained accuracy.",
@@ -84,25 +85,34 @@ pub const GAUNTLET_RANKS: &[GauntletRank] = &[
     GauntletRank {
         name: "SUPERCONDUCTOR",
         min_elo: 2000,
-        next_elo: None,
+        next_elo: Some(2400),
         color_hex: 0x38BDF8_FF,
-        description: "Zero resistance. Pinnacle arena mastery, high speed, and board-topnotcher precision.",
+        description: "Zero resistance. High-speed arena mastery and top-tier precision.",
+    },
+    GauntletRank {
+        name: "QUANTUM",
+        min_elo: 2400,
+        next_elo: None,
+        color_hex: 0xE879F9_FF,
+        description: "Apex state. Board-topnotcher mastery demanding relentless speed and accuracy.",
     },
 ];
 
 pub fn rank_for_elo(elo: f64) -> GauntletRank {
-    if elo < 850.0 {
+    if elo < 700.0 {
         GAUNTLET_RANKS[0]
-    } else if elo < 1200.0 {
+    } else if elo < 950.0 {
         GAUNTLET_RANKS[1]
-    } else if elo < 1500.0 {
+    } else if elo < 1250.0 {
         GAUNTLET_RANKS[2]
-    } else if elo < 1800.0 {
+    } else if elo < 1600.0 {
         GAUNTLET_RANKS[3]
     } else if elo < 2000.0 {
         GAUNTLET_RANKS[4]
-    } else {
+    } else if elo < 2400.0 {
         GAUNTLET_RANKS[5]
+    } else {
+        GAUNTLET_RANKS[6]
     }
 }
 
@@ -199,9 +209,24 @@ pub fn score_gauntlet_answer(
     let weight = difficulty_weight(par_ms);
     let speed = speed_multiplier(time_ms, par_ms);
     let speed_norm = (speed - 0.5).clamp(0.0, 1.0);
-    let card_elo = player_elo + (weight - 1.0) * 400.0;
-    let expected = 1.0 / (1.0 + 10.0_f64.powf((card_elo - player_elo) / 400.0));
-    let k = if answered_count < 25 { 50.0 } else { 40.0 } * elo_mult;
+    // Progressive rank-scaled curve:
+    // - Insulator/Semiconductor (<950): ~55% break-even, forgiving wrong penalty
+    // - Conductor/Copper (950..1600): ~60% break-even, steady climb
+    // - Silver (1600..2000): ~68% break-even, tighter K
+    // - Superconductor/Quantum (2000+): ~75% break-even, apex precision
+    let (base_k, rank_expected_shift, wrong_rank_mult) = if player_elo < 950.0 {
+        (if answered_count < 25 { 48.0 } else { 42.0 }, -0.08, 0.72)
+    } else if player_elo < 1600.0 {
+        (36.0, -0.02, 0.85)
+    } else if player_elo < 2000.0 {
+        (30.0, 0.08, 1.0)
+    } else {
+        (24.0, 0.16, 1.15)
+    };
+    let card_elo = player_elo + (weight - 1.0) * 320.0;
+    let expected = (1.0 / (1.0 + 10.0_f64.powf((card_elo - player_elo) / 400.0)) + rank_expected_shift)
+        .clamp(0.22, 0.82);
+    let k = base_k * elo_mult;
 
     match outcome {
         GauntletOutcome::Correct => {
@@ -214,8 +239,13 @@ pub fn score_gauntlet_answer(
             };
             let pts = (100.0 * weight * speed * streak_mult * score_mult).round() as i64
                 + streak_bonus;
-            let s_val = 0.7 + 0.3 * speed_norm;
-            let delta = (k * (s_val - expected)).max(1.0);
+            let s_val = 0.78 + 0.22 * speed_norm;
+            let streak_elo_bonus = if streak_after >= 3 {
+                ((streak_after - 2).min(5) as f64) * 0.6 * elo_mult
+            } else {
+                0.0
+            };
+            let delta = (k * (s_val - expected) + streak_elo_bonus).max(1.5);
             let earned_life = (streak_after > 0 && streak_after % 10 == 0)
                 || (total_correct_after > 0 && total_correct_after % 20 == 0);
             let earned_skip = streak_after > 0 && streak_after % 20 == 0;
@@ -232,10 +262,9 @@ pub fn score_gauntlet_answer(
         }
         GauntletOutcome::Wrong | GauntletOutcome::Timeout => {
             let fast_wrong = outcome == GauntletOutcome::Wrong && (time_ms as f64) < (par_ms as f64 * 0.25);
-            let fw_mult = if fast_wrong { 1.5 } else { 1.0 };
-            let ins_mult = if player_elo < 850.0 { 0.5 } else { 1.0 };
-            let pts = -(50.0 * (2.0 - weight) * fw_mult * ins_mult).round() as i64;
-            let delta = k * (0.0 - expected) * fw_mult * ins_mult;
+            let fw_mult = if fast_wrong { 1.25 } else { 1.0 };
+            let pts = -(50.0 * (2.0 - weight) * fw_mult * wrong_rank_mult).round() as i64;
+            let delta = k * (0.0 - expected) * fw_mult * wrong_rank_mult;
             ScoreDelta {
                 points: pts,
                 streak_after: 0,
@@ -281,5 +310,24 @@ mod tests {
         assert!(w.fast_wrong);
         assert_eq!(w.streak_after, 0);
         assert!(w.new_elo < 1000.0);
+
+        // Verify 7-tier ladder including QUANTUM at 2400+
+        assert_eq!(GAUNTLET_RANKS.len(), 7);
+        assert_eq!(rank_for_elo(500.0).name, "INSULATOR");
+        assert_eq!(rank_for_elo(700.0).name, "SEMICONDUCTOR");
+        assert_eq!(rank_for_elo(950.0).name, "CONDUCTOR");
+        assert_eq!(rank_for_elo(1250.0).name, "COPPER");
+        assert_eq!(rank_for_elo(1600.0).name, "SILVER");
+        assert_eq!(rank_for_elo(2000.0).name, "SUPERCONDUCTOR");
+        assert_eq!(rank_for_elo(2400.0).name, "QUANTUM");
+        assert!(next_rank_for_elo(2400.0).is_none());
+
+        // Progressive rank scaling: early rank gains more / loses less than apex rank
+        let early_c = score_gauntlet_answer(GauntletOutcome::Correct, 6000, 10000, 0, 1, 600.0, 5, 1.0, 1.0);
+        let apex_c = score_gauntlet_answer(GauntletOutcome::Correct, 6000, 10000, 0, 1, 2200.0, 50, 1.0, 1.0);
+        assert!(early_c.elo_delta > apex_c.elo_delta);
+        let early_w = score_gauntlet_answer(GauntletOutcome::Wrong, 6000, 10000, 0, 1, 600.0, 5, 1.0, 1.0);
+        let apex_w = score_gauntlet_answer(GauntletOutcome::Wrong, 6000, 10000, 0, 1, 2200.0, 50, 1.0, 1.0);
+        assert!(early_w.elo_delta.abs() < apex_w.elo_delta.abs());
     }
 }
