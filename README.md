@@ -106,7 +106,7 @@ Install native graphics, windowing, and audio development headers for your distr
   ```
 - **Ubuntu / Debian / Pop!_OS / Mint:**
   ```bash
-  sudo apt update && sudo apt install -y build-essential pkg-config libasound2-dev libxkbcommon-dev libwayland-dev libvulkan-dev
+  sudo apt update && sudo apt install -y build-essential pkg-config libasound2-dev libfontconfig1-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev libvulkan-dev
   ```
 - **Fedora / RHEL:**
   ```bash
