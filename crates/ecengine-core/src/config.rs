@@ -93,11 +93,13 @@ pub struct WorkspaceProfile {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden_subjects: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub source_tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_tabs: Vec<String>,
 }
 
 pub const DEFAULT_PROFILE_NAME: &str = "ECE";
-pub const DEFAULT_SUBJECTS: [&str; 4] = ["MATH", "GEAS", "ELECS", "EST"];
+pub const DEFAULT_SUBJECTS: [&str; 5] = ["MATH", "GEAS", "ELECS", "EST", "ECT"];
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -142,6 +144,10 @@ pub struct AppConfig {
     pub custom_subjects: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden_subjects: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub source_tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub source_tags_initialized: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_tabs: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -207,8 +213,21 @@ impl AppConfig {
             "GEAS" => 0x3B82F6,
             "ELECS" => 0xEF4444,
             "EST" => 0x22C55E,
+            "ECT" => 0x06B6D4,
             _ => 0x00FF41,
         }
+    }
+
+    /// Returns the configured equation scale factor clamped to `[0.8, 2.5]` (defaults to `1.0`).
+    pub fn effective_katex_scale(&self) -> f32 {
+        self.katex_scale
+            .map(|s| (s as f32).clamp(0.8, 2.5))
+            .unwrap_or(1.0)
+    }
+
+    /// Returns whether equations should be rendered bold (defaults to `false`).
+    pub fn effective_katex_bold(&self) -> bool {
+        self.katex_bold.unwrap_or(false)
     }
 
     /// Returns `true` when an optional sidebar tab key is disabled in config.
@@ -684,12 +703,84 @@ impl ConfigStore {
         Ok(cfg.clone())
     }
 
-    /// Restores the 4 default ECE subjects, clearing custom labels, custom colors, and hidden slots.
+    /// Restores the 5 default ECE subjects, clearing custom labels, custom colors, and hidden slots.
     pub fn reset_subjects_to_defaults(&self) -> Result<AppConfig> {
         let mut cfg = self.state.lock().unwrap_or_else(|e| e.into_inner());
         cfg.subject_labels.clear();
         cfg.subject_colors.clear();
         cfg.hidden_subjects.clear();
+        self.write_atomic(&cfg)?;
+        Ok(cfg.clone())
+    }
+
+    /// Adds a source tag to the active workspace profile.
+    pub fn add_source_tag(&self, tag: &str) -> Result<AppConfig> {
+        let trimmed = tag.trim();
+        if trimmed.is_empty() {
+            return Err(CoreError::Validation("Source tag cannot be empty".into()));
+        }
+        let mut cfg = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        cfg.source_tags_initialized = true;
+        if !cfg
+            .source_tags
+            .iter()
+            .any(|t| t.eq_ignore_ascii_case(trimmed))
+        {
+            cfg.source_tags.push(trimmed.to_string());
+        }
+        self.write_atomic(&cfg)?;
+        Ok(cfg.clone())
+    }
+
+    /// Removes a source tag from the active workspace profile.
+    pub fn remove_source_tag(&self, tag: &str) -> Result<AppConfig> {
+        let trimmed = tag.trim();
+        let mut cfg = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        cfg.source_tags_initialized = true;
+        cfg.source_tags
+            .retain(|t| !t.eq_ignore_ascii_case(trimmed));
+        self.write_atomic(&cfg)?;
+        Ok(cfg.clone())
+    }
+
+    /// Populates `source_tags` from an existing DB's distinct tags on first load (fresh config).
+    /// No-op once `source_tags_initialized` is true so user deletions/edits are respected.
+    pub fn seed_source_tags_if_uninitialized(&self, db_tags: Vec<String>) -> Result<AppConfig> {
+        let mut cfg = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if cfg.source_tags_initialized {
+            return Ok(cfg.clone());
+        }
+        for tag in db_tags {
+            let t = tag.trim();
+            if !t.is_empty() && !cfg.source_tags.iter().any(|x| x.eq_ignore_ascii_case(t)) {
+                cfg.source_tags.push(t.to_string());
+            }
+        }
+        cfg.source_tags_initialized = true;
+        self.write_atomic(&cfg)?;
+        Ok(cfg.clone())
+    }
+
+    /// Merges distinct tags from the currently loaded DB into `source_tags`.
+    pub fn sync_source_tags_from_db(&self, db_tags: Vec<String>) -> Result<AppConfig> {
+        let mut cfg = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        cfg.source_tags_initialized = true;
+        for tag in db_tags {
+            let t = tag.trim();
+            if !t.is_empty() && !cfg.source_tags.iter().any(|x| x.eq_ignore_ascii_case(t)) {
+                cfg.source_tags.push(t.to_string());
+            }
+        }
+        self.write_atomic(&cfg)?;
+        Ok(cfg.clone())
+    }
+
+    /// Updates equation display scale (`0.8..=2.5`) and bold rendering toggle.
+    pub fn set_katex_settings(&self, scale: f64, bold: bool) -> Result<AppConfig> {
+        let clamped = scale.clamp(0.8, 2.5);
+        let mut cfg = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        cfg.katex_scale = Some((clamped * 100.0).round() / 100.0);
+        cfg.katex_bold = Some(bold);
         self.write_atomic(&cfg)?;
         Ok(cfg.clone())
     }
@@ -727,6 +818,7 @@ impl ConfigStore {
             subject_colors: cfg.subject_colors.clone(),
             custom_subjects: cfg.custom_subjects.clone(),
             hidden_subjects: cfg.hidden_subjects.clone(),
+            source_tags: cfg.source_tags.clone(),
             disabled_tabs: cfg.disabled_tabs.clone(),
         };
         if let Some(existing) = cfg
@@ -757,6 +849,8 @@ impl ConfigStore {
             cfg.subject_colors = profile.subject_colors;
             cfg.custom_subjects = profile.custom_subjects;
             cfg.hidden_subjects = profile.hidden_subjects;
+            cfg.source_tags = profile.source_tags;
+            cfg.source_tags_initialized = true;
             cfg.disabled_tabs = profile.disabled_tabs;
             cfg.active_profile = Some(profile.name);
         } else if trimmed.eq_ignore_ascii_case(DEFAULT_PROFILE_NAME) {

@@ -652,6 +652,23 @@ pub fn lightbox_image_view(path: PathBuf, max_w: f32) -> AnyElement {
         .into_any_element()
 }
 
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+static MATH_SCALE_BITS: AtomicU32 = AtomicU32::new(1.0_f32.to_bits());
+static MATH_BOLD: AtomicBool = AtomicBool::new(false);
+
+/// Updates global equation display preferences (`katex_scale` and `katex_bold`).
+pub fn set_math_display_prefs(scale: f32, bold: bool) {
+    let clamped = scale.clamp(0.8, 2.5);
+    MATH_SCALE_BITS.store(clamped.to_bits(), Ordering::Relaxed);
+    MATH_BOLD.store(bold, Ordering::Relaxed);
+    ecengine_core::math::set_math_bold(bold);
+}
+
+pub fn math_display_scale() -> f32 {
+    f32::from_bits(MATH_SCALE_BITS.load(Ordering::Relaxed)).clamp(0.8, 2.5)
+}
+
 /// Renders a LaTeX formula as a transparent Computer Modern SVG via Typst + MiTeX.
 /// Zero black box, zero duplicate plain text, auto-scaled cleanly to fit max width.
 pub fn typst_math_view(
@@ -660,7 +677,8 @@ pub fn typst_math_view(
     max_width: f32,
     hex_color: &str,
 ) -> AnyElement {
-    let rendered = latex_to_svg_measured(latex, font_size_pt, hex_color);
+    let eff_size = font_size_pt * math_display_scale();
+    let rendered = latex_to_svg_measured(latex, eff_size, hex_color);
     let scale = if rendered.width > max_width && rendered.width > 1.0 {
         max_width / rendered.width
     } else {
@@ -699,7 +717,8 @@ pub fn rich_text_block_ai(text: &str, size_px: f32, base_color: Hsla) -> AnyElem
 
 fn render_inline_math_pill(tex: &str, size_px: f32, green_highlight: bool) -> AnyElement {
     let hex = if green_highlight { "#00FF41" } else { "#E8E8E8" };
-    if let Some(rendered) = compile_typst_inline_math_svg(tex, size_px + 1.0, hex) {
+    let eff_size = (size_px + 1.0) * math_display_scale();
+    if let Some(rendered) = compile_typst_inline_math_svg(tex, eff_size, hex) {
         let max_w = 580.0;
         let scale = if rendered.width > max_w && rendered.width > 1.0 {
             max_w / rendered.width

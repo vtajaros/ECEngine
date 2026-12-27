@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
-pub const SUBJECT_CODES: [&str; 4] = ["MATH", "GEAS", "ELECS", "EST"];
+pub const SUBJECT_CODES: [&str; 5] = ["MATH", "GEAS", "ELECS", "EST", "ECT"];
 
 pub fn subject_db_name(code: &str) -> Option<&'static str> {
     match code {
@@ -14,12 +14,13 @@ pub fn subject_db_name(code: &str) -> Option<&'static str> {
         "GEAS" => Some("General Engineering & Applied Sciences"),
         "ELECS" => Some("Electronics Engineering"),
         "EST" => Some("Electronics Systems & Technologies"),
+        "ECT" => Some("ECT"),
         _ => None,
     }
 }
 
-/// Returns all database `topics.subject` strings that match `code` (supports both the 4
-/// built-in ECE subject codes and user-defined custom subject titles).
+/// Returns all database `topics.subject` strings that match `code` (supports both the 5
+/// built-in ECE/ECT subject codes and user-defined custom subject titles).
 pub fn subject_db_match_values(code: &str) -> Vec<String> {
     let trimmed = code.trim();
     if trimmed.is_empty() {
@@ -31,17 +32,20 @@ pub fn subject_db_match_values(code: &str) -> Vec<String> {
         "GEAS" => vec!["General Engineering & Applied Sciences".into(), "GEAS".into()],
         "ELECS" => vec!["Electronics Engineering".into(), "ELECS".into()],
         "EST" => vec!["Electronics Systems & Technologies".into(), "EST".into()],
+        "ECT" => vec!["ECT".into(), "Electronics Technician".into()],
         _ => vec![trimmed.to_string()],
     }
 }
 
-fn db_name_to_code(name: &str) -> &'static str {
-    match name {
-        "Mathematics" | "MATH" => "MATH",
-        "General Engineering & Applied Sciences" | "GEAS" => "GEAS",
-        "Electronics Engineering" | "ELECS" => "ELECS",
-        "Electronics Systems & Technologies" | "EST" => "EST",
-        _ => "MATH",
+fn db_name_to_code(name: &str) -> String {
+    match name.trim() {
+        "Mathematics" | "MATH" => "MATH".to_string(),
+        "General Engineering & Applied Sciences" | "GEAS" => "GEAS".to_string(),
+        "Electronics Engineering" | "ELECS" => "ELECS".to_string(),
+        "Electronics Systems & Technologies" | "EST" => "EST".to_string(),
+        "Electronics Technician" | "ECT" => "ECT".to_string(),
+        other if !other.is_empty() => other.to_string(),
+        _ => "MATH".to_string(),
     }
 }
 
@@ -1222,6 +1226,8 @@ const SUBJECT_CASE_SQL: &str = "CASE
   WHEN t.subject IN ('General Engineering & Applied Sciences', 'GEAS') OR c.tos_topic_id LIKE 'GEAS-%' THEN 'GEAS'
   WHEN t.subject IN ('Electronics Engineering', 'ELECS') OR c.tos_topic_id LIKE 'ELECS-%' THEN 'ELECS'
   WHEN t.subject IN ('Electronics Systems & Technologies', 'EST') OR c.tos_topic_id LIKE 'EST-%' THEN 'EST'
+  WHEN t.subject IN ('Electronics Technician', 'ECT') OR c.tos_topic_id LIKE 'ECT-%' THEN 'ECT'
+  WHEN t.subject IS NOT NULL AND TRIM(t.subject) != '' THEN TRIM(t.subject)
   ELSE 'OTHER'
 END";
 
@@ -1494,15 +1500,27 @@ pub fn reward_review_elo(
     subject_code: &str,
     count: i64,
 ) -> Result<ReviewEloResult> {
-    let resolved_code = if SUBJECT_CODES.contains(&subject_code) {
-        Some(subject_code)
+    let resolved_code: Option<String> = if SUBJECT_CODES.contains(&subject_code) {
+        Some(subject_code.to_string())
     } else {
         let lower = subject_code.to_lowercase();
-        SUBJECT_CODES.iter().copied().find(|&c| {
-            subject_db_name(c)
-                .map(|n| n.to_lowercase() == lower)
-                .unwrap_or(false)
-        })
+        SUBJECT_CODES
+            .iter()
+            .copied()
+            .find(|&c| {
+                subject_db_name(c)
+                    .map(|n| n.to_lowercase() == lower)
+                    .unwrap_or(false)
+            })
+            .map(|s| s.to_string())
+            .or_else(|| {
+                let t = subject_code.trim();
+                if t.is_empty() {
+                    None
+                } else {
+                    Some(t.to_string())
+                }
+            })
     };
     let Some(code) = resolved_code else {
         return Ok(ReviewEloResult {
@@ -1881,7 +1899,7 @@ pub fn get_gauntlet_eda_stats(conn: &Connection) -> Result<GauntletEdaStats> {
             ))
         })? {
             let (sub, rating, peak, answers) = row?;
-            if current_ratings.contains_key(&sub) {
+            if !sub.trim().is_empty() {
                 current_ratings.insert(
                     sub,
                     CurrentRatingSummary {

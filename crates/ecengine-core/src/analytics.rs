@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 
-const STANDARD_SUBJECTS: [&str; 4] = ["MATH", "GEAS", "ELECS", "EST"];
+const STANDARD_SUBJECTS: [&str; 5] = ["MATH", "GEAS", "ELECS", "EST", "ECT"];
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ContentCoverageItem {

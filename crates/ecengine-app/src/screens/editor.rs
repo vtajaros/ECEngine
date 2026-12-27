@@ -36,7 +36,7 @@ use crate::theme::{
     TEXT_SECONDARY, WARN,
 };
 
-const PREDEFINED_SOURCE_TAGS: &[&str] = &["MEDA", "TOP", "EST SUPERBOOK", "EXCEL"];
+
 
 const MATH_PALETTE: &[(&str, &str)] = &[
     ("a/b", r"\frac{a}{b}"),
@@ -3032,11 +3032,8 @@ impl EcEngineApp {
             }
         }
 
-        // Source Tag toggle chips (MEDA, TOP, EST SUPERBOOK, EXCEL + custom tags)
-        let mut all_chip_tags: Vec<String> = PREDEFINED_SOURCE_TAGS
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
+        // Source Tag toggle chips (driven by Settings → Workspace Customization → Source Tags + deck's own tags)
+        let mut all_chip_tags: Vec<String> = self.config.source_tags.clone();
         for t in &self.editor.tags {
             if !all_chip_tags.iter().any(|x| x.eq_ignore_ascii_case(t)) {
                 all_chip_tags.push(t.clone());
@@ -3573,6 +3570,58 @@ impl EcEngineApp {
                                 .text_color(badge_fg)
                                 .child(badge_label),
                         )
+                        .when(idx > 0, |this| {
+                            this.child(
+                                div()
+                                    .id(("ed-card-up", idx))
+                                    .size(px(26.0))
+                                    .rounded(px(6.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_xs()
+                                    .font_family(FONT_MONO)
+                                    .text_color(c(TEXT_MUTED))
+                                    .hover(|s| s.bg(c(BG_SURFACE_HOVER)).text_color(c(ACCENT)))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        if idx > 0 && idx < this.editor.cards.len() {
+                                            this.editor.cards.swap(idx, idx - 1);
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child("↑"),
+                            )
+                        })
+                        .when(idx + 1 < card_count, |this| {
+                            this.child(
+                                div()
+                                    .id(("ed-card-down", idx))
+                                    .size(px(26.0))
+                                    .rounded(px(6.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_xs()
+                                    .font_family(FONT_MONO)
+                                    .text_color(c(TEXT_MUTED))
+                                    .hover(|s| s.bg(c(BG_SURFACE_HOVER)).text_color(c(ACCENT)))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        if idx + 1 < this.editor.cards.len() {
+                                            this.editor.cards.swap(idx, idx + 1);
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child("↓"),
+                            )
+                        })
                         .child(
                             div()
                                 .id(("ed-card-dup", idx))

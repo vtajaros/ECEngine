@@ -910,3 +910,53 @@ fn gauntlet_sampler_supports_custom_subjects_and_24h_cooldown() {
     let all_four = sample_questions(&conn, "ECT", 4, &[], true, None, None, "gauntlet").unwrap();
     assert_eq!(all_four.len(), 4);
 }
+
+#[test]
+fn ect_default_subject_source_tags_and_katex_prefs_roundtrip() {
+    use ecengine_core::config::ConfigStore;
+    use ecengine_core::db::list_distinct_deck_tags;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = ConfigStore::new(tmp.path().join("cfg"));
+    let initial = cfg.get_config();
+
+    // ECT is the 5th default subject with Electric Cyan (#06B6D4)
+    assert_eq!(
+        initial.active_subjects(),
+        vec!["MATH", "GEAS", "ELECS", "EST", "ECT"]
+    );
+    assert_eq!(initial.subject_color_rgb("ECT"), 0x06B6D4);
+    // Fresh install has empty source_tags and uninitialized flag
+    assert!(initial.source_tags.is_empty());
+    assert!(!initial.source_tags_initialized);
+
+    // Loading a populated DB auto-populates source_tags once
+    let mut conn = open_in_memory().unwrap();
+    seed_sample_deck(&mut conn);
+    conn.execute(
+        "UPDATE topics SET tags = '[\"MEDA\",\"EXCEL\"]' WHERE id = 'topic-elecs-1'",
+        [],
+    )
+    .unwrap();
+    let db_tags = list_distinct_deck_tags(&conn).unwrap();
+    assert!(db_tags.contains(&"MEDA".to_string()));
+    assert!(db_tags.contains(&"EXCEL".to_string()));
+
+    let seeded = cfg.seed_source_tags_if_uninitialized(db_tags).unwrap();
+    assert!(seeded.source_tags_initialized);
+    assert!(seeded.source_tags.contains(&"MEDA".to_string()));
+    assert!(seeded.source_tags.contains(&"EXCEL".to_string()));
+
+    // Removing a tag persists and subsequent uninitialized seed is a no-op
+    let after_rm = cfg.remove_source_tag("MEDA").unwrap();
+    assert!(!after_rm.source_tags.contains(&"MEDA".to_string()));
+    let after_reseed = cfg
+        .seed_source_tags_if_uninitialized(vec!["MEDA".into()])
+        .unwrap();
+    assert!(!after_reseed.source_tags.contains(&"MEDA".to_string()));
+
+    // Equation scale clamps to [0.8, 2.5] and persists bold toggle
+    let k = cfg.set_katex_settings(3.5, true).unwrap();
+    assert!((k.effective_katex_scale() - 2.5).abs() < 0.01);
+    assert!(k.effective_katex_bold());
+}

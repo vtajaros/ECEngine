@@ -6,9 +6,9 @@ pub mod worker;
 
 pub use attempt_log::{local_day, log_attempt, now_millis, today_local_day, AttemptInput};
 pub use helpers::{
-    code_to_full_subject, delete_cards_with_progress, get_cards_with_progress, normalize_subject,
-    rename_folder, resolve_or_create_folder_id, subject_aliases, upsert_imported_topic,
-    CardWithProgress, ImportedTopicRow,
+    code_to_full_subject, delete_cards_with_progress, get_cards_with_progress,
+    list_distinct_deck_tags, normalize_subject, rename_folder, resolve_or_create_folder_id,
+    subject_aliases, upsert_imported_topic, CardWithProgress, ImportedTopicRow,
 };
 pub use migrations::{
     ensure_bootstrap_tables, ensure_gauntlet_tables, open_database, open_in_memory, run_migrations,

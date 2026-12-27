@@ -2,8 +2,15 @@ use ecengine_core::ai::{
     BulkTosControl, BulkTosMode, BulkTosOptions, BulkTosProgress, TOS_CONFIDENCE_THRESHOLD,
 };
 use ecengine_core::config::{is_valid_iso_date, AiConfigSummary, AiProvider, AppConfig, SettingsPatch};
-use ecengine_core::export::{export_database_and_images, reset_progress};
+use ecengine_core::db::list_distinct_deck_tags;
+use ecengine_core::deck_transfer::{
+    analyze_import, build_deck_export, get_deck_catalog, import_decks, DeckAnalysis,
+    DeckCatalogRow, DeckPayload, ImportStatus, Resolution,
+};
+use ecengine_core::export::{clear_all_data, export_database_and_images, reset_progress};
+use ecengine_core::gauntlet::reset_ratings;
 use ecengine_core::tts::{check_voice_model_configured, TtsBackend, VoiceOption};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use ecengine_core::ui_state::UiState;
 use ecengine_core::updater::{check_for_update, UpdateCheckResult};
@@ -36,7 +43,9 @@ pub struct SettingsState {
     pub subj_geas_input: Entity<InputState>,
     pub subj_elecs_input: Entity<InputState>,
     pub subj_est_input: Entity<InputState>,
+    pub subj_ect_input: Entity<InputState>,
     pub new_subject_input: Entity<InputState>,
+    pub new_source_tag_input: Entity<InputState>,
     pub profile_name_input: Entity<InputState>,
     pub subject_color_pickers: std::collections::HashMap<String, Entity<ColorPickerState>>,
     pub _color_picker_subs: Vec<Subscription>,
@@ -50,8 +59,24 @@ pub struct SettingsState {
     pub bulk_tos_progress: Option<BulkTosProgress>,
     pub bulk_tos_control: Option<BulkTosControl>,
     pub update_status: Option<String>,
+    pub update_release_url: Option<String>,
     pub checking_update: bool,
     pub reset_armed: bool,
+    pub reset_elo_armed: bool,
+    pub clear_all_armed: bool,
+    // Multi-Deck JSON Export Modal state
+    pub show_json_export_modal: bool,
+    pub export_catalog: Vec<DeckCatalogRow>,
+    pub export_selected_ids: HashSet<String>,
+    pub export_types: HashSet<String>,
+    pub export_subject_filter: Option<String>,
+    pub export_search_input: Entity<InputState>,
+    // Conflict-Resolving JSON Import Modal state
+    pub show_json_import_modal: bool,
+    pub import_payload: Option<DeckPayload>,
+    pub import_analysis: Vec<DeckAnalysis>,
+    pub import_selected_ids: HashSet<String>,
+    pub import_resolutions: HashMap<String, Resolution>,
 }
 
 impl SettingsState {
@@ -87,16 +112,26 @@ impl SettingsState {
         let subj_geas_input = make_subj_input("GEAS", window, cx);
         let subj_elecs_input = make_subj_input("ELECS", window, cx);
         let subj_est_input = make_subj_input("EST", window, cx);
+        let subj_ect_input = make_subj_input("ECT", window, cx);
         let new_subject_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Add custom subject (e.g. PHYSICS, DSP)...")
+        });
+        let new_source_tag_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Add source tag (e.g. MEDA, TOP, EXCEL)...")
         });
         let profile_name_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("New profile name (e.g. Grad School, CS)...")
         });
+        let export_search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Filter decks by name..."));
 
         let ai_summary = services.config.ai_summary();
         let cached_db_path = services.config.resolve_db_path();
         let cached_images_path = services.config.resolve_images_path();
+        let mut export_types = HashSet::new();
+        for t in ["flashcard", "concept", "mcq", "formula"] {
+            export_types.insert(t.to_string());
+        }
 
         Self {
             api_key_input,
@@ -107,7 +142,9 @@ impl SettingsState {
             subj_geas_input,
             subj_elecs_input,
             subj_est_input,
+            subj_ect_input,
             new_subject_input,
+            new_source_tag_input,
             profile_name_input,
             subject_color_pickers: std::collections::HashMap::new(),
             _color_picker_subs: Vec::new(),
@@ -121,8 +158,22 @@ impl SettingsState {
             bulk_tos_progress: None,
             bulk_tos_control: None,
             update_status: None,
+            update_release_url: None,
             checking_update: false,
             reset_armed: false,
+            reset_elo_armed: false,
+            clear_all_armed: false,
+            show_json_export_modal: false,
+            export_catalog: Vec::new(),
+            export_selected_ids: HashSet::new(),
+            export_types,
+            export_subject_filter: None,
+            export_search_input,
+            show_json_import_modal: false,
+            import_payload: None,
+            import_analysis: Vec::new(),
+            import_selected_ids: HashSet::new(),
+            import_resolutions: HashMap::new(),
         }
     }
 
@@ -523,7 +574,123 @@ impl EcEngineApp {
                             cx.notify();
                         }),
                     )),
-            );
+            )
+            .child(div().w_full().h(px(1.0)).bg(c(BORDER_SUBTLE)))
+            .child({
+                let katex_scale = self.config.effective_katex_scale();
+                let katex_bold = self.config.effective_katex_bold();
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child("Equation Display Scale & Weight"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(c(TEXT_MUTED))
+                                    .child("Scale Typst/LaTeX equations across study cards, formulas, and AI explanations (0.8×–2.5×)"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(lab_button(
+                                "set-katex-dec",
+                                "−",
+                                None,
+                                BtnVariant::Secondary,
+                                cx.listener(|this, _, _, cx| {
+                                    let cur = this.config.effective_katex_scale() as f64;
+                                    let next = (cur - 0.1).max(0.8);
+                                    let bold = this.config.effective_katex_bold();
+                                    if let Ok(updated) =
+                                        this.services.config.set_katex_settings(next, bold)
+                                    {
+                                        this.config = updated;
+                                        crate::components::set_math_display_prefs(
+                                            next as f32,
+                                            bold,
+                                        );
+                                        cx.notify();
+                                    }
+                                }),
+                            ))
+                            .child(
+                                div()
+                                    .px(px(8.0))
+                                    .py(px(4.0))
+                                    .rounded(px(6.0))
+                                    .bg(c(BG_SURFACE_ALT))
+                                    .border_1()
+                                    .border_color(c(BORDER_DEFAULT))
+                                    .text_xs()
+                                    .font_family(FONT_MONO)
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(c(ACCENT))
+                                    .child(format!("{katex_scale:.1}×")),
+                            )
+                            .child(lab_button(
+                                "set-katex-inc",
+                                "+",
+                                None,
+                                BtnVariant::Secondary,
+                                cx.listener(|this, _, _, cx| {
+                                    let cur = this.config.effective_katex_scale() as f64;
+                                    let next = (cur + 0.1).min(2.5);
+                                    let bold = this.config.effective_katex_bold();
+                                    if let Ok(updated) =
+                                        this.services.config.set_katex_settings(next, bold)
+                                    {
+                                        this.config = updated;
+                                        crate::components::set_math_display_prefs(
+                                            next as f32,
+                                            bold,
+                                        );
+                                        cx.notify();
+                                    }
+                                }),
+                            ))
+                            .child(lab_button(
+                                "set-katex-bold",
+                                if katex_bold { "Bold: On" } else { "Bold: Off" },
+                                None,
+                                if katex_bold {
+                                    BtnVariant::Primary
+                                } else {
+                                    BtnVariant::Secondary
+                                },
+                                cx.listener(|this, _, _, cx| {
+                                    let scale = this.config.effective_katex_scale() as f64;
+                                    let next_bold = !this.config.effective_katex_bold();
+                                    if let Ok(updated) =
+                                        this.services.config.set_katex_settings(scale, next_bold)
+                                    {
+                                        this.config = updated;
+                                        crate::components::set_math_display_prefs(
+                                            scale as f32,
+                                            next_bold,
+                                        );
+                                        cx.notify();
+                                    }
+                                }),
+                            )),
+                    )
+            });
 
         // 2. AI Integration (Multi-Provider BYOK + Gemini Decision 2 Bulk ToS)
         let pending_key = self.settings.api_key_input.read(cx).value().trim().to_string();
@@ -1675,47 +1842,296 @@ impl EcEngineApp {
                         }),
                     ))
                     .child(lab_button(
-                        "set-reset-prog",
-                        if reset_armed {
-                            "Click Again to Confirm Reset"
-                        } else {
-                            "Reset Study Progress"
-                        },
-                        Some("trash"),
-                        BtnVariant::Danger,
+                        "set-export-json-decks",
+                        "Export JSON Decks",
+                        Some("download"),
+                        BtnVariant::Secondary,
                         cx.listener(|this, _, _, cx| {
-                            if !this.settings.reset_armed {
-                                this.settings.reset_armed = true;
+                            if let Ok(catalog) =
+                                this.services.db.call_blocking(|conn| get_deck_catalog(conn))
+                            {
+                                this.settings.export_selected_ids =
+                                    catalog.iter().map(|r| r.id.clone()).collect();
+                                this.settings.export_catalog = catalog;
+                                this.settings.export_subject_filter = None;
+                                this.settings.show_json_export_modal = true;
                                 cx.notify();
-                                return;
                             }
-                            this.settings.reset_armed = false;
+                        }),
+                    ))
+                    .child(lab_button(
+                        "set-import-json-decks",
+                        "Import JSON Decks",
+                        Some("upload"),
+                        BtnVariant::Secondary,
+                        cx.listener(|this, _, _, cx| {
+                            let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+                                files: true,
+                                directories: false,
+                                multiple: false,
+                                prompt: Some("Select ECEngine JSON Deck Bundle".into()),
+                            });
                             let db = this.services.db.clone();
-                            let db_p = this.services.config.resolve_db_path();
                             let rt = this.rt.clone();
-                            this.set_toast("Backing up & resetting study progress...", false, cx);
                             cx.spawn(async move |entity, cx| {
-                                let res = rt
+                                let Some(path) = rx
+                                    .await
+                                    .ok()
+                                    .and_then(|r| r.ok())
+                                    .flatten()
+                                    .and_then(|v| v.into_iter().next())
+                                else {
+                                    return;
+                                };
+                                let raw = match std::fs::read_to_string(&path) {
+                                    Ok(s) => s,
+                                    Err(e) => {
+                                        let _ = entity.update(cx, |app, cx| {
+                                            app.set_toast(
+                                                format!("Failed to read JSON file: {e}"),
+                                                true,
+                                                cx,
+                                            );
+                                        });
+                                        return;
+                                    }
+                                };
+                                let payload: DeckPayload = match serde_json::from_str(&raw) {
+                                    Ok(p) => p,
+                                    Err(e) => {
+                                        let _ = entity.update(cx, |app, cx| {
+                                            app.set_toast(
+                                                format!("Invalid deck JSON format: {e}"),
+                                                true,
+                                                cx,
+                                            );
+                                        });
+                                        return;
+                                    }
+                                };
+                                let payload_for_db = payload.clone();
+                                let analyzed = rt
                                     .spawn(async move {
-                                        db.call(move |conn| reset_progress(conn, Some(&db_p))).await
+                                        db.call(move |conn| analyze_import(conn, &payload_for_db))
+                                            .await
                                     })
                                     .await;
-                                let _ = entity.update(cx, |app, cx| match res {
-                                    Ok(Ok(())) => {
-                                        app.reload_library();
-                                        app.set_toast("Study progress reset", false, cx);
+                                let _ = entity.update(cx, |app, cx| match analyzed {
+                                    Ok(Ok(rows)) => {
+                                        let mut sel = HashSet::new();
+                                        let mut res = HashMap::new();
+                                        for r in &rows {
+                                            if r.status != ImportStatus::Identical {
+                                                sel.insert(r.id.clone());
+                                            }
+                                            if r.status == ImportStatus::Conflict {
+                                                res.insert(r.id.clone(), Resolution::Overwrite);
+                                            }
+                                        }
+                                        app.settings.import_payload = Some(payload);
+                                        app.settings.import_analysis = rows;
+                                        app.settings.import_selected_ids = sel;
+                                        app.settings.import_resolutions = res;
+                                        app.settings.show_json_import_modal = true;
+                                        cx.notify();
                                     }
-                                    Ok(Err(e)) => {
-                                        app.set_toast(format!("Reset failed: {e}"), true, cx)
-                                    }
+                                    Ok(Err(e)) => app.set_toast(
+                                        format!("Import analysis failed: {e}"),
+                                        true,
+                                        cx,
+                                    ),
                                     Err(e) => {
-                                        app.set_toast(format!("Reset task error: {e}"), true, cx)
+                                        app.set_toast(format!("Import task error: {e}"), true, cx)
                                     }
                                 });
                             })
                             .detach();
                         }),
                     )),
+            )
+            .child(div().w_full().h(px(1.0)).bg(c(BORDER_SUBTLE)))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_family(FONT_MONO)
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(c(TEXT_MUTED))
+                            .child("DANGER ZONE (AUTOMATICALLY CREATES A WAL BACKUP FIRST)"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .flex_wrap()
+                            .child(lab_button(
+                                "set-reset-prog",
+                                if reset_armed {
+                                    "Click Again to Confirm Progress Reset"
+                                } else {
+                                    "Reset Study Progress"
+                                },
+                                Some("trash"),
+                                BtnVariant::Danger,
+                                cx.listener(|this, _, _, cx| {
+                                    if !this.settings.reset_armed {
+                                        this.settings.reset_armed = true;
+                                        this.settings.reset_elo_armed = false;
+                                        this.settings.clear_all_armed = false;
+                                        cx.notify();
+                                        return;
+                                    }
+                                    this.settings.reset_armed = false;
+                                    let db = this.services.db.clone();
+                                    let db_p = this.services.config.resolve_db_path();
+                                    let rt = this.rt.clone();
+                                    this.set_toast(
+                                        "Backing up & resetting study progress...",
+                                        false,
+                                        cx,
+                                    );
+                                    cx.spawn(async move |entity, cx| {
+                                        let res = rt
+                                            .spawn(async move {
+                                                db.call(move |conn| {
+                                                    reset_progress(conn, Some(&db_p))
+                                                })
+                                                .await
+                                            })
+                                            .await;
+                                        let _ = entity.update(cx, |app, cx| match res {
+                                            Ok(Ok(())) => {
+                                                app.reload_library();
+                                                app.dashboard_refresh();
+                                                app.set_toast("Study progress reset", false, cx);
+                                            }
+                                            Ok(Err(e)) => app.set_toast(
+                                                format!("Reset failed: {e}"),
+                                                true,
+                                                cx,
+                                            ),
+                                            Err(e) => app.set_toast(
+                                                format!("Reset task error: {e}"),
+                                                true,
+                                                cx,
+                                            ),
+                                        });
+                                    })
+                                    .detach();
+                                }),
+                            ))
+                            .child(lab_button(
+                                "set-reset-elo",
+                                if self.settings.reset_elo_armed {
+                                    "Click Again to Confirm ELO Reset"
+                                } else {
+                                    "Reset Gauntlet ELO"
+                                },
+                                Some("refresh"),
+                                BtnVariant::Danger,
+                                cx.listener(|this, _, _, cx| {
+                                    if !this.settings.reset_elo_armed {
+                                        this.settings.reset_elo_armed = true;
+                                        this.settings.reset_armed = false;
+                                        this.settings.clear_all_armed = false;
+                                        cx.notify();
+                                        return;
+                                    }
+                                    this.settings.reset_elo_armed = false;
+                                    let db = this.services.db.clone();
+                                    let rt = this.rt.clone();
+                                    cx.spawn(async move |entity, cx| {
+                                        let res = rt
+                                            .spawn(async move {
+                                                db.call(|conn| reset_ratings(conn)).await
+                                            })
+                                            .await;
+                                        let _ = entity.update(cx, |app, cx| match res {
+                                            Ok(Ok(())) => {
+                                                app.dashboard_refresh();
+                                                app.set_toast(
+                                                    "Gauntlet ELO ratings reset to 500",
+                                                    false,
+                                                    cx,
+                                                );
+                                            }
+                                            Ok(Err(e)) => app.set_toast(
+                                                format!("ELO reset failed: {e}"),
+                                                true,
+                                                cx,
+                                            ),
+                                            Err(e) => app.set_toast(
+                                                format!("ELO reset task error: {e}"),
+                                                true,
+                                                cx,
+                                            ),
+                                        });
+                                    })
+                                    .detach();
+                                }),
+                            ))
+                            .child(lab_button(
+                                "set-clear-all-decks",
+                                if self.settings.clear_all_armed {
+                                    "Click Again to Wipe ALL Decks"
+                                } else {
+                                    "Clear All Decks"
+                                },
+                                Some("trash"),
+                                BtnVariant::Danger,
+                                cx.listener(|this, _, _, cx| {
+                                    if !this.settings.clear_all_armed {
+                                        this.settings.clear_all_armed = true;
+                                        this.settings.reset_armed = false;
+                                        this.settings.reset_elo_armed = false;
+                                        cx.notify();
+                                        return;
+                                    }
+                                    this.settings.clear_all_armed = false;
+                                    let db = this.services.db.clone();
+                                    let db_p = this.services.config.resolve_db_path();
+                                    let rt = this.rt.clone();
+                                    this.set_toast("Backing up & clearing all decks...", false, cx);
+                                    cx.spawn(async move |entity, cx| {
+                                        let res = rt
+                                            .spawn(async move {
+                                                db.call(move |conn| {
+                                                    clear_all_data(conn, Some(&db_p))
+                                                })
+                                                .await
+                                            })
+                                            .await;
+                                        let _ = entity.update(cx, |app, cx| match res {
+                                            Ok(Ok(())) => {
+                                                app.reload_library();
+                                                app.dashboard_refresh();
+                                                app.set_toast(
+                                                    "All decks & progress cleared (backup saved)",
+                                                    false,
+                                                    cx,
+                                                );
+                                            }
+                                            Ok(Err(e)) => app.set_toast(
+                                                format!("Clear failed: {e}"),
+                                                true,
+                                                cx,
+                                            ),
+                                            Err(e) => app.set_toast(
+                                                format!("Clear task error: {e}"),
+                                                true,
+                                                cx,
+                                            ),
+                                        });
+                                    })
+                                    .detach();
+                                }),
+                            )),
+                    ),
             );
 
         // 6. About & Updates
@@ -1841,17 +2257,36 @@ impl EcEngineApp {
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap(px(8.0))
+                .flex_wrap()
                 .child(
                     div()
-                        .text_xs()
-                        .font_family(FONT_MONO)
-                        .text_color(c(TEXT_SECONDARY))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
                         .child(
-                            self.settings
-                                .update_status
-                                .clone()
-                                .unwrap_or_else(|| "GitHub Releases updater ready".into()),
-                        ),
+                            div()
+                                .text_xs()
+                                .font_family(FONT_MONO)
+                                .text_color(c(TEXT_SECONDARY))
+                                .child(
+                                    self.settings
+                                        .update_status
+                                        .clone()
+                                        .unwrap_or_else(|| "GitHub Releases updater ready".into()),
+                                ),
+                        )
+                        .when_some(self.settings.update_release_url.clone(), |this, url| {
+                            this.child(lab_button(
+                                "set-open-release-url",
+                                "View Release",
+                                Some("external-link"),
+                                BtnVariant::Primary,
+                                cx.listener(move |_this, _, _, cx| {
+                                    cx.open_url(&url);
+                                }),
+                            ))
+                        }),
                 )
                 .child(lab_button(
                     "set-check-update",
@@ -1880,15 +2315,22 @@ impl EcEngineApp {
                                     Ok(UpdateCheckResult {
                                         update_available,
                                         latest_version,
+                                        release_url,
                                         error,
                                         ..
                                     }) => {
                                         if let Some(err) = error {
                                             app.settings.update_status =
                                                 Some(format!("Update check failed: {err}"));
+                                            app.settings.update_release_url = None;
                                         } else {
                                             let ver =
                                                 latest_version.unwrap_or_else(|| "latest".into());
+                                            app.settings.update_release_url = if update_available {
+                                                release_url
+                                            } else {
+                                                None
+                                            };
                                             app.settings.update_status = Some(if update_available {
                                                 format!("Update available: v{ver}")
                                             } else {
@@ -2091,7 +2533,7 @@ impl EcEngineApp {
         let active_subjects = self.config.active_subjects();
         let has_builtin_visible = active_subjects
             .iter()
-            .any(|s| matches!(s.as_str(), "MATH" | "GEAS" | "ELECS" | "EST"));
+            .any(|s| matches!(s.as_str(), "MATH" | "GEAS" | "ELECS" | "EST" | "ECT"));
         let mut subject_cards_grid = div().w_full().grid().grid_cols(2).gap(px(8.0));
         for (si, subj) in active_subjects.into_iter().enumerate() {
             let rgb = self.config.subject_color_rgb(&subj);
@@ -2105,6 +2547,7 @@ impl EcEngineApp {
                 "GEAS" => Some(&self.settings.subj_geas_input),
                 "ELECS" => Some(&self.settings.subj_elecs_input),
                 "EST" => Some(&self.settings.subj_est_input),
+                "ECT" => Some(&self.settings.subj_ect_input),
                 _ => None,
             };
             let subj_rm = subj.clone();
@@ -2456,6 +2899,10 @@ impl EcEngineApp {
                                         "EST".to_string(),
                                         this.settings.subj_est_input.read(cx).value().to_string(),
                                     );
+                                    map.insert(
+                                        "ECT".to_string(),
+                                        this.settings.subj_ect_input.read(cx).value().to_string(),
+                                    );
                                     match this.services.config.set_subject_labels(map) {
                                         Ok(updated) => {
                                             this.config = updated;
@@ -2488,6 +2935,7 @@ impl EcEngineApp {
                                         &this.settings.subj_geas_input,
                                         &this.settings.subj_elecs_input,
                                         &this.settings.subj_est_input,
+                                        &this.settings.subj_ect_input,
                                     ] {
                                         input.update(cx, |st, cx| st.set_value("", window, cx));
                                     }
@@ -2504,6 +2952,165 @@ impl EcEngineApp {
                         )),
                 ),
         )
+        .child({
+            // 2B. Editable Source Tags (per workspace profile, empty on fresh DB, auto-populated from loaded DB)
+            let mut tag_chips = div().flex().flex_wrap().items_center().gap(px(6.0));
+            if self.config.source_tags.is_empty() {
+                tag_chips = tag_chips.child(
+                    div()
+                        .text_xs()
+                        .font_family(FONT_MONO)
+                        .text_color(c(TEXT_MUTED))
+                        .child("No source tags yet — add tags below or click Scan DB Tags."),
+                );
+            } else {
+                for (ti, tag) in self.config.source_tags.iter().enumerate() {
+                    let tag_rm = tag.clone();
+                    tag_chips = tag_chips.child(
+                        div()
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .rounded(px(6.0))
+                            .bg(c(BG_SURFACE_ALT))
+                            .border_1()
+                            .border_color(c(BORDER_DEFAULT))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_family(FONT_MONO)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child(tag.clone()),
+                            )
+                            .child(
+                                div()
+                                    .id(("settings-rm-source-tag", ti))
+                                    .cursor_pointer()
+                                    .text_color(c(TEXT_MUTED))
+                                    .hover(|s| s.text_color(c(crate::theme::DANGER)))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Ok(updated) =
+                                            this.services.config.remove_source_tag(&tag_rm)
+                                        {
+                                            this.config = updated;
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child(icon("x", 11.0, c(TEXT_MUTED))),
+                            ),
+                    );
+                }
+            }
+
+            div()
+                .pt(px(10.0))
+                .border_t_1()
+                .border_color(c(BORDER_SUBTLE))
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_family(FONT_MONO)
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(c(TEXT_SECONDARY))
+                                .child("SOURCE TAGS"),
+                        )
+                        .child(lab_button(
+                            "settings-scan-db-tags",
+                            "Scan DB Tags",
+                            Some("refresh"),
+                            BtnVariant::Secondary,
+                            cx.listener(|this, _, _, cx| {
+                                match this
+                                    .services
+                                    .db
+                                    .call_blocking(|conn| list_distinct_deck_tags(conn))
+                                {
+                                    Ok(db_tags) => {
+                                        let count = db_tags.len();
+                                        if let Ok(updated) =
+                                            this.services.config.sync_source_tags_from_db(db_tags)
+                                        {
+                                            this.config = updated;
+                                            this.set_toast(
+                                                format!("Synced {count} source tag(s) from database"),
+                                                false,
+                                                cx,
+                                            );
+                                        }
+                                    }
+                                    Err(e) => {
+                                        this.set_toast(
+                                            format!("Failed to scan DB tags: {e}"),
+                                            true,
+                                            cx,
+                                        );
+                                    }
+                                }
+                            }),
+                        )),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(c(TEXT_MUTED))
+                        .child("Quick-select source tags shown in Add/Edit Deck and Filters. Auto-populated when loading an existing DB."),
+                )
+                .child(tag_chips)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(Input::new(&self.settings.new_source_tag_input).appearance(true)),
+                        )
+                        .child(lab_button(
+                            "settings-add-source-tag",
+                            "Add Tag",
+                            Some("plus"),
+                            BtnVariant::Secondary,
+                            cx.listener(|this, _, window, cx| {
+                                let raw = this
+                                    .settings
+                                    .new_source_tag_input
+                                    .read(cx)
+                                    .value()
+                                    .trim()
+                                    .to_string();
+                                if raw.is_empty() {
+                                    return;
+                                }
+                                match this.services.config.add_source_tag(&raw) {
+                                    Ok(updated) => {
+                                        this.config = updated;
+                                        this.settings
+                                            .new_source_tag_input
+                                            .update(cx, |st, cx| st.set_value("", window, cx));
+                                        this.sound.play(SoundCue::Flip);
+                                        cx.notify();
+                                    }
+                                    Err(e) => {
+                                        this.set_toast(format!("{e}"), true, cx);
+                                    }
+                                }
+                            }),
+                        )),
+                )
+        })
         .child(
             // 3. Visible Sidebar Tabs (2-Column Switch Grid)
             div()
@@ -2580,14 +3187,607 @@ impl EcEngineApp {
                                     .flex()
                                     .flex_col()
                                     .gap(px(16.0))
-                                    .child(experience_card)
+                                    .child(exam_card)
                                     .child(workspace_card)
                                     .child(groq_card)
-                                    .child(tts_card)
-                                    .child(exam_card)
                                     .child(storage_card)
+                                    .child(experience_card)
+                                    .child(tts_card)
                                     .child(update_card),
                             ),
+                    ),
+            )
+            .when(self.settings.show_json_export_modal, |this| {
+                this.child(self.render_json_export_modal(cx))
+            })
+            .when(self.settings.show_json_import_modal, |this| {
+                this.child(self.render_json_import_modal(cx))
+            })
+            .into_any_element()
+    }
+
+    fn render_json_export_modal(&self, cx: &mut Context<Self>) -> AnyElement {
+        let search = self
+            .settings
+            .export_search_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_lowercase();
+        let subj_filter = self.settings.export_subject_filter.clone();
+        let types = &self.settings.export_types;
+        let selected_ids = &self.settings.export_selected_ids;
+
+        let filtered: Vec<&DeckCatalogRow> = self
+            .settings
+            .export_catalog
+            .iter()
+            .filter(|r| {
+                let matches_subj = subj_filter
+                    .as_deref()
+                    .map(|sf| r.subject.eq_ignore_ascii_case(sf))
+                    .unwrap_or(true);
+                let matches_q = search.is_empty() || r.name.to_lowercase().contains(&search);
+                matches_subj && matches_q
+            })
+            .collect();
+
+        let type_options = [
+            ("flashcard", "Flashcards"),
+            ("concept", "Concepts"),
+            ("mcq", "MCQs"),
+            ("formula", "Formulas"),
+        ];
+        let mut type_row = div().flex().flex_wrap().items_center().gap(px(6.0));
+        for (tk, label) in type_options {
+            let active = types.contains(tk);
+            let tk_s = tk.to_string();
+            type_row = type_row.child(lab_button(
+                format!("exp-type-{tk}"),
+                label,
+                Some(if active { "check" } else { "plus" }),
+                if active {
+                    BtnVariant::Primary
+                } else {
+                    BtnVariant::Secondary
+                },
+                cx.listener(move |this, _, _, cx| {
+                    if this.settings.export_types.contains(&tk_s) {
+                        this.settings.export_types.remove(&tk_s);
+                    } else {
+                        this.settings.export_types.insert(tk_s.clone());
+                    }
+                    cx.notify();
+                }),
+            ));
+        }
+
+        let mut list = div()
+            .w_full()
+            .max_h(px(320.0))
+            .overflow_y_scrollbar()
+            .flex()
+            .flex_col()
+            .gap(px(6.0));
+        let mut total_selected_cards: i64 = 0;
+        for (idx, row) in filtered.iter().enumerate() {
+            let is_sel = selected_ids.contains(&row.id);
+            let matching_cards = (if types.contains("flashcard") { row.flashcard } else { 0 })
+                + (if types.contains("concept") { row.concept } else { 0 })
+                + (if types.contains("mcq") { row.mcq } else { 0 })
+                + (if types.contains("formula") { row.formula } else { 0 });
+            if is_sel {
+                total_selected_cards += matching_cards;
+            }
+            let row_id = row.id.clone();
+            list = list.child(
+                div()
+                    .id(("exp-deck-row", idx))
+                    .cursor_pointer()
+                    .px(px(10.0))
+                    .py(px(7.0))
+                    .rounded(px(7.0))
+                    .bg(if is_sel {
+                        c(ACCENT_TINT)
+                    } else {
+                        c(BG_SURFACE_ALT)
+                    })
+                    .border_1()
+                    .border_color(if is_sel {
+                        c(BORDER_ACCENT)
+                    } else {
+                        c(BORDER_SUBTLE)
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.settings.export_selected_ids.contains(&row_id) {
+                            this.settings.export_selected_ids.remove(&row_id);
+                        } else {
+                            this.settings.export_selected_ids.insert(row_id.clone());
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .min_w_0()
+                            .child(icon(
+                                if is_sel { "check" } else { "plus" },
+                                12.0,
+                                if is_sel { c(ACCENT) } else { c(TEXT_MUTED) },
+                            ))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .truncate()
+                                    .child(row.name.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_family(FONT_MONO)
+                            .text_color(c(TEXT_MUTED))
+                            .flex_shrink_0()
+                            .child(format!("{} · {matching_cards} cards", row.subject)),
+                    ),
+            );
+        }
+
+        let sel_count = selected_ids.len();
+        div()
+            .id("json-export-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(gpui::rgba(0x000000_B8))
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(px(24.0))
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(640.0))
+                    .p(px(18.0))
+                    .rounded(px(12.0))
+                    .bg(c(BG_SURFACE))
+                    .border_1()
+                    .border_color(c(BORDER_ACCENT))
+                    .shadow(subtle_card_shadows())
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child("Export JSON Deck Bundle"),
+                            )
+                            .child(lab_button(
+                                "exp-close",
+                                "Close",
+                                Some("x"),
+                                BtnVariant::Ghost,
+                                cx.listener(|this, _, _, cx| {
+                                    this.settings.show_json_export_modal = false;
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+                    .child(type_row)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .child(Input::new(&self.settings.export_search_input).appearance(true)),
+                            )
+                            .child(lab_button(
+                                "exp-sel-all",
+                                "Select All",
+                                None,
+                                BtnVariant::Secondary,
+                                cx.listener(|this, _, _, cx| {
+                                    this.settings.export_selected_ids = this
+                                        .settings
+                                        .export_catalog
+                                        .iter()
+                                        .map(|r| r.id.clone())
+                                        .collect();
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(lab_button(
+                                "exp-sel-none",
+                                "None",
+                                None,
+                                BtnVariant::Secondary,
+                                cx.listener(|this, _, _, cx| {
+                                    this.settings.export_selected_ids.clear();
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+                    .child(list)
+                    .child(
+                        div()
+                            .pt(px(8.0))
+                            .border_t_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_family(FONT_MONO)
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child(format!(
+                                        "{sel_count} deck(s) · {total_selected_cards} matching card(s)"
+                                    )),
+                            )
+                            .child(lab_button(
+                                "exp-save-json",
+                                "Save .json Bundle",
+                                Some("download"),
+                                BtnVariant::Primary,
+                                cx.listener(|this, _, _, cx| {
+                                    let ids: Vec<String> = this
+                                        .settings
+                                        .export_selected_ids
+                                        .iter()
+                                        .cloned()
+                                        .collect();
+                                    let types: Vec<String> =
+                                        this.settings.export_types.iter().cloned().collect();
+                                    if ids.is_empty() || types.is_empty() {
+                                        this.set_toast(
+                                            "Select at least one deck and card type",
+                                            true,
+                                            cx,
+                                        );
+                                        return;
+                                    }
+                                    let rx = cx.prompt_for_new_path(
+                                        &std::env::current_dir().unwrap_or_default(),
+                                        Some("ecengine-decks-export.json"),
+                                    );
+                                    let db = this.services.db.clone();
+                                    let rt = this.rt.clone();
+                                    cx.spawn(async move |entity, cx| {
+                                        let Some(dest) =
+                                            rx.await.ok().and_then(|r| r.ok()).flatten()
+                                        else {
+                                            return;
+                                        };
+                                        let res = rt
+                                            .spawn(async move {
+                                                let payload = db
+                                                    .call(move |conn| {
+                                                        build_deck_export(
+                                                            conn,
+                                                            Some(&ids),
+                                                            Some(&types),
+                                                        )
+                                                    })
+                                                    .await?;
+                                                let json = serde_json::to_string_pretty(&payload)
+                                                    .map_err(|e| {
+                                                    ecengine_core::CoreError::Other(e.to_string())
+                                                })?;
+                                                std::fs::write(&dest, json)?;
+                                                Ok::<(usize, usize), ecengine_core::CoreError>((
+                                                    payload.topics.len(),
+                                                    payload.cards.len(),
+                                                ))
+                                            })
+                                            .await;
+                                        let _ = entity.update(cx, |app, cx| match res {
+                                            Ok(Ok((t, c_cnt))) => {
+                                                app.settings.show_json_export_modal = false;
+                                                app.set_toast(
+                                                    format!(
+                                                        "Exported {t} deck(s) ({c_cnt} cards) to JSON"
+                                                    ),
+                                                    false,
+                                                    cx,
+                                                );
+                                            }
+                                            Ok(Err(e)) => app.set_toast(
+                                                format!("JSON export failed: {e}"),
+                                                true,
+                                                cx,
+                                            ),
+                                            Err(e) => app.set_toast(
+                                                format!("JSON export task error: {e}"),
+                                                true,
+                                                cx,
+                                            ),
+                                        });
+                                    })
+                                    .detach();
+                                }),
+                            )),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_json_import_modal(&self, cx: &mut Context<Self>) -> AnyElement {
+        let selected_ids = &self.settings.import_selected_ids;
+        let resolutions = &self.settings.import_resolutions;
+        let mut list = div()
+            .w_full()
+            .max_h(px(340.0))
+            .overflow_y_scrollbar()
+            .flex()
+            .flex_col()
+            .gap(px(6.0));
+
+        for (idx, row) in self.settings.import_analysis.iter().enumerate() {
+            let is_sel = selected_ids.contains(&row.id);
+            let row_id = row.id.clone();
+            let (status_label, status_col) = match row.status {
+                ImportStatus::New => ("NEW", c(ACCENT)),
+                ImportStatus::Identical => ("IDENTICAL", c(TEXT_MUTED)),
+                ImportStatus::Conflict => ("CONFLICT", c(crate::theme::WARN)),
+            };
+            let res_mode = resolutions
+                .get(&row.id)
+                .copied()
+                .unwrap_or(Resolution::Overwrite);
+            let row_id_res = row.id.clone();
+
+            list = list.child(
+                div()
+                    .px(px(10.0))
+                    .py(px(7.0))
+                    .rounded(px(7.0))
+                    .bg(if is_sel {
+                        c(ACCENT_TINT)
+                    } else {
+                        c(BG_SURFACE_ALT)
+                    })
+                    .border_1()
+                    .border_color(if is_sel {
+                        c(BORDER_ACCENT)
+                    } else {
+                        c(BORDER_SUBTLE)
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .id(("imp-deck-toggle", idx))
+                            .cursor_pointer()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if this.settings.import_selected_ids.contains(&row_id) {
+                                    this.settings.import_selected_ids.remove(&row_id);
+                                } else {
+                                    this.settings.import_selected_ids.insert(row_id.clone());
+                                }
+                                cx.notify();
+                            }))
+                            .child(icon(
+                                if is_sel { "check" } else { "plus" },
+                                12.0,
+                                if is_sel { c(ACCENT) } else { c(TEXT_MUTED) },
+                            ))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .truncate()
+                                    .child(row.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(9.5))
+                                    .font_family(FONT_MONO)
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(status_col)
+                                    .child(status_label),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .flex_shrink_0()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_family(FONT_MONO)
+                                    .text_color(c(TEXT_MUTED))
+                                    .child(format!("{} cards", row.total)),
+                            )
+                            .when(row.status == ImportStatus::Conflict, |this| {
+                                this.child(lab_button(
+                                    format!("imp-res-{idx}"),
+                                    match res_mode {
+                                        Resolution::Overwrite => "Overwrite",
+                                        Resolution::Copy => "Keep Copy",
+                                    },
+                                    None,
+                                    BtnVariant::Secondary,
+                                    cx.listener(move |this, _, _, cx| {
+                                        let cur = this
+                                            .settings
+                                            .import_resolutions
+                                            .get(&row_id_res)
+                                            .copied()
+                                            .unwrap_or(Resolution::Overwrite);
+                                        let next = match cur {
+                                            Resolution::Overwrite => Resolution::Copy,
+                                            Resolution::Copy => Resolution::Overwrite,
+                                        };
+                                        this.settings
+                                            .import_resolutions
+                                            .insert(row_id_res.clone(), next);
+                                        cx.notify();
+                                    }),
+                                ))
+                            }),
+                    ),
+            );
+        }
+
+        let sel_count = selected_ids.len();
+        div()
+            .id("json-import-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(gpui::rgba(0x000000_B8))
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(px(24.0))
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(660.0))
+                    .p(px(18.0))
+                    .rounded(px(12.0))
+                    .bg(c(BG_SURFACE))
+                    .border_1()
+                    .border_color(c(BORDER_ACCENT))
+                    .shadow(subtle_card_shadows())
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child("Import JSON Deck Bundle — Preview & Conflict Resolution"),
+                            )
+                            .child(lab_button(
+                                "imp-close",
+                                "Cancel",
+                                Some("x"),
+                                BtnVariant::Ghost,
+                                cx.listener(|this, _, _, cx| {
+                                    this.settings.show_json_import_modal = false;
+                                    this.settings.import_payload = None;
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+                    .child(list)
+                    .child(
+                        div()
+                            .pt(px(8.0))
+                            .border_t_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_family(FONT_MONO)
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child(format!("{sel_count} deck(s) selected to import")),
+                            )
+                            .child(lab_button(
+                                "imp-confirm",
+                                "Import Selected Decks",
+                                Some("upload"),
+                                BtnVariant::Primary,
+                                cx.listener(|this, _, _, cx| {
+                                    let Some(payload) = this.settings.import_payload.clone() else {
+                                        return;
+                                    };
+                                    let ids: Vec<String> = this
+                                        .settings
+                                        .import_selected_ids
+                                        .iter()
+                                        .cloned()
+                                        .collect();
+                                    if ids.is_empty() {
+                                        this.set_toast("Select at least one deck to import", true, cx);
+                                        return;
+                                    }
+                                    let resolutions = this.settings.import_resolutions.clone();
+                                    let db = this.services.db.clone();
+                                    let rt = this.rt.clone();
+                                    cx.spawn(async move |entity, cx| {
+                                        let res = rt
+                                            .spawn(async move {
+                                                db.call(move |conn| {
+                                                    import_decks(
+                                                        conn,
+                                                        &payload,
+                                                        Some(&ids),
+                                                        Some(&resolutions),
+                                                    )
+                                                })
+                                                .await
+                                            })
+                                            .await;
+                                        let _ = entity.update(cx, |app, cx| match res {
+                                            Ok(Ok((_msg, summary))) => {
+                                                app.settings.show_json_import_modal = false;
+                                                app.settings.import_payload = None;
+                                                app.reload_library();
+                                                app.dashboard_refresh();
+                                                app.set_toast(
+                                                    format!(
+                                                        "Imported {} · Overwrote {} · Copied {}",
+                                                        summary.imported,
+                                                        summary.overwritten,
+                                                        summary.copied
+                                                    ),
+                                                    false,
+                                                    cx,
+                                                );
+                                            }
+                                            Ok(Err(e)) => app.set_toast(
+                                                format!("JSON import failed: {e}"),
+                                                true,
+                                                cx,
+                                            ),
+                                            Err(e) => app.set_toast(
+                                                format!("JSON import task error: {e}"),
+                                                true,
+                                                cx,
+                                            ),
+                                        });
+                                    })
+                                    .detach();
+                                }),
+                            )),
                     ),
             )
             .into_any_element()

@@ -16,6 +16,7 @@ pub fn normalize_subject(raw: Option<&str>) -> String {
         "General Engineering & Applied Sciences" => "GEAS".to_string(),
         "Electronics Engineering" => "ELECS".to_string(),
         "Electronics Systems & Technologies" => "EST".to_string(),
+        "Electronics Technician" | "ECT" => "ECT".to_string(),
         other => other.to_string(),
     }
 }
@@ -26,6 +27,7 @@ pub fn code_to_full_subject(code: &str) -> Option<&'static str> {
         "GEAS" => Some("General Engineering & Applied Sciences"),
         "ELECS" => Some("Electronics Engineering"),
         "EST" => Some("Electronics Systems & Technologies"),
+        "ECT" => Some("ECT"),
         _ => None,
     }
 }
@@ -43,8 +45,36 @@ pub fn subject_aliases(full_or_code: &str) -> Vec<String> {
         "Electronics Systems & Technologies" | "EST" => {
             vec!["Electronics Systems & Technologies".into(), "EST".into()]
         }
+        "Electronics Technician" | "ECT" => vec!["ECT".into(), "Electronics Technician".into()],
         other => vec![other.to_string()],
     }
+}
+
+/// Scans `topics.tags` and `cards.tags` (JSON arrays) and returns sorted distinct non-empty tags.
+pub fn list_distinct_deck_tags(conn: &Connection) -> Result<Vec<String>> {
+    let mut seen: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    for sql in [
+        "SELECT tags FROM topics WHERE tags IS NOT NULL AND tags != '' AND tags != '[]'",
+        "SELECT tags FROM cards WHERE tags IS NOT NULL AND tags != '' AND tags != '[]'",
+    ] {
+        let Ok(mut stmt) = conn.prepare(sql) else {
+            continue;
+        };
+        if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+            for raw in rows.flatten() {
+                if let Ok(arr) = serde_json::from_str::<Vec<String>>(&raw) {
+                    for tag in arr {
+                        let t = tag.trim();
+                        if !t.is_empty() {
+                            seen.entry(t.to_ascii_uppercase())
+                                .or_insert_with(|| t.to_string());
+                        }
+                    }
+                }
+            }
+        };
+    }
+    Ok(seen.into_values().collect())
 }
 
 /// Deletes cards together with their progress and gauntlet flag/allow rows.

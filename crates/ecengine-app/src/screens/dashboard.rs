@@ -28,21 +28,14 @@ use crate::components::{
     ChartSeries,
 };
 use crate::theme::{
-    accent_glow_shadow, c, danger_glow_shadow, font_display, font_ui, subject_badge_colors,
-    subtle_card_shadows, ACCENT, ACCENT_TINT, BG_BUTTON_DARK, BG_SURFACE, BG_SURFACE_ALT,
-    BORDER_ACCENT, BORDER_DEFAULT, BORDER_SUBTLE, DANGER, DANGER_TINT, FONT_MONO, INFO, INFO_TINT,
-    SUBJ_ELECS, SUBJ_EST, SUBJ_GEAS, SUBJ_MATH, TEXT_MUTED, TEXT_ON_LIGHT, TEXT_PRIMARY,
-    TEXT_SECONDARY, WARN,
+    accent_glow_shadow, c, c_rgb, danger_glow_shadow, font_display, font_ui, subject_badge_colors,
+    subject_filter_active_colors_rgb, subtle_card_shadows, ACCENT, ACCENT_TINT, BG_BUTTON_DARK,
+    BG_SURFACE, BG_SURFACE_ALT, BORDER_ACCENT, BORDER_DEFAULT, BORDER_SUBTLE, DANGER, DANGER_TINT,
+    FONT_MONO, INFO, INFO_TINT, SUBJ_ELECS, SUBJ_EST, SUBJ_GEAS, SUBJ_MATH, TEXT_MUTED,
+    TEXT_ON_LIGHT, TEXT_PRIMARY, TEXT_SECONDARY, WARN,
 };
 
-const SUBJECTS: &[&str] = &["MATH", "GEAS", "ELECS", "EST"];
-const TREND_FILTERS: &[(&str, Option<&str>)] = &[
-    ("All", None),
-    ("MATH", Some("MATH")),
-    ("GEAS", Some("GEAS")),
-    ("ELECS", Some("ELECS")),
-    ("EST", Some("EST")),
-];
+
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChartTab {
@@ -169,7 +162,7 @@ fn render_subject_donut_chart(segments: Vec<(Hsla, f32)>, center_value: String) 
                 if sweep < 0.01 {
                     return;
                 }
-                let steps = ((sweep / 0.12).ceil() as usize).max(4);
+                let steps = ((sweep / 0.035).ceil() as usize).max(8);
                 let mut pb = PathBuilder::fill();
                 for i in 0..=steps {
                     let a = start_rad + sweep * (i as f32 / steps as f32);
@@ -203,7 +196,6 @@ fn render_subject_donut_chart(segments: Vec<(Hsla, f32)>, center_value: String) 
                 return;
             }
 
-            let gap_rad = 0.045f32;
             let mut cursor = -std::f32::consts::FRAC_PI_2;
             for (color, val) in &draw_segments {
                 if *val <= 0.0 {
@@ -211,18 +203,19 @@ fn render_subject_donut_chart(segments: Vec<(Hsla, f32)>, center_value: String) 
                 }
                 let frac = (*val / total).clamp(0.0, 1.0);
                 let sweep = frac * std::f32::consts::TAU;
-                let a0 = cursor + gap_rad * 0.5;
-                let a1 = cursor + (sweep - gap_rad * 0.5).max(0.02);
+                // Continuous full circle with zero disconnect gaps (tiny overlap avoids hairline seams).
+                let a0 = cursor;
+                let a1 = (cursor + sweep + 0.004).min(cursor + std::f32::consts::TAU);
                 paint_ring_arc(window, a0, a1, *color);
                 cursor += sweep;
             }
         },
     )
-    .size(px(92.0));
+    .size(px(96.0));
 
     div()
         .relative()
-        .size(px(92.0))
+        .size(px(96.0))
         .flex_shrink_0()
         .flex()
         .items_center()
@@ -255,13 +248,15 @@ fn render_subject_donut_chart(segments: Vec<(Hsla, f32)>, center_value: String) 
         )
 }
 
-fn normalize_subject_code(raw: &str) -> &'static str {
+fn normalize_subject_code(raw: &str) -> String {
     match raw.trim() {
-        "MATH" | "Mathematics" => "MATH",
-        "GEAS" | "General Engineering & Applied Sciences" => "GEAS",
-        "ELECS" | "Electronics Engineering" => "ELECS",
-        "EST" | "Electronics Systems & Technologies" => "EST",
-        _ => "MATH",
+        "MATH" | "Mathematics" => "MATH".to_string(),
+        "GEAS" | "General Engineering & Applied Sciences" => "GEAS".to_string(),
+        "ELECS" | "Electronics Engineering" => "ELECS".to_string(),
+        "EST" | "Electronics Systems & Technologies" => "EST".to_string(),
+        "ECT" | "Electronics Technician" => "ECT".to_string(),
+        other if !other.is_empty() => other.to_string(),
+        _ => "MATH".to_string(),
     }
 }
 
@@ -1049,7 +1044,7 @@ impl EcEngineApp {
         let preboard_date = parse_naive_date(self.config.preboard_date.as_deref());
         let streak = compute_study_streak(&d.stats.dates, &d.activity_history);
 
-        let mut breakdown_map: HashMap<&'static str, i64> = HashMap::new();
+        let mut breakdown_map: HashMap<String, i64> = HashMap::new();
         for row in &d.subject_breakdown {
             *breakdown_map
                 .entry(normalize_subject_code(&row.subject))
@@ -1057,12 +1052,12 @@ impl EcEngineApp {
         }
         let _total_decks_sum: i64 = breakdown_map.values().sum::<i64>().max(1);
 
-        let mut progress_map: HashMap<&'static str, Option<f64>> = HashMap::new();
+        let mut progress_map: HashMap<String, Option<f64>> = HashMap::new();
         for row in &d.subject_progress {
             progress_map.insert(normalize_subject_code(&row.subject), row.accuracy);
         }
 
-        let mut rating_map: HashMap<&'static str, &GauntletRatingRow> = HashMap::new();
+        let mut rating_map: HashMap<String, &GauntletRatingRow> = HashMap::new();
         for row in &d.ratings {
             rating_map.insert(normalize_subject_code(&row.subject), row);
         }
@@ -1233,48 +1228,81 @@ impl EcEngineApp {
             )
             .child(countdown_inline);
 
+        let active_subjects = self.config.active_subjects();
+
         // ── ROW 1 (Left 320px: Compact Donut + 7-Day Schedule | Right: Activity Heatmap) ──
-        // 1A. Subject Distribution (Compact 92px Donut + Clean 2x2 Subject Counts)
+        // 1A. Subject Distribution (Seamless 96px Donut + Single-Column Tabular Legend)
         let _ = &rating_map;
+        let total_decks_for_pct = breakdown_map.values().sum::<i64>().max(1) as f64;
         let mut donut_segments: Vec<(Hsla, f32)> = Vec::new();
-        let mut subject_grid = div().flex_1().min_w_0().grid().grid_cols(2).gap(px(6.0));
-        for &code in SUBJECTS {
-            let (fg, _bg, _border) = subject_badge_colors(code);
-            let deck_count = breakdown_map.get(code).copied().unwrap_or(0);
+        let mut subject_legend = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .justify_center()
+            .gap(px(5.0));
+        for code in &active_subjects {
+            let color_rgb = self.config.subject_color_rgb(code);
+            let fg = c_rgb(color_rgb);
+            let display_label = self.config.subject_label(code);
+            let deck_count = breakdown_map.get(code.as_str()).copied().unwrap_or(0);
+            let share_pct = (deck_count as f64 / total_decks_for_pct * 100.0).round() as i64;
             donut_segments.push((fg, deck_count as f32));
-            subject_grid = subject_grid.child(
+            subject_legend = subject_legend.child(
                 div()
-                    .px(px(7.0))
-                    .py(px(5.0))
-                    .rounded(px(6.0))
-                    .bg(c(BG_BUTTON_DARK))
-                    .border_1()
-                    .border_color(c(BORDER_SUBTLE))
+                    .w_full()
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .rounded(px(5.0))
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(4.0))
+                    .gap(px(8.0))
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(5.0))
-                            .child(div().size(px(6.0)).rounded_full().bg(fg))
+                            .gap(px(7.0))
+                            .min_w_0()
+                            .child(div().size(px(7.0)).flex_shrink_0().rounded_full().bg(fg))
                             .child(
                                 div()
-                                    .text_size(px(10.0))
+                                    .text_size(px(11.0))
                                     .font_family(FONT_MONO)
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(fg)
-                                    .child(code),
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(if deck_count > 0 {
+                                        c(TEXT_PRIMARY)
+                                    } else {
+                                        c(TEXT_MUTED)
+                                    })
+                                    .truncate()
+                                    .child(display_label),
                             ),
                     )
                     .child(
                         div()
-                            .text_size(px(10.5))
-                            .font_family(FONT_MONO)
-                            .text_color(c(TEXT_PRIMARY))
-                            .child(format!("{deck_count}")),
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .flex_shrink_0()
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .font_family(FONT_MONO)
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(if deck_count > 0 { fg } else { c(TEXT_MUTED) })
+                                    .child(format!("{deck_count}")),
+                            )
+                            .child(
+                                div()
+                                    .w(px(30.0))
+                                    .text_right()
+                                    .text_size(px(10.0))
+                                    .font_family(FONT_MONO)
+                                    .text_color(c(TEXT_MUTED))
+                                    .child(format!("{share_pct}%")),
+                            ),
                     ),
             );
         }
@@ -1286,12 +1314,12 @@ impl EcEngineApp {
                     .w_full()
                     .flex()
                     .items_center()
-                    .gap(px(12.0))
+                    .gap(px(14.0))
                     .child(render_subject_donut_chart(
                         donut_segments,
                         d.global.total_decks.to_string(),
                     ))
-                    .child(subject_grid),
+                    .child(subject_legend),
             );
 
         // 1B. Compact 7-Day SM-2 Flashcard Schedule
@@ -1878,22 +1906,28 @@ impl EcEngineApp {
             ));
 
         let mut subject_pills = div().flex().items_center().flex_wrap().gap(px(3.0));
-        for (idx, &(label, filter_val)) in TREND_FILTERS.iter().enumerate() {
-            let is_active = match (filter_val, d.trend_subject.as_deref()) {
+        let mut trend_filters: Vec<(String, Option<String>)> = vec![("All".to_string(), None)];
+        for code in &active_subjects {
+            trend_filters.push((code.clone(), Some(code.clone())));
+        }
+        for (idx, (label, filter_val)) in trend_filters.into_iter().enumerate() {
+            let is_active = match (filter_val.as_deref(), d.trend_subject.as_deref()) {
                 (None, None) => true,
-                (Some(a), Some(b)) => a == b,
+                (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
                 _ => false,
             };
             let display_label = if filter_val.is_none() {
-                label.to_string()
+                label.clone()
             } else {
-                self.config.subject_label(label)
+                self.config.subject_label(&label)
             };
-            let color_rgb = filter_val.map(|code| self.config.subject_color_rgb(code));
-            let next_val = filter_val.map(|s| s.to_string());
+            let color_rgb = filter_val
+                .as_deref()
+                .map(|code| self.config.subject_color_rgb(code));
+            let next_val = filter_val.clone();
             subject_pills = subject_pills.child(subject_filter_pill(
                 ("dash-trend", idx),
-                label,
+                &label,
                 display_label,
                 color_rgb,
                 is_active,
@@ -2159,12 +2193,14 @@ impl EcEngineApp {
 
         if d.chart_tab == ChartTab::GauntletElo {
             let mut pills = div().flex().flex_wrap().items_center().gap(px(8.0));
-            for &code in SUBJECTS {
-                let (fg, bg, border) = subject_badge_colors(code);
+            for code in &active_subjects {
+                let color_rgb = self.config.subject_color_rgb(code);
+                let (bg, fg, border, _) = subject_filter_active_colors_rgb(color_rgb);
+                let display_label = self.config.subject_label(code);
                 let val_text = rating_map
-                    .get(code)
+                    .get(code.as_str())
                     .map(|r| format!("{:.0}", r.rating))
-                    .unwrap_or_else(|| "--".to_string());
+                    .unwrap_or_else(|| "500".to_string());
                 pills = pills.child(
                     div()
                         .px(px(7.0))
@@ -2182,7 +2218,7 @@ impl EcEngineApp {
                                 .font_family(FONT_MONO)
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(fg)
-                                .child(code),
+                                .child(display_label),
                         )
                         .child(
                             div()
@@ -2263,10 +2299,11 @@ impl EcEngineApp {
         };
 
         let mut mastery_bars = div().flex().flex_col().gap(px(8.0)).w_full().min_w_0();
-        for &code in SUBJECTS {
-            let (fg, _bg, _border) = subject_badge_colors(code);
+        for code in &active_subjects {
+            let fg = c_rgb(self.config.subject_color_rgb(code));
+            let display_label = self.config.subject_label(code);
             let pct = progress_map
-                .get(code)
+                .get(code.as_str())
                 .copied()
                 .flatten()
                 .map(|a| (a * 100.0).clamp(0.0, 100.0))
@@ -2284,7 +2321,7 @@ impl EcEngineApp {
                             .justify_between()
                             .text_size(px(10.0))
                             .font_family(FONT_MONO)
-                            .child(div().text_color(c(TEXT_SECONDARY)).child(code))
+                            .child(div().text_color(c(TEXT_SECONDARY)).child(display_label))
                             .child(
                                 div()
                                     .font_weight(FontWeight::BOLD)
@@ -2701,7 +2738,7 @@ impl EcEngineApp {
                     .topic_subject
                     .as_deref()
                     .map(normalize_subject_code)
-                    .unwrap_or("MATH");
+                    .unwrap_or_else(|| "MATH".to_string());
                 let mode_str = s.mode.as_deref().unwrap_or("learn").to_uppercase();
                 let is_test = mode_str == "TEST";
                 let pct = if s.total > 0 {
@@ -2769,7 +2806,7 @@ impl EcEngineApp {
                                 .flex_shrink_0()
                                 .flex()
                                 .items_center()
-                                .child(subject_badge(subj_code)),
+                                .child(subject_badge(&subj_code)),
                         )
                         .child(
                             div()

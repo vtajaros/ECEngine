@@ -143,7 +143,7 @@ impl EcEngineApp {
         let looksfam = LooksFamState::new(window, cx);
         let flashcards = FlashcardsState::new(window, cx, ui_state.flashcards_include_mcq);
         let gauntlet = GauntletState::new();
-        let analytics = AnalyticsState::new();
+        let analytics = AnalyticsState::new(window, cx);
         let tos = TosState::new(window, cx);
         let editor = EditorState::new(window, cx);
         let settings = SettingsState::new(&services, &config, &ui_state, window, cx);
@@ -189,9 +189,61 @@ impl EcEngineApp {
             backdrop_view,
         };
         crate::theme::apply_font_preset(cx, app.ui_state.use_electron_fonts);
+        crate::components::set_math_display_prefs(
+            app.config.effective_katex_scale(),
+            app.config.effective_katex_bold(),
+        );
+        if !app.config.source_tags_initialized {
+            if let Ok(db_tags) = app
+                .services
+                .db
+                .call_blocking(|conn| ecengine_core::db::list_distinct_deck_tags(conn))
+            {
+                if let Ok(updated) = app
+                    .services
+                    .config
+                    .seed_source_tags_if_uninitialized(db_tags)
+                {
+                    app.config = updated;
+                }
+            }
+        }
         app.reload_library();
         app.dashboard_refresh();
         app.editor_mark_clean(cx);
+        // Startup auto-update check (respects config.auto_check_updates, off UI thread)
+        if app.config.auto_check_updates.unwrap_or(true) {
+            let rt = app.rt.clone();
+            let current = env!("CARGO_PKG_VERSION").to_string();
+            cx.spawn(async move |entity, cx| {
+                let res = rt
+                    .spawn(async move {
+                        ecengine_core::updater::check_for_update(&current, false).await
+                    })
+                    .await;
+                let _ = entity.update(cx, |app, cx| {
+                    if let Ok(info) = res {
+                        if info.error.is_none() {
+                            let ver = info.latest_version.unwrap_or_else(|| "latest".into());
+                            app.settings.update_release_url = info.release_url;
+                            if info.update_available {
+                                app.settings.update_status =
+                                    Some(format!("Update available: v{ver}"));
+                                app.set_toast(
+                                    format!("Update available: v{ver} (see Settings → Updates)"),
+                                    false,
+                                    cx,
+                                );
+                            } else {
+                                app.settings.update_status = Some(format!("Up to date (v{ver})"));
+                            }
+                            cx.notify();
+                        }
+                    }
+                });
+            })
+            .detach();
+        }
         // Load available OS TTS voices off the UI thread so startup never blocks
         {
             let rt = app.rt.clone();

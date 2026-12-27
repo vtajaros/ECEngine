@@ -1385,9 +1385,9 @@ impl EcEngineApp {
                                 div()
                                     .font_family(font_ui())
                                     .text_xs()
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(c(ACCENT))
-                                    .child("OVERALL READINESS"),
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child("Overall Readiness"),
                             )
                             .child(
                                 div()
@@ -1409,9 +1409,9 @@ impl EcEngineApp {
                             )
                             .child(
                                 div()
-                                    .font_family(font_display())
+                                    .font_family(FONT_MONO)
                                     .text_base()
-                                    .font_weight(FontWeight::BOLD)
+                                    .font_weight(FontWeight::NORMAL)
                                     .text_color(c(ACCENT))
                                     .child(format!("{:.1}%", overall_pct)),
                             ),

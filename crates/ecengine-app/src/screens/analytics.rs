@@ -25,24 +25,25 @@ use ecengine_core::stats::{
 };
 use ecengine_core::tos::{subtopic_id, total_subtopic_count, TosTopic, TOS_DATA};
 use gpui::{
-    div, prelude::FluentBuilder, px, relative, rgba, AnyElement, Context, FontWeight, Hsla,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled,
+    div, prelude::FluentBuilder, px, relative, rgba, AnyElement, AppContext, Context, Entity,
+    FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Window,
 };
+use gpui_component::input::{Input, InputState};
 use gpui_component::scroll::ScrollableElement;
 
 use crate::app::{EcEngineApp, NavTab};
 use crate::components::{icon, lab_button, render_multi_line_chart, subject_badge, BtnVariant, ChartSeries};
 use crate::theme::{
-    accent_glow_shadow, c, font_ui, subject_badge_colors, subtle_card_shadows, ACCENT,
+    accent_glow_shadow, c, c_rgb, font_ui, subject_badge_colors, subtle_card_shadows, ACCENT,
     ACCENT_TINT, ACCENT_TINT_HOVER, BG_BUTTON_DARK, BG_SURFACE, BG_SURFACE_ALT,
     BG_SURFACE_HOVER, BORDER_ACCENT, BORDER_DEFAULT, BORDER_SUBTLE, DANGER, DANGER_BORDER,
     DANGER_TINT, FONT_MONO, INFO, MCQ_CORRECT_BG, SUBJ_ELECS, SUBJ_EST, SUBJ_GEAS, SUBJ_MATH,
     TEXT_MUTED, TEXT_ON_LIGHT, TEXT_PRIMARY, TEXT_SECONDARY, WARN,
 };
 
-const SUBJECTS: [&str; 4] = ["MATH", "GEAS", "ELECS", "EST"];
-const FILTER_OPTIONS: [&str; 5] = ["ALL", "MATH", "GEAS", "ELECS", "EST"];
+const SUBJECTS: [&str; 5] = ["MATH", "GEAS", "ELECS", "EST", "ECT"];
+const FILTER_OPTIONS: [&str; 6] = ["ALL", "MATH", "GEAS", "ELECS", "EST", "ECT"];
 const INSPECTOR_TYPES: [&str; 5] = ["ALL", "MCQ", "FLASHCARD", "FORMULA", "CONCEPT"];
 const CHOICE_LETTERS: [&str; 4] = ["A", "B", "C", "D"];
 
@@ -77,16 +78,18 @@ pub struct AnalyticsState {
     pub inspector_open: bool,
     pub inspector_subject: String,
     pub inspector_type_filter: String,
-}
-
-impl Default for AnalyticsState {
-    fn default() -> Self {
-        Self::new()
-    }
+    pub tos_search_input: Entity<InputState>,
+    pub inspector_search_input: Entity<InputState>,
 }
 
 impl AnalyticsState {
-    pub fn new() -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<EcEngineApp>) -> Self {
+        let tos_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Search PRC ToS topics or subtopics...")
+        });
+        let inspector_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Filter cards in this topic...")
+        });
         Self {
             tab: AnalyticsTab::TosMatrix,
             subject_filter: "ALL".to_string(),
@@ -111,6 +114,8 @@ impl AnalyticsState {
             inspector_open: false,
             inspector_subject: String::new(),
             inspector_type_filter: "ALL".to_string(),
+            tos_search_input,
+            inspector_search_input,
         }
     }
 }
@@ -929,10 +934,24 @@ impl EcEngineApp {
                     ),
             );
         }
-        filter_row = filter_row.child(pills).child(mini_cov);
+        filter_row = filter_row
+            .child(pills)
+            .child(
+                div()
+                    .w(px(240.0))
+                    .child(Input::new(&self.analytics.tos_search_input).appearance(true)),
+            )
+            .child(mini_cov);
 
-        // Collect visible parent topics according to subject filter
+        // Collect visible parent topics according to subject filter + search query
         let active_filter = self.analytics.subject_filter.as_str();
+        let tos_query = self
+            .analytics
+            .tos_search_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_lowercase();
         let visible_topics: Vec<(&'static str, &'static str, &'static TosTopic, i64)> = TOS_DATA
             .iter()
             .filter(|subj| active_filter == "ALL" || subj.code == active_filter)
@@ -943,12 +962,26 @@ impl EcEngineApp {
                     .as_ref()
                     .and_then(|m| m.by_subject.get(subj.code))
                     .map(|s| &s.counts_by_tos_id);
-                subj.topics.iter().map(move |topic| {
-                    let cnt = counts
-                        .map(|c| parent_topic_card_count(c, subj.code, topic))
-                        .unwrap_or(0);
-                    (subj.code, subj.label, topic, cnt)
-                })
+                let q = tos_query.clone();
+                subj.topics
+                    .iter()
+                    .filter(move |topic| {
+                        if q.is_empty() {
+                            return true;
+                        }
+                        topic.name.to_lowercase().contains(&q)
+                            || topic.id.to_lowercase().contains(&q)
+                            || topic
+                                .subtopics
+                                .iter()
+                                .any(|st| st.to_lowercase().contains(&q))
+                    })
+                    .map(move |topic| {
+                        let cnt = counts
+                            .map(|c| parent_topic_card_count(c, subj.code, topic))
+                            .unwrap_or(0);
+                        (subj.code, subj.label, topic, cnt)
+                    })
             })
             .collect();
 
@@ -1474,13 +1507,29 @@ impl EcEngineApp {
         let total = self.analytics.inspected_total;
         let loaded_len = self.analytics.inspected_cards.len();
         let active_type = self.analytics.inspector_type_filter.as_str();
+        let inspector_query = self
+            .analytics
+            .inspector_search_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_lowercase();
 
         let filtered_cards: Vec<&CardByTosTopicItem> = self
             .analytics
             .inspected_cards
             .iter()
             .filter(|card| {
-                active_type == "ALL" || card.card_type.eq_ignore_ascii_case(active_type)
+                let matches_type =
+                    active_type == "ALL" || card.card_type.eq_ignore_ascii_case(active_type);
+                let matches_q = inspector_query.is_empty()
+                    || card.preview.to_lowercase().contains(&inspector_query)
+                    || card.deck_name.to_lowercase().contains(&inspector_query)
+                    || card
+                        .tags
+                        .iter()
+                        .any(|t| t.to_lowercase().contains(&inspector_query));
+                matches_type && matches_q
             })
             .collect();
 
@@ -1909,6 +1958,14 @@ impl EcEngineApp {
                                 .justify_between()
                                 .gap(px(10.0))
                                 .child(type_chips)
+                                .child(
+                                    div()
+                                        .w(px(220.0))
+                                        .child(
+                                            Input::new(&self.analytics.inspector_search_input)
+                                                .appearance(true),
+                                        ),
+                                )
                                 .child(lab_button(
                                     "tos-inspector-close-btn",
                                     "Close",
@@ -2295,7 +2352,7 @@ impl EcEngineApp {
             .bg(c(BG_BUTTON_DARK))
             .border_1()
             .border_color(c(BORDER_SUBTLE));
-        for opt in ["ALL", "OVERALL", "MATH", "GEAS", "ELECS", "EST"] {
+        for opt in ["ALL", "OVERALL", "MATH", "GEAS", "ELECS", "EST", "ECT"] {
             let active = elo_filter == opt;
             let opt_s = opt.to_string();
             elo_filter_bar = elo_filter_bar.child(
@@ -3420,6 +3477,367 @@ impl EcEngineApp {
             ),
         };
 
+        // ── 5. One-Way ANOVA — Question Length Across Subjects ──────────────────
+        let anova_section = {
+            let mut groups: HashMap<String, Vec<f64>> = HashMap::new();
+            for item in &self.analytics.question_lengths {
+                if item.qlen > 0 {
+                    groups
+                        .entry(item.subject.clone())
+                        .or_default()
+                        .push(item.qlen as f64);
+                }
+            }
+            let active_subjects = self.config.active_subjects();
+            let mut group_stats: Vec<(String, usize, f64)> = Vec::new();
+            let mut grand_sum = 0.0f64;
+            let mut grand_n = 0usize;
+            for sub in &active_subjects {
+                let vals = groups.get(sub).map(Vec::as_slice).unwrap_or(&[]);
+                let n = vals.len();
+                let mean = if n > 0 {
+                    vals.iter().sum::<f64>() / n as f64
+                } else {
+                    0.0
+                };
+                grand_sum += vals.iter().sum::<f64>();
+                grand_n += n;
+                group_stats.push((sub.clone(), n, mean));
+            }
+            let non_empty: Vec<&(String, usize, f64)> =
+                group_stats.iter().filter(|(_, n, _)| *n > 0).collect();
+            let k = non_empty.len();
+            let grand_mean = if grand_n > 0 {
+                grand_sum / grand_n as f64
+            } else {
+                0.0
+            };
+            let mut ss_between = 0.0f64;
+            let mut ss_within = 0.0f64;
+            for (sub, n, mean) in &non_empty {
+                ss_between += (*n as f64) * (*mean - grand_mean).powi(2);
+                if let Some(vals) = groups.get(sub) {
+                    for &v in vals {
+                        ss_within += (v - *mean).powi(2);
+                    }
+                }
+            }
+            let df_between = k.saturating_sub(1);
+            let df_within = grand_n.saturating_sub(k);
+            let f_stat = if df_between > 0 && df_within > 0 && ss_within > 0.0 {
+                (ss_between / df_between as f64) / (ss_within / df_within as f64)
+            } else {
+                0.0
+            };
+            let eta_sq = if (ss_between + ss_within) > 0.0 {
+                ss_between / (ss_between + ss_within)
+            } else {
+                0.0
+            };
+            let max_mean = group_stats
+                .iter()
+                .map(|(_, _, m)| *m)
+                .fold(1.0f64, f64::max);
+
+            let mut bars = div().w_full().flex().flex_col().gap(px(6.0));
+            for (sub, n, mean) in &group_stats {
+                let col = c_rgb(self.config.subject_color_rgb(sub));
+                let frac = (*mean / max_mean).clamp(0.0, 1.0) as f32;
+                bars = bars.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .w(px(56.0))
+                                .text_xs()
+                                .font_family(FONT_MONO)
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(col)
+                                .truncate()
+                                .child(self.config.subject_label(sub)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .h(px(7.0))
+                                .rounded_full()
+                                .bg(c(BG_BUTTON_DARK))
+                                .overflow_hidden()
+                                .child(div().h_full().w(relative(frac)).bg(col).rounded_full()),
+                        )
+                        .child(
+                            div()
+                                .w(px(110.0))
+                                .text_xs()
+                                .font_family(FONT_MONO)
+                                .text_color(c(TEXT_SECONDARY))
+                                .child(if *n > 0 {
+                                    format!("{mean:.0} ch (n={n})")
+                                } else {
+                                    "0 cards".to_string()
+                                }),
+                        ),
+                );
+            }
+
+            section_card(
+                "One-Way ANOVA — Question Length by Subject",
+                "bar-chart",
+                Some(format!("F({df_between},{df_within}) = {f_stat:.2} · η² = {eta_sq:.3}")),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .font_family(FONT_MONO)
+                    .text_color(c(TEXT_MUTED))
+                    .child(format!(
+                        "Grand mean: {grand_mean:.1} chars across {grand_n} MCQs ({k} active subject groups)"
+                    )),
+            )
+            .child(bars)
+        };
+
+        // ── 6. Subject × Answer Position Chi-Square Contingency Table ───────────
+        let contingency_section = {
+            let active_subjects = self.config.active_subjects();
+            let mut mat: HashMap<String, [i64; 4]> = HashMap::new();
+            for item in &self.analytics.answer_positions_by_subject {
+                if let Some(pos) = item.position {
+                    if (0..=3).contains(&pos) {
+                        mat.entry(item.subject.clone()).or_insert([0; 4])[pos as usize] +=
+                            item.count;
+                    }
+                }
+            }
+            let mut col_totals = [0i64; 4];
+            let mut row_totals: Vec<(String, [i64; 4], i64)> = Vec::new();
+            let mut grand_total = 0i64;
+            for sub in &active_subjects {
+                let counts = mat.get(sub).copied().unwrap_or([0; 4]);
+                let rtot: i64 = counts.iter().sum();
+                for (i, &cnt) in counts.iter().enumerate() {
+                    col_totals[i] += cnt;
+                }
+                grand_total += rtot;
+                row_totals.push((sub.clone(), counts, rtot));
+            }
+            let mut chi2 = 0.0f64;
+            let mut non_empty_rows = 0usize;
+            if grand_total > 0 {
+                for (_, counts, rtot) in &row_totals {
+                    if *rtot == 0 {
+                        continue;
+                    }
+                    non_empty_rows += 1;
+                    for (j, &obs) in counts.iter().enumerate() {
+                        let exp = (*rtot as f64) * (col_totals[j] as f64) / (grand_total as f64);
+                        if exp > 0.0 {
+                            chi2 += (obs as f64 - exp).powi(2) / exp;
+                        }
+                    }
+                }
+            }
+            let df = non_empty_rows.saturating_sub(1) * 3;
+            let min_dim = non_empty_rows.min(4).saturating_sub(1);
+            let cramers_v = if grand_total > 0 && min_dim > 0 {
+                (chi2 / (grand_total as f64 * min_dim as f64)).sqrt()
+            } else {
+                0.0
+            };
+
+            let mut table = div().w_full().flex().flex_col().gap(px(5.0)).child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .text_size(px(10.0))
+                    .font_family(FONT_MONO)
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(c(TEXT_MUTED))
+                    .child(div().w(px(64.0)).child("SUBJ"))
+                    .child(div().flex_1().text_center().child("A"))
+                    .child(div().flex_1().text_center().child("B"))
+                    .child(div().flex_1().text_center().child("C"))
+                    .child(div().flex_1().text_center().child("D"))
+                    .child(div().w(px(48.0)).text_right().child("TOTAL")),
+            );
+            for (sub, counts, rtot) in &row_totals {
+                let col = c_rgb(self.config.subject_color_rgb(sub));
+                let mut row = div()
+                    .w_full()
+                    .px(px(6.0))
+                    .py(px(4.0))
+                    .rounded(px(5.0))
+                    .bg(c(BG_BUTTON_DARK))
+                    .flex()
+                    .items_center()
+                    .text_xs()
+                    .font_family(FONT_MONO)
+                    .child(
+                        div()
+                            .w(px(58.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(col)
+                            .truncate()
+                            .child(self.config.subject_label(sub)),
+                    );
+                for &cnt in counts {
+                    let pct = if *rtot > 0 {
+                        (cnt as f64 / *rtot as f64) * 100.0
+                    } else {
+                        0.0
+                    };
+                    row = row.child(
+                        div()
+                            .flex_1()
+                            .text_center()
+                            .text_color(if *rtot > 0 && (pct - 25.0).abs() > 8.0 {
+                                c(WARN)
+                            } else {
+                                c(TEXT_SECONDARY)
+                            })
+                            .child(if *rtot > 0 {
+                                format!("{pct:.0}%")
+                            } else {
+                                "—".to_string()
+                            }),
+                    );
+                }
+                row = row.child(
+                    div()
+                        .w(px(48.0))
+                        .text_right()
+                        .text_color(c(TEXT_MUTED))
+                        .child(format!("{rtot}")),
+                );
+                table = table.child(row);
+            }
+
+            section_card(
+                "Subject × Answer Position Chi-Square Test",
+                "target",
+                Some(format!("χ²({df}) = {chi2:.2} · Cramér's V = {cramers_v:.3}")),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .font_family(FONT_MONO)
+                    .text_color(c(TEXT_MUTED))
+                    .child("Tests whether correct-choice distribution (A/B/C/D) is independent of subject."),
+            )
+            .child(table)
+        };
+
+        // ── 7. Question Length Z-Score Outlier Analysis ─────────────────────────
+        let zscore_section = {
+            let lengths: Vec<f64> = self
+                .analytics
+                .question_lengths
+                .iter()
+                .filter(|i| i.qlen > 0)
+                .map(|i| i.qlen as f64)
+                .collect();
+            let n = lengths.len();
+            let mean = if n > 0 {
+                lengths.iter().sum::<f64>() / n as f64
+            } else {
+                0.0
+            };
+            let std_dev = if n > 1 {
+                let var = lengths.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (n - 1) as f64;
+                var.sqrt()
+            } else {
+                0.0
+            };
+            let mut z2 = 0usize;
+            let mut z3 = 0usize;
+            let mut max_z = 0.0f64;
+            let mut subj_outliers: HashMap<String, (usize, usize)> = HashMap::new();
+            if std_dev > 0.0 {
+                for item in &self.analytics.question_lengths {
+                    if item.qlen <= 0 {
+                        continue;
+                    }
+                    let z = ((item.qlen as f64 - mean) / std_dev).abs();
+                    if z > max_z {
+                        max_z = z;
+                    }
+                    let entry = subj_outliers.entry(item.subject.clone()).or_insert((0, 0));
+                    entry.1 += 1;
+                    if z > 2.0 {
+                        z2 += 1;
+                        entry.0 += 1;
+                    }
+                    if z > 3.0 {
+                        z3 += 1;
+                    }
+                }
+            }
+            let mut sub_rows = div().w_full().flex().flex_col().gap(px(5.0));
+            for sub in self.config.active_subjects() {
+                let (out_cnt, tot) = subj_outliers.get(&sub).copied().unwrap_or((0, 0));
+                let pct = if tot > 0 {
+                    (out_cnt as f64 / tot as f64) * 100.0
+                } else {
+                    0.0
+                };
+                let col = c_rgb(self.config.subject_color_rgb(&sub));
+                sub_rows = sub_rows.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .text_xs()
+                        .font_family(FONT_MONO)
+                        .child(
+                            div()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(col)
+                                .child(self.config.subject_label(&sub)),
+                        )
+                        .child(
+                            div()
+                                .text_color(c(TEXT_SECONDARY))
+                                .child(if tot > 0 {
+                                    format!("{out_cnt}/{tot} ({pct:.1}%) |z| > 2")
+                                } else {
+                                    "0 cards".to_string()
+                                }),
+                        ),
+                );
+            }
+
+            section_card(
+                "Question Length Z-Score Outlier Analysis",
+                "zap",
+                Some(format!("μ = {mean:.0} · σ = {std_dev:.0} · max |z| = {max_z:.2}")),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(10.0))
+                    .child(kpi_tile(
+                        "|Z| > 2.0",
+                        format!("{z2}"),
+                        "Moderate outliers".to_string(),
+                        c(WARN),
+                    ))
+                    .child(kpi_tile(
+                        "|Z| > 3.0",
+                        format!("{z3}"),
+                        "Extreme stems".to_string(),
+                        c(DANGER),
+                    )),
+            )
+            .child(sub_rows)
+        };
+
         div()
             .w_full()
             .grid()
@@ -3429,5 +3847,8 @@ impl EcEngineApp {
             .child(len_section)
             .child(rt_section)
             .child(endurance_section)
+            .child(anova_section)
+            .child(contingency_section)
+            .child(zscore_section)
     }
 }

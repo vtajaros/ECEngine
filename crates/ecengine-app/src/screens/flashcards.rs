@@ -1,3 +1,4 @@
+use std::collections::{BTreeSet, HashSet};
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
@@ -95,12 +96,24 @@ pub struct FlipSession {
     pub slide_dir: i8,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlashcardsSortBy {
+    Date,
+    Title,
+    Mastery,
+}
+
 pub struct FlashcardsState {
     pub search_input: Entity<InputState>,
     pub subject_filter: Option<String>,
     pub folder_filter: Option<String>,
     pub formulas_mode: bool,
     pub include_mcq: bool,
+    pub favorites_only: bool,
+    pub sort_by: FlashcardsSortBy,
+    pub sort_desc: bool,
+    pub selected_tags: HashSet<String>,
+    pub show_filters: bool,
     pub armed_delete_deck_id: Option<String>,
     pub list_scroll_handle: UniformListScrollHandle,
 
@@ -121,6 +134,11 @@ impl FlashcardsState {
             folder_filter: None,
             formulas_mode: false,
             include_mcq,
+            favorites_only: false,
+            sort_by: FlashcardsSortBy::Date,
+            sort_desc: true,
+            selected_tags: HashSet::new(),
+            show_filters: false,
             armed_delete_deck_id: None,
             list_scroll_handle: UniformListScrollHandle::new(),
             settings_modal_deck: None,
@@ -1274,6 +1292,11 @@ impl EcEngineApp {
         let query = self.flashcards.search_input.read(cx).value().to_lowercase();
         let subj_filter = self.flashcards.subject_filter.clone();
         let folder_filter = self.flashcards.folder_filter.clone();
+        let fav_only = self.flashcards.favorites_only;
+        let sort_by = self.flashcards.sort_by;
+        let sort_desc = self.flashcards.sort_desc;
+        let selected_tags = self.flashcards.selected_tags.clone();
+        let show_filters = self.flashcards.show_filters;
 
         let scope_decks: Vec<_> = self
             .decks
@@ -1290,9 +1313,24 @@ impl EcEngineApp {
             .cloned()
             .collect();
 
-        let filtered: Vec<_> = scope_decks
+        let mut available_tags: BTreeSet<String> = self
+            .config
+            .source_tags
+            .iter()
+            .cloned()
+            .collect();
+        for d in &scope_decks {
+            for t in &d.tags {
+                available_tags.insert(t.clone());
+            }
+        }
+
+        let mut filtered: Vec<_> = scope_decks
             .iter()
             .filter(|d| {
+                if fav_only && !d.is_favorite {
+                    return false;
+                }
                 if let Some(ref sf) = subj_filter {
                     if &d.subject_code != sf {
                         return false;
@@ -1303,8 +1341,22 @@ impl EcEngineApp {
                         return false;
                     }
                 }
+                if !selected_tags.is_empty()
+                    && !selected_tags
+                        .iter()
+                        .all(|t| d.tags.iter().any(|dt| dt.eq_ignore_ascii_case(t)))
+                {
+                    return false;
+                }
                 if !query.is_empty() {
-                    let hay = format!("{} {} {}", d.name, d.subject, d.folder_name).to_lowercase();
+                    let hay = format!(
+                        "{} {} {} {}",
+                        d.name,
+                        d.subject,
+                        d.folder_name,
+                        d.tags.join(" ")
+                    )
+                    .to_lowercase();
                     if !hay.contains(&query) {
                         return false;
                     }
@@ -1313,6 +1365,18 @@ impl EcEngineApp {
             })
             .cloned()
             .collect();
+
+        filtered.sort_by(|a, b| {
+            let ord = match sort_by {
+                FlashcardsSortBy::Date => a.created_at.unwrap_or(0).cmp(&b.created_at.unwrap_or(0)),
+                FlashcardsSortBy::Title => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                FlashcardsSortBy::Mastery => a
+                    .mastery
+                    .partial_cmp(&b.mastery)
+                    .unwrap_or(std::cmp::Ordering::Equal),
+            };
+            if sort_desc { ord.reverse() } else { ord }
+        });
 
         let mut subject_pills = div()
             .flex()
@@ -1470,15 +1534,178 @@ impl EcEngineApp {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(12.0))
+                    .gap(px(8.0))
                     .flex_wrap()
                     .child(
                         div()
                             .flex_1()
                             .min_w(px(240.0))
                             .child(Input::new(&self.flashcards.search_input)),
-                    ),
+                    )
+                    .child(lab_button(
+                        "fc-toggle-filters",
+                        if selected_tags.is_empty() {
+                            "Filters".to_string()
+                        } else {
+                            format!("Filters ({})", selected_tags.len())
+                        },
+                        Some("sliders"),
+                        if show_filters || !selected_tags.is_empty() {
+                            BtnVariant::ActiveFilter
+                        } else {
+                            BtnVariant::Secondary
+                        },
+                        cx.listener(|this, _, _, cx| {
+                            this.flashcards.show_filters = !this.flashcards.show_filters;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(icon_button(
+                        "fc-favorites-only",
+                        if fav_only { "star-filled" } else { "star" },
+                        fav_only,
+                        c(ACCENT),
+                        cx.listener(|this, _, _, cx| {
+                            this.flashcards.favorites_only = !this.flashcards.favorites_only;
+                            cx.notify();
+                        }),
+                    )),
             )
+            .when(show_filters, |this| {
+                let mut tag_chips = div().flex().flex_wrap().items_center().gap(px(6.0));
+                if available_tags.is_empty() {
+                    tag_chips = tag_chips.child(
+                        div()
+                            .text_xs()
+                            .font_family(FONT_MONO)
+                            .text_color(c(TEXT_MUTED))
+                            .child("No tags yet"),
+                    );
+                } else {
+                    for (ti, tag) in available_tags.iter().enumerate() {
+                        let active = selected_tags.contains(tag);
+                        let t_owned = tag.clone();
+                        tag_chips = tag_chips.child(lab_button(
+                            ("fc-tag-flt", ti),
+                            tag.clone(),
+                            None,
+                            if active {
+                                BtnVariant::ActiveFilter
+                            } else {
+                                BtnVariant::Secondary
+                            },
+                            cx.listener(move |this, _, _, cx| {
+                                if this.flashcards.selected_tags.contains(&t_owned) {
+                                    this.flashcards.selected_tags.remove(&t_owned);
+                                } else {
+                                    this.flashcards.selected_tags.insert(t_owned.clone());
+                                }
+                                cx.notify();
+                            }),
+                        ));
+                    }
+                }
+                this.child(
+                    div()
+                        .w_full()
+                        .px(px(12.0))
+                        .py(px(10.0))
+                        .rounded(px(9.0))
+                        .bg(c(BG_SURFACE_ALT))
+                        .border_1()
+                        .border_color(c(BORDER_SUBTLE))
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .flex_wrap()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_family(FONT_MONO)
+                                                .text_color(c(TEXT_MUTED))
+                                                .child("SORT:"),
+                                        )
+                                        .child(lab_button(
+                                            "fc-sort-date",
+                                            "Date",
+                                            None,
+                                            if sort_by == FlashcardsSortBy::Date {
+                                                BtnVariant::ActiveFilter
+                                            } else {
+                                                BtnVariant::Secondary
+                                            },
+                                            cx.listener(|this, _, _, cx| {
+                                                this.flashcards.sort_by = FlashcardsSortBy::Date;
+                                                cx.notify();
+                                            }),
+                                        ))
+                                        .child(lab_button(
+                                            "fc-sort-title",
+                                            "Title",
+                                            None,
+                                            if sort_by == FlashcardsSortBy::Title {
+                                                BtnVariant::ActiveFilter
+                                            } else {
+                                                BtnVariant::Secondary
+                                            },
+                                            cx.listener(|this, _, _, cx| {
+                                                this.flashcards.sort_by = FlashcardsSortBy::Title;
+                                                cx.notify();
+                                            }),
+                                        ))
+                                        .child(lab_button(
+                                            "fc-sort-mastery",
+                                            "Mastery",
+                                            None,
+                                            if sort_by == FlashcardsSortBy::Mastery {
+                                                BtnVariant::ActiveFilter
+                                            } else {
+                                                BtnVariant::Secondary
+                                            },
+                                            cx.listener(|this, _, _, cx| {
+                                                this.flashcards.sort_by = FlashcardsSortBy::Mastery;
+                                                cx.notify();
+                                            }),
+                                        ))
+                                        .child(lab_button(
+                                            "fc-sort-dir",
+                                            if sort_desc { "Desc ↓" } else { "Asc ↑" },
+                                            None,
+                                            BtnVariant::Secondary,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.flashcards.sort_desc =
+                                                    !this.flashcards.sort_desc;
+                                                cx.notify();
+                                            }),
+                                        )),
+                                )
+                                .when(!selected_tags.is_empty(), |row| {
+                                    row.child(lab_button(
+                                        "fc-clear-tags",
+                                        "Clear Tags",
+                                        Some("x"),
+                                        BtnVariant::Ghost,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.flashcards.selected_tags.clear();
+                                            cx.notify();
+                                        }),
+                                    ))
+                                }),
+                        )
+                        .child(tag_chips),
+                )
+            })
             .child(
                 div()
                     .w_full()

@@ -48,7 +48,7 @@ use crate::components::{
 use crate::screens::analytics::AnalyticsTab;
 use crate::theme::{
     accent_glow_shadow, c, card_shadows, danger_glow_shadow, font_display, font_ui,
-    mcq_correct_glow_shadow, mcq_wrong_glow_shadow, subject_badge_colors, subtle_card_shadows,
+    mcq_correct_glow_shadow, mcq_wrong_glow_shadow, subtle_card_shadows,
     ACCENT, ACCENT_TINT, BG_BUTTON_DARK, BG_SURFACE, BG_SURFACE_ALT, BG_SURFACE_HOVER,
     BORDER_ACCENT, BORDER_DEFAULT, BORDER_STRONG, BORDER_SUBTLE, DANGER, DANGER_BORDER,
     DANGER_TINT, FONT_MONO, INFO, INFO_TINT, MCQ_CORRECT_BG, MCQ_WRONG_BG, TEXT_MUTED,
@@ -106,6 +106,7 @@ pub struct GauntletConfig {
     pub ranked: bool,          // Counts toward Elo
     pub allow_solutions: bool,
     pub tos_topic_filter: Option<(String, String)>, // (tos_topic_id, subject_code)
+    pub tos_topic_ids: Vec<String>,                 // Multi-select ToS topic filter from Setup modal
 }
 
 impl Default for GauntletConfig {
@@ -122,6 +123,7 @@ impl Default for GauntletConfig {
             ranked: true,
             allow_solutions: false,
             tos_topic_filter: None,
+            tos_topic_ids: Vec::new(),
         }
     }
 }
@@ -325,6 +327,8 @@ pub struct GauntletState {
     pub summary_flagged: HashSet<String>,
     pub run_generation: u64,
     pub top_up_in_flight: bool,
+    pub show_tos_modal: bool,
+    pub tos_modal_subject: String,
 }
 
 impl Default for GauntletState {
@@ -356,6 +360,8 @@ impl GauntletState {
             summary_flagged: HashSet::new(),
             run_generation: 0,
             top_up_in_flight: false,
+            show_tos_modal: false,
+            tos_modal_subject: "MATH".to_string(),
         }
     }
 
@@ -487,6 +493,11 @@ fn fetch_question_batch(
 ) -> Vec<GauntletQuestion> {
     let counts = subject_counts_for_batch(cfg, batch_size);
     let tos_id = cfg.tos_topic_filter.as_ref().map(|(id, _)| id.as_str());
+    let tos_ids_slice = if cfg.tos_topic_ids.is_empty() {
+        None
+    } else {
+        Some(cfg.tos_topic_ids.as_slice())
+    };
     let mut out = Vec::new();
     for (sub, cnt) in counts {
         if cnt <= 0 {
@@ -499,7 +510,7 @@ fn fetch_question_batch(
             exclude_ids,
             cfg.allow_solutions,
             tos_id,
-            None,
+            tos_ids_slice,
             "gauntlet",
         ) {
             for row in &rows {
@@ -577,12 +588,17 @@ impl EcEngineApp {
             .as_ref()
             .map(|(id, _)| id.clone());
 
+        let tos_topic_ids = if self.gauntlet.config.tos_topic_ids.is_empty() {
+            None
+        } else {
+            Some(self.gauntlet.config.tos_topic_ids.clone())
+        };
         let extra_subjects = self.config.custom_subjects.clone();
         let result = self.services.db.call_blocking(move |conn| {
             let pool_opts = PoolSizesOptions {
                 allow_solutions: Some(allow_solutions),
                 tos_topic_id,
-                tos_topic_ids: None,
+                tos_topic_ids,
                 extra_subjects: Some(extra_subjects),
             };
             let pool_sizes = get_pool_sizes(conn, &pool_opts).unwrap_or_default();
@@ -1419,7 +1435,14 @@ impl EcEngineApp {
     pub fn render_gauntlet(&self, cx: &mut Context<Self>) -> impl IntoElement {
         match self.gauntlet.phase {
             GauntletPhase::Hub => self.render_gauntlet_hub(cx).into_any_element(),
-            GauntletPhase::Setup => self.render_gauntlet_setup(cx).into_any_element(),
+            GauntletPhase::Setup => div()
+                .relative()
+                .size_full()
+                .child(self.render_gauntlet_setup(cx))
+                .when(self.gauntlet.show_tos_modal, |this| {
+                    this.child(self.render_gauntlet_tos_modal(cx))
+                })
+                .into_any_element(),
             GauntletPhase::Countdown => self.render_gauntlet_countdown().into_any_element(),
             GauntletPhase::Playing => self.render_gauntlet_playing(cx).into_any_element(),
             GauntletPhase::Summary => self.render_gauntlet_summary(cx).into_any_element(),
@@ -1682,9 +1705,11 @@ impl EcEngineApp {
             .justify_center()
             .gap(px(8.0));
 
-        for &code in &SUBJECT_CODES {
-            let (elo, _peak, ans_cnt) = self.gauntlet.rating_for(code);
-            let (fg, bg, border) = subject_badge_colors(code);
+        for code in self.config.active_subjects() {
+            let (elo, _peak, ans_cnt) = self.gauntlet.rating_for(&code);
+            let color_rgb = self.config.subject_color_rgb(&code);
+            let (bg, fg, border, _) = crate::theme::subject_filter_active_colors_rgb(color_rgb);
+            let display_label = self.config.subject_label(&code);
             let is_prov = ans_cnt < 30;
             elo_strip = elo_strip.child(
                 div()
@@ -1703,7 +1728,7 @@ impl EcEngineApp {
                             .font_family(FONT_MONO)
                             .font_weight(FontWeight::BOLD)
                             .text_color(fg)
-                            .child(code),
+                            .child(display_label),
                     )
                     .child(
                         div()
@@ -2838,8 +2863,68 @@ impl EcEngineApp {
                                             .child("Click to isolate · Shift+click to combine"),
                                     ),
                             )
-                            .child(quick_alloc_chips),
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(lab_button(
+                                        "g-open-tos-modal",
+                                        if cfg.tos_topic_ids.is_empty() {
+                                            "ToS Topics".to_string()
+                                        } else {
+                                            format!("ToS Topics ({})", cfg.tos_topic_ids.len())
+                                        },
+                                        Some("book"),
+                                        if cfg.tos_topic_ids.is_empty() {
+                                            BtnVariant::Secondary
+                                        } else {
+                                            BtnVariant::ActiveFilter
+                                        },
+                                        cx.listener(|this, _, _, cx| {
+                                            this.gauntlet.show_tos_modal = true;
+                                            cx.notify();
+                                        }),
+                                    ))
+                                    .child(quick_alloc_chips),
+                            ),
                     )
+                    .when(!cfg.tos_topic_ids.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .px(px(10.0))
+                                .py(px(6.0))
+                                .rounded(px(8.0))
+                                .bg(c(ACCENT_TINT))
+                                .border_1()
+                                .border_color(c(BORDER_ACCENT))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_family(FONT_MONO)
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(c(ACCENT))
+                                        .child(format!(
+                                            "ToS Multi-Topic Filter: {} topic(s) selected",
+                                            cfg.tos_topic_ids.len()
+                                        )),
+                                )
+                                .child(lab_button(
+                                    "g-clear-multi-tos",
+                                    "Clear",
+                                    Some("x"),
+                                    BtnVariant::Ghost,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.gauntlet.config.tos_topic_ids.clear();
+                                        this.gauntlet_refresh();
+                                        cx.notify();
+                                    }),
+                                )),
+                        )
+                    })
                     .when_some(cfg.tos_topic_filter.clone(), |this, (tid, sub)| {
                         this.child(
                             div()
@@ -4894,6 +4979,214 @@ impl EcEngineApp {
             })
             .on_click(on_click)
             .child(label.into())
+    }
+
+    fn render_gauntlet_tos_modal(&self, cx: &mut Context<Self>) -> AnyElement {
+        let active_subj = self.gauntlet.tos_modal_subject.clone();
+        let selected_set: HashSet<&str> = self
+            .gauntlet
+            .config
+            .tos_topic_ids
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let all_topics = ecengine_core::tos::all_tos_subtopics();
+
+        let mut subj_tabs = div().flex().items_center().gap(px(6.0)).flex_wrap();
+        for &sub in &["MATH", "GEAS", "ELECS", "EST"] {
+            let is_active = active_subj.eq_ignore_ascii_case(sub);
+            let sub_count = self
+                .gauntlet
+                .config
+                .tos_topic_ids
+                .iter()
+                .filter(|id| id.starts_with(&format!("{sub}-")))
+                .count();
+            let sub_owned = sub.to_string();
+            subj_tabs = subj_tabs.child(lab_button(
+                format!("g-tos-tab-{sub}"),
+                if sub_count > 0 {
+                    format!("{sub} ({sub_count})")
+                } else {
+                    sub.to_string()
+                },
+                None,
+                if is_active {
+                    BtnVariant::Primary
+                } else {
+                    BtnVariant::Secondary
+                },
+                cx.listener(move |this, _, _, cx| {
+                    this.gauntlet.tos_modal_subject = sub_owned.clone();
+                    cx.notify();
+                }),
+            ));
+        }
+
+        let matching: Vec<_> = all_topics
+            .into_iter()
+            .filter(|t| t.subject.eq_ignore_ascii_case(&active_subj))
+            .collect();
+
+        let mut list = div()
+            .w_full()
+            .max_h(px(360.0))
+            .overflow_y_scrollbar()
+            .flex()
+            .flex_col()
+            .gap(px(5.0));
+
+        for (idx, item) in matching.iter().enumerate() {
+            let is_sel = selected_set.contains(item.id.as_str());
+            let tid = item.id.clone();
+            list = list.child(
+                div()
+                    .id(("g-tos-row", idx))
+                    .cursor_pointer()
+                    .px(px(10.0))
+                    .py(px(7.0))
+                    .rounded(px(7.0))
+                    .bg(if is_sel {
+                        c(ACCENT_TINT)
+                    } else {
+                        c(BG_SURFACE_ALT)
+                    })
+                    .border_1()
+                    .border_color(if is_sel {
+                        c(BORDER_ACCENT)
+                    } else {
+                        c(BORDER_SUBTLE)
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(pos) = this
+                            .gauntlet
+                            .config
+                            .tos_topic_ids
+                            .iter()
+                            .position(|x| x == &tid)
+                        {
+                            this.gauntlet.config.tos_topic_ids.remove(pos);
+                        } else {
+                            this.gauntlet.config.tos_topic_ids.push(tid.clone());
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .min_w_0()
+                            .child(icon(
+                                if is_sel { "check" } else { "plus" },
+                                12.0,
+                                if is_sel { c(ACCENT) } else { c(TEXT_MUTED) },
+                            ))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_family(FONT_MONO)
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(if is_sel { c(ACCENT) } else { c(TEXT_SECONDARY) })
+                                    .flex_shrink_0()
+                                    .child(item.code.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .truncate()
+                                    .child(item.name),
+                            ),
+                    ),
+            );
+        }
+
+        let total_sel = self.gauntlet.config.tos_topic_ids.len();
+        div()
+            .id("g-tos-modal-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(rgba(0x000000_B8))
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(px(24.0))
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(640.0))
+                    .p(px(18.0))
+                    .rounded(px(12.0))
+                    .bg(c(BG_SURFACE))
+                    .border_1()
+                    .border_color(c(BORDER_ACCENT))
+                    .shadow(card_shadows())
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child("Select ToS Topics for Gauntlet Run"),
+                            )
+                            .child(lab_button(
+                                "g-tos-close",
+                                "Done",
+                                Some("check"),
+                                BtnVariant::Primary,
+                                cx.listener(|this, _, _, cx| {
+                                    this.gauntlet.show_tos_modal = false;
+                                    this.gauntlet_refresh();
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .flex_wrap()
+                            .gap(px(8.0))
+                            .child(subj_tabs)
+                            .child(lab_button(
+                                "g-tos-clear-all",
+                                "Clear All",
+                                Some("x"),
+                                BtnVariant::Ghost,
+                                cx.listener(|this, _, _, cx| {
+                                    this.gauntlet.config.tos_topic_ids.clear();
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+                    .child(list)
+                    .child(
+                        div()
+                            .pt(px(8.0))
+                            .border_t_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .text_xs()
+                            .font_family(FONT_MONO)
+                            .text_color(c(TEXT_SECONDARY))
+                            .child(format!(
+                                "{total_sel} ToS topic(s) selected · Click Done to update question pool"
+                            )),
+                    ),
+            )
+            .into_any_element()
     }
 }
 

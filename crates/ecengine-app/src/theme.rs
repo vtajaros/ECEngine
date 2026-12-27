@@ -114,6 +114,12 @@ pub fn c(hex_rgba: u32) -> Hsla {
     rgba(hex_rgba).into()
 }
 
+/// Converts a 24-bit `0xRRGGBB` color (e.g., from `AppConfig::subject_color_rgb`) to opaque `Hsla`.
+#[inline]
+pub fn c_rgb(hex_rgb: u32) -> Hsla {
+    rgba(((hex_rgb & 0x00FF_FFFF) << 8) | 0xFF).into()
+}
+
 /// Subject badge colors `(fg, bg, border)` matching `getSubjectBadgeClasses`.
 pub fn subject_badge_colors(code: &str) -> (Hsla, Hsla, Hsla) {
     match code {
@@ -121,6 +127,7 @@ pub fn subject_badge_colors(code: &str) -> (Hsla, Hsla, Hsla) {
         "GEAS" => (c(SUBJ_GEAS), c(SUBJ_GEAS_BG), c(SUBJ_GEAS_BORDER)),
         "ELECS" => (c(SUBJ_ELECS), c(SUBJ_ELECS_BG), c(SUBJ_ELECS_BORDER)),
         "EST" => (c(SUBJ_EST), c(SUBJ_EST_BG), c(SUBJ_EST_BORDER)),
+        "ECT" => (c(0x06B6D4_FF), c(0x06B6D4_20), c(0x06B6D4_66)),
         _ => (c(ACCENT), c(ACCENT_TINT), c(BORDER_ACCENT)),
     }
 }
@@ -142,6 +149,7 @@ pub fn subject_filter_active_colors(code: &str) -> (Hsla, Hsla, Hsla, Vec<BoxSha
         "GEAS" => 0x3B82F6,
         "ELECS" => 0xEF4444,
         "EST" => 0x22C55E,
+        "ECT" => 0x06B6D4,
         _ => 0x00FF41,
     };
     subject_filter_active_colors_rgb(rgb)

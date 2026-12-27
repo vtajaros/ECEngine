@@ -496,6 +496,23 @@ pub const MITEX_TYPST_PRELUDE: &str = r#"
 #let mitexcolor(c, it) = it
 "#;
 
+static MATH_BOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_math_bold(bold: bool) {
+    let prev = MATH_BOLD.swap(bold, std::sync::atomic::Ordering::Relaxed);
+    if prev != bold {
+        if let Some(cache) = SVG_CACHE.get() {
+            if let Ok(mut guard) = cache.lock() {
+                guard.clear();
+            }
+        }
+    }
+}
+
+pub fn is_math_bold() -> bool {
+    MATH_BOLD.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn compile_typst_math_svg(
     latex: &str,
     font_size_pt: f32,
@@ -550,10 +567,15 @@ fn compile_typst_math_svg_inner(
     } else {
         ("3.5pt", format!("${typst_math}$"))
     };
+    let weight_clause = if is_math_bold() {
+        ", weight: \"bold\""
+    } else {
+        ""
+    };
     let typst_src = format!(
         "{MITEX_TYPST_PRELUDE}\n\
          #set page(width: auto, height: auto, margin: {margin}, fill: none)\n\
-         #set text(size: {font_size_pt:.1}pt, fill: rgb(\"{color}\"))\n\
+         #set text(size: {font_size_pt:.1}pt, fill: rgb(\"{color}\"){weight_clause})\n\
          {math_block}"
     );
 

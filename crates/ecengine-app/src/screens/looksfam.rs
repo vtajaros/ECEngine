@@ -2003,10 +2003,12 @@ impl EcEngineApp {
             Vec::new()
         };
 
-        // Collect all unique tags across MCQ decks for Advanced Filters
-        let mut available_tags: BTreeSet<String> = ["MEDA", "TOP", "EST SUPERBOOK", "EXCEL"]
-            .into_iter()
-            .map(str::to_string)
+        // Collect all unique tags from configured Source Tags + MCQ decks for Advanced Filters
+        let mut available_tags: BTreeSet<String> = self
+            .config
+            .source_tags
+            .iter()
+            .cloned()
             .collect();
         for d in &all_mcq_decks {
             for t in &d.tags {
