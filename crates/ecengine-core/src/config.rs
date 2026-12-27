@@ -91,6 +91,8 @@ pub struct WorkspaceProfile {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub custom_subjects: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_subjects: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_tabs: Vec<String>,
 }
 
@@ -139,6 +141,8 @@ pub struct AppConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub custom_subjects: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_subjects: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_tabs: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_profile: Option<String>,
@@ -156,10 +160,14 @@ impl AppConfig {
             .unwrap_or(DEFAULT_PROFILE_NAME)
     }
 
-    /// Returns the ordered list of active subject codes: the 4 default ECE subjects
-    /// followed by any user-added custom subjects (deduplicated).
+    /// Returns the ordered list of active subject codes: visible default ECE subjects
+    /// (excluding any in `hidden_subjects`) followed by user-added custom subjects.
     pub fn active_subjects(&self) -> Vec<String> {
-        let mut out: Vec<String> = DEFAULT_SUBJECTS.iter().map(|s| (*s).to_string()).collect();
+        let mut out: Vec<String> = DEFAULT_SUBJECTS
+            .iter()
+            .filter(|s| !self.hidden_subjects.iter().any(|h| h.eq_ignore_ascii_case(s)))
+            .map(|s| (*s).to_string())
+            .collect();
         for s in &self.custom_subjects {
             let trimmed = s.trim();
             if !trimmed.is_empty() && !out.iter().any(|x| x.eq_ignore_ascii_case(trimmed)) {
@@ -620,18 +628,28 @@ impl ConfigStore {
         Ok(cfg.clone())
     }
 
-    /// Adds a user-defined custom subject title (deduplicated against default and existing subjects).
+    /// Adds a user-defined custom subject title (or restores a built-in subject if it was hidden).
     pub fn add_custom_subject(&self, name: &str) -> Result<AppConfig> {
         let trimmed = name.trim();
         if trimmed.is_empty() {
             return Err(CoreError::Validation("Subject title cannot be empty".into()));
         }
+        let mut cfg = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if DEFAULT_SUBJECTS.iter().any(|d| d.eq_ignore_ascii_case(trimmed)) {
+            let was_hidden = cfg
+                .hidden_subjects
+                .iter()
+                .any(|h| h.eq_ignore_ascii_case(trimmed));
+            if was_hidden {
+                cfg.hidden_subjects
+                    .retain(|h| !h.eq_ignore_ascii_case(trimmed));
+                self.write_atomic(&cfg)?;
+                return Ok(cfg.clone());
+            }
             return Err(CoreError::Validation(format!(
-                "'{trimmed}' is already a built-in subject"
+                "'{trimmed}' is already active"
             )));
         }
-        let mut cfg = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if !cfg
             .custom_subjects
             .iter()
@@ -643,14 +661,35 @@ impl ConfigStore {
         Ok(cfg.clone())
     }
 
-    /// Removes a user-defined custom subject title.
+    /// Removes a subject from the active filter bar: hides built-in ECE subjects (`MATH`/`GEAS`/
+    /// `ELECS`/`EST`) or deletes user-added custom subjects.
     pub fn remove_custom_subject(&self, name: &str) -> Result<AppConfig> {
         let trimmed = name.trim();
         let key = trimmed.to_ascii_uppercase();
         let mut cfg = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        cfg.custom_subjects
-            .retain(|s| !s.eq_ignore_ascii_case(trimmed));
-        cfg.subject_colors.remove(&key);
+        if DEFAULT_SUBJECTS.iter().any(|d| d.eq_ignore_ascii_case(trimmed)) {
+            if !cfg
+                .hidden_subjects
+                .iter()
+                .any(|h| h.eq_ignore_ascii_case(trimmed))
+            {
+                cfg.hidden_subjects.push(key);
+            }
+        } else {
+            cfg.custom_subjects
+                .retain(|s| !s.eq_ignore_ascii_case(trimmed));
+            cfg.subject_colors.remove(&key);
+        }
+        self.write_atomic(&cfg)?;
+        Ok(cfg.clone())
+    }
+
+    /// Restores the 4 default ECE subjects, clearing custom labels, custom colors, and hidden slots.
+    pub fn reset_subjects_to_defaults(&self) -> Result<AppConfig> {
+        let mut cfg = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        cfg.subject_labels.clear();
+        cfg.subject_colors.clear();
+        cfg.hidden_subjects.clear();
         self.write_atomic(&cfg)?;
         Ok(cfg.clone())
     }
@@ -687,6 +726,7 @@ impl ConfigStore {
             subject_labels: cfg.subject_labels.clone(),
             subject_colors: cfg.subject_colors.clone(),
             custom_subjects: cfg.custom_subjects.clone(),
+            hidden_subjects: cfg.hidden_subjects.clone(),
             disabled_tabs: cfg.disabled_tabs.clone(),
         };
         if let Some(existing) = cfg
@@ -716,12 +756,14 @@ impl ConfigStore {
             cfg.subject_labels = profile.subject_labels;
             cfg.subject_colors = profile.subject_colors;
             cfg.custom_subjects = profile.custom_subjects;
+            cfg.hidden_subjects = profile.hidden_subjects;
             cfg.disabled_tabs = profile.disabled_tabs;
             cfg.active_profile = Some(profile.name);
         } else if trimmed.eq_ignore_ascii_case(DEFAULT_PROFILE_NAME) {
             cfg.subject_labels.clear();
             cfg.subject_colors.clear();
             cfg.custom_subjects.clear();
+            cfg.hidden_subjects.clear();
             cfg.disabled_tabs.clear();
             cfg.active_profile = Some(DEFAULT_PROFILE_NAME.to_string());
         } else {

@@ -9,10 +9,13 @@ use ecengine_core::ui_state::UiState;
 use ecengine_core::updater::{check_for_update, UpdateCheckResult};
 use gpui::{
     div, prelude::FluentBuilder, px, relative, AnyElement, AppContext, Context, Entity, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window,
+    Hsla, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
+    Subscription, Window,
 };
+use gpui_component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 use gpui_component::input::{Input, InputState};
 use gpui_component::scroll::ScrollableElement;
+use gpui_component::Sizable;
 
 use crate::app::EcEngineApp;
 use crate::audio::SoundCue;
@@ -35,6 +38,8 @@ pub struct SettingsState {
     pub subj_est_input: Entity<InputState>,
     pub new_subject_input: Entity<InputState>,
     pub profile_name_input: Entity<InputState>,
+    pub subject_color_pickers: std::collections::HashMap<String, Entity<ColorPickerState>>,
+    pub _color_picker_subs: Vec<Subscription>,
     pub available_voices: Vec<VoiceOption>,
     pub ai_summary: AiConfigSummary,
     pub cached_db_path: PathBuf,
@@ -104,6 +109,8 @@ impl SettingsState {
             subj_est_input,
             new_subject_input,
             profile_name_input,
+            subject_color_pickers: std::collections::HashMap::new(),
+            _color_picker_subs: Vec::new(),
             available_voices: Vec::new(),
             ai_summary,
             cached_db_path,
@@ -123,6 +130,51 @@ impl SettingsState {
         self.ai_summary = services.config.ai_summary();
         self.cached_db_path = services.config.resolve_db_path();
         self.cached_images_path = services.config.resolve_images_path();
+    }
+
+    pub fn ensure_subject_color_picker(
+        &mut self,
+        code: &str,
+        rgb: u32,
+        window: &mut Window,
+        cx: &mut Context<EcEngineApp>,
+    ) -> Entity<ColorPickerState> {
+        let key = code.trim().to_ascii_uppercase();
+        if let Some(existing) = self.subject_color_pickers.get(&key) {
+            return existing.clone();
+        }
+        let initial_hsla: Hsla = gpui::rgba(((rgb & 0x00FF_FFFF) << 8) | 0xFF).into();
+        let state = cx.new(|cx| ColorPickerState::new(window, cx).default_value(initial_hsla));
+        let key_for_cb = key.clone();
+        let sub = cx.subscribe(&state, move |this, _, event: &ColorPickerEvent, cx| {
+            if let ColorPickerEvent::Change(Some(color)) = event {
+                let rgb_c = color.to_rgb();
+                let r = (rgb_c.r.clamp(0.0, 1.0) * 255.0).round() as u8;
+                let g = (rgb_c.g.clamp(0.0, 1.0) * 255.0).round() as u8;
+                let b = (rgb_c.b.clamp(0.0, 1.0) * 255.0).round() as u8;
+                let hex = format!("#{r:02X}{g:02X}{b:02X}");
+                if let Ok(updated) = this.services.config.set_subject_color(&key_for_cb, &hex) {
+                    this.config = updated;
+                    cx.notify();
+                }
+            }
+        });
+        self.subject_color_pickers.insert(key, state.clone());
+        self._color_picker_subs.push(sub);
+        state
+    }
+
+    pub fn sync_subject_color_pickers(
+        &self,
+        config: &AppConfig,
+        window: &mut Window,
+        cx: &mut Context<EcEngineApp>,
+    ) {
+        for (code, picker) in &self.subject_color_pickers {
+            let rgb = config.subject_color_rgb(code);
+            let hsla: Hsla = gpui::rgba(((rgb & 0x00FF_FFFF) << 8) | 0xFF).into();
+            picker.update(cx, |st, cx| st.set_value(hsla, window, cx));
+        }
     }
 }
 
@@ -188,7 +240,7 @@ impl EcEngineApp {
             .child(head)
     }
 
-    pub fn render_settings(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let configured_providers = self.settings.ai_summary.configured_providers.clone();
         let active_pref = self.settings.ai_summary.active_provider;
         let resolved_tutor = self.settings.ai_summary.resolved_tutor;
@@ -1910,6 +1962,8 @@ impl EcEngineApp {
                                 .unwrap_or_default();
                             input.update(cx, |st, cx| st.set_value(val, window, cx));
                         }
+                        this.settings
+                            .sync_subject_color_pickers(&updated, window, cx);
                         this.sound.play(SoundCue::Flip);
                         this.set_toast("Switched to ECE default profile", false, cx);
                     }
@@ -1982,6 +2036,8 @@ impl EcEngineApp {
                                     .unwrap_or_default();
                                 input.update(cx, |st, cx| st.set_value(val, window, cx));
                             }
+                            this.settings
+                                .sync_subject_color_pickers(&updated, window, cx);
                             this.sound.play(SoundCue::Flip);
                             this.set_toast(
                                 format!("Loaded profile '{}'", pname_load),
@@ -2030,77 +2086,101 @@ impl EcEngineApp {
             );
         }
 
-        // 8-color accent palette for subject pills (built-in ECE + custom subjects)
-        const SUBJECT_COLOR_SWATCHES: &[(&str, u32)] = &[
-            ("#F59E0B", 0xF59E0B), // Amber (MATH default)
-            ("#3B82F6", 0x3B82F6), // Blue (GEAS default)
-            ("#EF4444", 0xEF4444), // Red (ELECS default)
-            ("#22C55E", 0x22C55E), // Emerald (EST default)
-            ("#00FF41", 0x00FF41), // Neon Green
-            ("#A855F7", 0xA855F7), // Purple
-            ("#06B6D4", 0x06B6D4), // Cyan
-            ("#EC4899", 0xEC4899), // Pink
-        ];
-
-        // Custom subject chips (with inline color dot picker + remove)
-        let mut custom_subj_chips = div().flex().flex_wrap().items_center().gap(px(8.0));
-        for (ci, subj) in self.config.custom_subjects.iter().enumerate() {
+        // Unified 2-Column Subject Cards Grid (built-in ECE + custom subjects, all with
+        // native square ColorPicker popover + hex readout + remove button)
+        let active_subjects = self.config.active_subjects();
+        let has_builtin_visible = active_subjects
+            .iter()
+            .any(|s| matches!(s.as_str(), "MATH" | "GEAS" | "ELECS" | "EST"));
+        let mut subject_cards_grid = div().w_full().grid().grid_cols(2).gap(px(8.0));
+        for (si, subj) in active_subjects.into_iter().enumerate() {
+            let rgb = self.config.subject_color_rgb(&subj);
+            let rgb_shift = (rgb & 0x00FF_FFFF) << 8;
+            let hex_label = format!("#{:06X}", rgb & 0x00FF_FFFF);
+            let picker_state = self
+                .settings
+                .ensure_subject_color_picker(&subj, rgb, window, cx);
+            let builtin_input = match subj.as_str() {
+                "MATH" => Some(&self.settings.subj_math_input),
+                "GEAS" => Some(&self.settings.subj_geas_input),
+                "ELECS" => Some(&self.settings.subj_elecs_input),
+                "EST" => Some(&self.settings.subj_est_input),
+                _ => None,
+            };
             let subj_rm = subj.clone();
-            let active_rgb = self.config.subject_color_rgb(subj);
-            let active_shift = (active_rgb & 0x00FF_FFFF) << 8;
-            let mut swatches = div().flex().items_center().gap(px(4.0));
-            for (si, &(hex_str, rgb)) in SUBJECT_COLOR_SWATCHES.iter().enumerate() {
-                let selected = rgb == active_rgb;
-                let subj_col = subj.clone();
-                swatches = swatches.child(
-                    div()
-                        .id(("settings-custom-subj-col", ci * 16 + si))
-                        .size(px(13.0))
-                        .rounded_full()
-                        .bg(gpui::rgba(((rgb & 0x00FF_FFFF) << 8) | 0xFF))
-                        .border_2()
-                        .border_color(if selected {
-                            c(TEXT_PRIMARY)
-                        } else {
-                            gpui::rgba(0x000000_00).into()
-                        })
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Ok(updated) =
-                                this.services.config.set_subject_color(&subj_col, hex_str)
-                            {
-                                this.config = updated;
-                                this.sound.play(SoundCue::Flip);
-                                cx.notify();
-                            }
-                        })),
-                );
-            }
-            custom_subj_chips = custom_subj_chips.child(
+            let title_body: AnyElement = if let Some(input_entity) = builtin_input {
                 div()
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .rounded(px(8.0))
-                    .bg(gpui::rgba(active_shift | 0x20))
-                    .border_1()
-                    .border_color(gpui::rgba(active_shift | 0xAA))
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .items_center()
                     .gap(px(8.0))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(input_entity).appearance(true)),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(10.0))
+                            .font_family(FONT_MONO)
+                            .text_color(gpui::rgba(rgb_shift | 0xDD))
+                            .child(hex_label),
+                    )
+                    .into_any_element()
+            } else {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .px(px(8.0))
+                            .py(px(3.0))
+                            .rounded(px(6.0))
+                            .bg(gpui::rgba(rgb_shift | 0x24))
+                            .border_1()
+                            .border_color(gpui::rgba(rgb_shift | 0xA8))
                             .text_xs()
                             .font_family(FONT_MONO)
                             .font_weight(FontWeight::BOLD)
-                            .text_color(gpui::rgba(active_shift | 0xFF))
+                            .text_color(gpui::rgba(rgb_shift | 0xFF))
                             .child(subj.clone()),
                     )
-                    .child(swatches)
                     .child(
                         div()
-                            .id(("settings-rm-custom-subj", ci))
-                            .p(px(2.0))
-                            .rounded(px(4.0))
+                            .flex_shrink_0()
+                            .text_size(px(10.0))
+                            .font_family(FONT_MONO)
+                            .text_color(c(TEXT_MUTED))
+                            .child(hex_label),
+                    )
+                    .into_any_element()
+            };
+
+            subject_cards_grid = subject_cards_grid.child(
+                div()
+                    .px(px(10.0))
+                    .py(px(8.0))
+                    .rounded(px(9.0))
+                    .bg(c(BG_SURFACE_ALT))
+                    .border_1()
+                    .border_color(gpui::rgba(rgb_shift | 0x55))
+                    .flex()
+                    .items_center()
+                    .gap(px(9.0))
+                    .child(ColorPicker::new(&picker_state).small())
+                    .child(title_body)
+                    .child(
+                        div()
+                            .id(("settings-rm-subj", si))
+                            .p(px(4.0))
+                            .rounded(px(5.0))
                             .cursor_pointer()
                             .hover(|s| s.bg(c(BG_SURFACE)))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -2110,13 +2190,13 @@ impl EcEngineApp {
                                     this.config = updated;
                                     this.sound.play(SoundCue::Flip);
                                     this.set_toast(
-                                        format!("Removed custom subject '{}'", subj_rm),
+                                        format!("Removed subject '{}'", subj_rm),
                                         false,
                                         cx,
                                     );
                                 }
                             }))
-                            .child(icon("x", 11.0, c(TEXT_MUTED))),
+                            .child(icon("x", 12.0, c(TEXT_MUTED))),
                     ),
             );
         }
@@ -2218,75 +2298,6 @@ impl EcEngineApp {
             );
         }
 
-        let subj_field = |slot_idx: usize,
-                          code: &'static str,
-                          input_entity: &Entity<InputState>,
-                          active_rgb: u32,
-                          cx: &mut Context<Self>| {
-            let active_shift = (active_rgb & 0x00FF_FFFF) << 8;
-            let mut swatches = div().flex().items_center().flex_wrap().gap(px(4.0));
-            for (si, &(hex_str, rgb)) in SUBJECT_COLOR_SWATCHES.iter().enumerate() {
-                let selected = rgb == active_rgb;
-                swatches = swatches.child(
-                    div()
-                        .id(("settings-builtin-subj-col", slot_idx * 16 + si))
-                        .size(px(13.0))
-                        .rounded_full()
-                        .bg(gpui::rgba(((rgb & 0x00FF_FFFF) << 8) | 0xFF))
-                        .border_2()
-                        .border_color(if selected {
-                            c(TEXT_PRIMARY)
-                        } else {
-                            gpui::rgba(0x000000_00).into()
-                        })
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Ok(updated) =
-                                this.services.config.set_subject_color(code, hex_str)
-                            {
-                                this.config = updated;
-                                this.sound.play(SoundCue::Flip);
-                                cx.notify();
-                            }
-                        })),
-                );
-            }
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(5.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .size(px(7.0))
-                                .rounded_full()
-                                .bg(gpui::rgba(active_shift | 0xFF)),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_family(FONT_MONO)
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(gpui::rgba(active_shift | 0xFF))
-                                .child(code),
-                        ),
-                )
-                .child(Input::new(input_entity).appearance(true))
-                .child(swatches)
-        };
-        let math_col_rgb = self.config.subject_color_rgb("MATH");
-        let geas_col_rgb = self.config.subject_color_rgb("GEAS");
-        let elecs_col_rgb = self.config.subject_color_rgb("ELECS");
-        let est_col_rgb = self.config.subject_color_rgb("EST");
-        let subj_math_field = subj_field(0, "MATH", &self.settings.subj_math_input, math_col_rgb, cx);
-        let subj_geas_field = subj_field(1, "GEAS", &self.settings.subj_geas_input, geas_col_rgb, cx);
-        let subj_elecs_field = subj_field(2, "ELECS", &self.settings.subj_elecs_input, elecs_col_rgb, cx);
-        let subj_est_field = subj_field(3, "EST", &self.settings.subj_est_input, est_col_rgb, cx);
-
         let workspace_card = Self::settings_section(
             "Workspace Customization",
             "sliders",
@@ -2377,97 +2388,9 @@ impl EcEngineApp {
                     div()
                         .text_xs()
                         .text_color(c(TEXT_MUTED))
-                        .child("Rename the 4 built-in subject slots or add new custom subjects for your own courses."),
+                        .child("Click any color square to pick a custom hex/spectrum color, rename or remove subjects, or add new ones."),
                 )
-                .child(
-                    div()
-                        .w_full()
-                        .grid()
-                        .grid_cols(4)
-                        .gap(px(8.0))
-                        .child(subj_math_field)
-                        .child(subj_geas_field)
-                        .child(subj_elecs_field)
-                        .child(subj_est_field),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(lab_button(
-                            "settings-save-subj-labels",
-                            "Save Titles",
-                            Some("check"),
-                            BtnVariant::Primary,
-                            cx.listener(|this, _, _, cx| {
-                                let mut map = std::collections::HashMap::new();
-                                map.insert(
-                                    "MATH".to_string(),
-                                    this.settings.subj_math_input.read(cx).value().to_string(),
-                                );
-                                map.insert(
-                                    "GEAS".to_string(),
-                                    this.settings.subj_geas_input.read(cx).value().to_string(),
-                                );
-                                map.insert(
-                                    "ELECS".to_string(),
-                                    this.settings.subj_elecs_input.read(cx).value().to_string(),
-                                );
-                                map.insert(
-                                    "EST".to_string(),
-                                    this.settings.subj_est_input.read(cx).value().to_string(),
-                                );
-                                match this.services.config.set_subject_labels(map) {
-                                    Ok(updated) => {
-                                        this.config = updated;
-                                        this.sound.play(SoundCue::Correct);
-                                        this.set_toast("Subject titles saved", false, cx);
-                                    }
-                                    Err(e) => {
-                                        this.set_toast(
-                                            format!("Failed to save subject titles: {e}"),
-                                            true,
-                                            cx,
-                                        );
-                                    }
-                                }
-                            }),
-                        ))
-                        .child(lab_button(
-                            "settings-reset-subj-labels",
-                            "Reset Defaults",
-                            Some("refresh"),
-                            BtnVariant::Secondary,
-                            cx.listener(|this, _, window, cx| {
-                                if let Ok(mut updated) = this
-                                    .services
-                                    .config
-                                    .set_subject_labels(std::collections::HashMap::new())
-                                {
-                                    for code in ["MATH", "GEAS", "ELECS", "EST"] {
-                                        if let Ok(u) = this.services.config.set_subject_color(code, "") {
-                                            updated = u;
-                                        }
-                                    }
-                                    this.config = updated;
-                                    for input in [
-                                        &this.settings.subj_math_input,
-                                        &this.settings.subj_geas_input,
-                                        &this.settings.subj_elecs_input,
-                                        &this.settings.subj_est_input,
-                                    ] {
-                                        input.update(cx, |st, cx| st.set_value("", window, cx));
-                                    }
-                                    this.sound.play(SoundCue::Flip);
-                                    this.set_toast("Subject titles & colors reset to defaults", false, cx);
-                                }
-                            }),
-                        )),
-                )
-                .when(!self.config.custom_subjects.is_empty(), |d| {
-                    d.child(custom_subj_chips)
-                })
+                .child(subject_cards_grid)
                 .child(
                     div()
                         .flex()
@@ -2506,6 +2429,76 @@ impl EcEngineApp {
                                     Err(e) => {
                                         this.set_toast(format!("{e}"), true, cx);
                                     }
+                                }
+                            }),
+                        ))
+                        .when(has_builtin_visible, |d| {
+                            d.child(lab_button(
+                                "settings-save-subj-labels",
+                                "Save Titles",
+                                Some("check"),
+                                BtnVariant::Primary,
+                                cx.listener(|this, _, _, cx| {
+                                    let mut map = std::collections::HashMap::new();
+                                    map.insert(
+                                        "MATH".to_string(),
+                                        this.settings.subj_math_input.read(cx).value().to_string(),
+                                    );
+                                    map.insert(
+                                        "GEAS".to_string(),
+                                        this.settings.subj_geas_input.read(cx).value().to_string(),
+                                    );
+                                    map.insert(
+                                        "ELECS".to_string(),
+                                        this.settings.subj_elecs_input.read(cx).value().to_string(),
+                                    );
+                                    map.insert(
+                                        "EST".to_string(),
+                                        this.settings.subj_est_input.read(cx).value().to_string(),
+                                    );
+                                    match this.services.config.set_subject_labels(map) {
+                                        Ok(updated) => {
+                                            this.config = updated;
+                                            this.sound.play(SoundCue::Correct);
+                                            this.set_toast("Subject titles saved", false, cx);
+                                        }
+                                        Err(e) => {
+                                            this.set_toast(
+                                                format!("Failed to save subject titles: {e}"),
+                                                true,
+                                                cx,
+                                            );
+                                        }
+                                    }
+                                }),
+                            ))
+                        })
+                        .child(lab_button(
+                            "settings-reset-subj-labels",
+                            "Reset ECE Defaults",
+                            Some("refresh"),
+                            BtnVariant::Secondary,
+                            cx.listener(|this, _, window, cx| {
+                                if let Ok(updated) =
+                                    this.services.config.reset_subjects_to_defaults()
+                                {
+                                    this.config = updated.clone();
+                                    for input in [
+                                        &this.settings.subj_math_input,
+                                        &this.settings.subj_geas_input,
+                                        &this.settings.subj_elecs_input,
+                                        &this.settings.subj_est_input,
+                                    ] {
+                                        input.update(cx, |st, cx| st.set_value("", window, cx));
+                                    }
+                                    this.settings
+                                        .sync_subject_color_pickers(&updated, window, cx);
+                                    this.sound.play(SoundCue::Flip);
+                                    this.set_toast(
+                                        "Restored default ECE subjects, titles & colors",
+                                        false,
+                                        cx,
+                                    );
                                 }
                             }),
                         )),

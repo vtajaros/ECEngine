@@ -811,19 +811,24 @@ fn config_workspace_customization_subject_labels_and_tab_toggles_roundtrip() {
     cfg2.set_subject_color("MATH", "#06B6D4").unwrap();
     assert_eq!(cfg2.get_config().subject_color_rgb("DSP"), 0xA855F7);
     assert_eq!(cfg2.get_config().subject_color_rgb("MATH"), 0x06B6D4);
+    // Built-in ECE subjects can also be removed/hidden and saved in a profile
+    let after_hide = cfg2.remove_custom_subject("GEAS").unwrap();
+    assert!(!after_hide.active_subjects().contains(&"GEAS".to_string()));
     cfg2.save_workspace_profile("Grad School").unwrap();
     assert_eq!(cfg2.get_config().active_profile_name(), "Grad School");
 
-    // Switching back to ECE default restores clean defaults
+    // Switching back to ECE default restores clean defaults (including GEAS)
     let ece = cfg2.load_workspace_profile("ECE").unwrap();
     assert_eq!(ece.active_profile_name(), "ECE");
     assert!(!ece.active_subjects().contains(&"DSP".to_string()));
+    assert!(ece.active_subjects().contains(&"GEAS".to_string()));
     assert_eq!(ece.subject_color_rgb("MATH"), 0xF59E0B);
     assert!(!ece.is_tab_disabled("gauntlet"));
 
-    // Switching back to saved "Grad School" profile restores custom subject, colors & disabled tabs
+    // Switching back to saved "Grad School" profile restores hidden GEAS, custom subject, colors & disabled tabs
     let grad = cfg2.load_workspace_profile("Grad School").unwrap();
     assert!(grad.active_subjects().contains(&"DSP".to_string()));
+    assert!(!grad.active_subjects().contains(&"GEAS".to_string()));
     assert_eq!(grad.subject_color_rgb("DSP"), 0xA855F7);
     assert_eq!(grad.subject_color_rgb("MATH"), 0x06B6D4);
     assert!(grad.is_tab_disabled("gauntlet"));
