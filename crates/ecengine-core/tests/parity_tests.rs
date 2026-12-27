@@ -801,11 +801,16 @@ fn config_workspace_customization_subject_labels_and_tab_toggles_roundtrip() {
     assert!(!reloaded.is_tab_disabled("settings"));
     assert!(!reloaded.is_tab_disabled("looksfam"));
 
-    // Custom subjects + workspace profiles (ECE default + custom saved profile)
+    // Custom subjects + colors + workspace profiles (ECE default + custom saved profile)
     let cfg2 = ConfigStore::new(user_dir);
     assert_eq!(cfg2.get_config().active_profile_name(), "ECE");
+    assert_eq!(cfg2.get_config().subject_color_rgb("MATH"), 0xF59E0B);
     let after_add = cfg2.add_custom_subject("DSP").unwrap();
     assert!(after_add.active_subjects().contains(&"DSP".to_string()));
+    cfg2.set_subject_color("DSP", "#A855F7").unwrap();
+    cfg2.set_subject_color("MATH", "#06B6D4").unwrap();
+    assert_eq!(cfg2.get_config().subject_color_rgb("DSP"), 0xA855F7);
+    assert_eq!(cfg2.get_config().subject_color_rgb("MATH"), 0x06B6D4);
     cfg2.save_workspace_profile("Grad School").unwrap();
     assert_eq!(cfg2.get_config().active_profile_name(), "Grad School");
 
@@ -813,11 +818,14 @@ fn config_workspace_customization_subject_labels_and_tab_toggles_roundtrip() {
     let ece = cfg2.load_workspace_profile("ECE").unwrap();
     assert_eq!(ece.active_profile_name(), "ECE");
     assert!(!ece.active_subjects().contains(&"DSP".to_string()));
+    assert_eq!(ece.subject_color_rgb("MATH"), 0xF59E0B);
     assert!(!ece.is_tab_disabled("gauntlet"));
 
-    // Switching back to saved "Grad School" profile restores custom subject & disabled tabs
+    // Switching back to saved "Grad School" profile restores custom subject, colors & disabled tabs
     let grad = cfg2.load_workspace_profile("Grad School").unwrap();
     assert!(grad.active_subjects().contains(&"DSP".to_string()));
+    assert_eq!(grad.subject_color_rgb("DSP"), 0xA855F7);
+    assert_eq!(grad.subject_color_rgb("MATH"), 0x06B6D4);
     assert!(grad.is_tab_disabled("gauntlet"));
     assert_eq!(grad.subject_label("MATH"), "Calculus & Algebra");
 

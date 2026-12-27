@@ -2030,31 +2030,72 @@ impl EcEngineApp {
             );
         }
 
-        // Custom subject chips
-        let mut custom_subj_chips = div().flex().flex_wrap().items_center().gap(px(6.0));
+        // 8-color accent palette for subject pills (built-in ECE + custom subjects)
+        const SUBJECT_COLOR_SWATCHES: &[(&str, u32)] = &[
+            ("#F59E0B", 0xF59E0B), // Amber (MATH default)
+            ("#3B82F6", 0x3B82F6), // Blue (GEAS default)
+            ("#EF4444", 0xEF4444), // Red (ELECS default)
+            ("#22C55E", 0x22C55E), // Emerald (EST default)
+            ("#00FF41", 0x00FF41), // Neon Green
+            ("#A855F7", 0xA855F7), // Purple
+            ("#06B6D4", 0x06B6D4), // Cyan
+            ("#EC4899", 0xEC4899), // Pink
+        ];
+
+        // Custom subject chips (with inline color dot picker + remove)
+        let mut custom_subj_chips = div().flex().flex_wrap().items_center().gap(px(8.0));
         for (ci, subj) in self.config.custom_subjects.iter().enumerate() {
             let subj_rm = subj.clone();
+            let active_rgb = self.config.subject_color_rgb(subj);
+            let active_shift = (active_rgb & 0x00FF_FFFF) << 8;
+            let mut swatches = div().flex().items_center().gap(px(4.0));
+            for (si, &(hex_str, rgb)) in SUBJECT_COLOR_SWATCHES.iter().enumerate() {
+                let selected = rgb == active_rgb;
+                let subj_col = subj.clone();
+                swatches = swatches.child(
+                    div()
+                        .id(("settings-custom-subj-col", ci * 16 + si))
+                        .size(px(13.0))
+                        .rounded_full()
+                        .bg(gpui::rgba(((rgb & 0x00FF_FFFF) << 8) | 0xFF))
+                        .border_2()
+                        .border_color(if selected {
+                            c(TEXT_PRIMARY)
+                        } else {
+                            gpui::rgba(0x000000_00).into()
+                        })
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Ok(updated) =
+                                this.services.config.set_subject_color(&subj_col, hex_str)
+                            {
+                                this.config = updated;
+                                this.sound.play(SoundCue::Flip);
+                                cx.notify();
+                            }
+                        })),
+                );
+            }
             custom_subj_chips = custom_subj_chips.child(
                 div()
-                    .pl(px(10.0))
-                    .pr(px(6.0))
-                    .py(px(4.5))
-                    .rounded(px(7.0))
-                    .bg(c(BG_SURFACE_ALT))
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(8.0))
+                    .bg(gpui::rgba(active_shift | 0x20))
                     .border_1()
-                    .border_color(c(BORDER_ACCENT))
+                    .border_color(gpui::rgba(active_shift | 0xAA))
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
-                    .child(div().size(px(6.0)).rounded_full().bg(c(ACCENT)))
+                    .gap(px(8.0))
                     .child(
                         div()
                             .text_xs()
                             .font_family(FONT_MONO)
                             .font_weight(FontWeight::BOLD)
-                            .text_color(c(TEXT_PRIMARY))
+                            .text_color(gpui::rgba(active_shift | 0xFF))
                             .child(subj.clone()),
                     )
+                    .child(swatches)
                     .child(
                         div()
                             .id(("settings-rm-custom-subj", ci))
@@ -2177,21 +2218,74 @@ impl EcEngineApp {
             );
         }
 
-        let subj_field = |code: &'static str, input_entity: &Entity<InputState>| {
+        let subj_field = |slot_idx: usize,
+                          code: &'static str,
+                          input_entity: &Entity<InputState>,
+                          active_rgb: u32,
+                          cx: &mut Context<Self>| {
+            let active_shift = (active_rgb & 0x00FF_FFFF) << 8;
+            let mut swatches = div().flex().items_center().flex_wrap().gap(px(4.0));
+            for (si, &(hex_str, rgb)) in SUBJECT_COLOR_SWATCHES.iter().enumerate() {
+                let selected = rgb == active_rgb;
+                swatches = swatches.child(
+                    div()
+                        .id(("settings-builtin-subj-col", slot_idx * 16 + si))
+                        .size(px(13.0))
+                        .rounded_full()
+                        .bg(gpui::rgba(((rgb & 0x00FF_FFFF) << 8) | 0xFF))
+                        .border_2()
+                        .border_color(if selected {
+                            c(TEXT_PRIMARY)
+                        } else {
+                            gpui::rgba(0x000000_00).into()
+                        })
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Ok(updated) =
+                                this.services.config.set_subject_color(code, hex_str)
+                            {
+                                this.config = updated;
+                                this.sound.play(SoundCue::Flip);
+                                cx.notify();
+                            }
+                        })),
+                );
+            }
             div()
                 .flex()
                 .flex_col()
-                .gap(px(4.0))
+                .gap(px(5.0))
                 .child(
                     div()
-                        .text_xs()
-                        .font_family(FONT_MONO)
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(c(TEXT_MUTED))
-                        .child(code),
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .size(px(7.0))
+                                .rounded_full()
+                                .bg(gpui::rgba(active_shift | 0xFF)),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_family(FONT_MONO)
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(gpui::rgba(active_shift | 0xFF))
+                                .child(code),
+                        ),
                 )
                 .child(Input::new(input_entity).appearance(true))
+                .child(swatches)
         };
+        let math_col_rgb = self.config.subject_color_rgb("MATH");
+        let geas_col_rgb = self.config.subject_color_rgb("GEAS");
+        let elecs_col_rgb = self.config.subject_color_rgb("ELECS");
+        let est_col_rgb = self.config.subject_color_rgb("EST");
+        let subj_math_field = subj_field(0, "MATH", &self.settings.subj_math_input, math_col_rgb, cx);
+        let subj_geas_field = subj_field(1, "GEAS", &self.settings.subj_geas_input, geas_col_rgb, cx);
+        let subj_elecs_field = subj_field(2, "ELECS", &self.settings.subj_elecs_input, elecs_col_rgb, cx);
+        let subj_est_field = subj_field(3, "EST", &self.settings.subj_est_input, est_col_rgb, cx);
 
         let workspace_card = Self::settings_section(
             "Workspace Customization",
@@ -2291,10 +2385,10 @@ impl EcEngineApp {
                         .grid()
                         .grid_cols(4)
                         .gap(px(8.0))
-                        .child(subj_field("MATH", &self.settings.subj_math_input))
-                        .child(subj_field("GEAS", &self.settings.subj_geas_input))
-                        .child(subj_field("ELECS", &self.settings.subj_elecs_input))
-                        .child(subj_field("EST", &self.settings.subj_est_input)),
+                        .child(subj_math_field)
+                        .child(subj_geas_field)
+                        .child(subj_elecs_field)
+                        .child(subj_est_field),
                 )
                 .child(
                     div()
@@ -2346,11 +2440,16 @@ impl EcEngineApp {
                             Some("refresh"),
                             BtnVariant::Secondary,
                             cx.listener(|this, _, window, cx| {
-                                if let Ok(updated) = this
+                                if let Ok(mut updated) = this
                                     .services
                                     .config
                                     .set_subject_labels(std::collections::HashMap::new())
                                 {
+                                    for code in ["MATH", "GEAS", "ELECS", "EST"] {
+                                        if let Ok(u) = this.services.config.set_subject_color(code, "") {
+                                            updated = u;
+                                        }
+                                    }
                                     this.config = updated;
                                     for input in [
                                         &this.settings.subj_math_input,
@@ -2361,7 +2460,7 @@ impl EcEngineApp {
                                         input.update(cx, |st, cx| st.set_value("", window, cx));
                                     }
                                     this.sound.play(SoundCue::Flip);
-                                    this.set_toast("Subject titles reset to defaults", false, cx);
+                                    this.set_toast("Subject titles & colors reset to defaults", false, cx);
                                 }
                             }),
                         )),

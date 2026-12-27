@@ -301,9 +301,9 @@ impl EcEngineApp {
         .detach();
     }
 
-    /// Physical 2-phase interruptible card flip (~240ms total):
-    /// Phase 1 (~110ms) folds outgoing face inward horizontally -> swaps face at midpoint ->
-    /// Phase 2 (~130ms ease-out) unfolds incoming face smoothly without text jitter.
+    /// Physical 2-phase interruptible vertical card flip (~430ms total, shared by Flashcards & Formulas):
+    /// Phase 1 (~190ms) folds outgoing face vertically toward the spine -> swaps face at midpoint ->
+    /// Phase 2 (~240ms ease-out quint) unfolds incoming face smoothly back to full height.
     pub fn flashcards_flip(&mut self, cx: &mut Context<Self>) {
         self.services.tts.kill_all();
         let Some(ref mut sess) = self.flashcards.session else {
@@ -322,7 +322,7 @@ impl EcEngineApp {
             cx.notify();
             cx.spawn(async move |this, cx| {
                 cx.background_executor()
-                    .timer(Duration::from_millis(135))
+                    .timer(Duration::from_millis(245))
                     .await;
                 let _ = this.update(cx, |app, cx| {
                     if let Some(ref mut s) = app.flashcards.session {
@@ -344,7 +344,7 @@ impl EcEngineApp {
 
         cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(Duration::from_millis(110))
+                .timer(Duration::from_millis(190))
                 .await;
             let mut next_nonce = None;
             let _ = this.update(cx, |app, cx| {
@@ -361,7 +361,7 @@ impl EcEngineApp {
 
             if let Some(unfold_nonce) = next_nonce {
                 cx.background_executor()
-                    .timer(Duration::from_millis(135))
+                    .timer(Duration::from_millis(245))
                     .await;
                 let _ = this.update(cx, |app, cx| {
                     if let Some(ref mut s) = app.flashcards.session {
@@ -1336,11 +1336,17 @@ impl EcEngineApp {
             } else {
                 self.config.subject_label(&code)
             };
+            let color_rgb = if code == "All" {
+                None
+            } else {
+                Some(self.config.subject_color_rgb(&code))
+            };
             let owned = code.clone();
             subject_pills = subject_pills.child(subject_filter_pill(
                 ("fc-subj", si),
                 &code,
                 display_label,
+                color_rgb,
                 active,
                 cx.listener(move |this, _, _, cx| {
                     this.flashcards.subject_filter = if owned == "All" {

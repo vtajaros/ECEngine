@@ -86,6 +86,8 @@ pub struct WorkspaceProfile {
     pub name: String,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub subject_labels: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub subject_colors: HashMap<String, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub custom_subjects: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -132,6 +134,8 @@ pub struct AppConfig {
     pub auto_check_updates: Option<bool>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub subject_labels: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub subject_colors: HashMap<String, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub custom_subjects: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -176,6 +180,27 @@ impl AppConfig {
             }
         }
         code.to_string()
+    }
+
+    /// Returns the 24-bit RGB hex color (`0xRRGGBB`) for a subject code (built-in or custom),
+    /// using the user's configured color override when set or the ECE default palette otherwise.
+    pub fn subject_color_rgb(&self, code: &str) -> u32 {
+        let key = code.trim().to_ascii_uppercase();
+        if let Some(hex) = self.subject_colors.get(&key) {
+            let clean = hex.trim().trim_start_matches('#');
+            if clean.len() == 6 {
+                if let Ok(rgb) = u32::from_str_radix(clean, 16) {
+                    return rgb;
+                }
+            }
+        }
+        match key.as_str() {
+            "MATH" => 0xF59E0B,
+            "GEAS" => 0x3B82F6,
+            "ELECS" => 0xEF4444,
+            "EST" => 0x22C55E,
+            _ => 0x00FF41,
+        }
     }
 
     /// Returns `true` when an optional sidebar tab key is disabled in config.
@@ -621,14 +646,36 @@ impl ConfigStore {
     /// Removes a user-defined custom subject title.
     pub fn remove_custom_subject(&self, name: &str) -> Result<AppConfig> {
         let trimmed = name.trim();
+        let key = trimmed.to_ascii_uppercase();
         let mut cfg = self.state.lock().unwrap_or_else(|e| e.into_inner());
         cfg.custom_subjects
             .retain(|s| !s.eq_ignore_ascii_case(trimmed));
+        cfg.subject_colors.remove(&key);
         self.write_atomic(&cfg)?;
         Ok(cfg.clone())
     }
 
-    /// Saves the current subject titles, custom subjects, and disabled tabs as a named workspace profile.
+    /// Sets or clears (`hex` empty) a custom `#RRGGBB` color for a subject code (built-in or custom).
+    pub fn set_subject_color(&self, code: &str, hex: &str) -> Result<AppConfig> {
+        let key = code.trim().to_ascii_uppercase();
+        if key.is_empty() {
+            return Err(CoreError::Validation("Subject code cannot be empty".into()));
+        }
+        let clean = hex.trim().trim_start_matches('#');
+        let mut cfg = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if clean.is_empty() {
+            cfg.subject_colors.remove(&key);
+        } else if clean.len() == 6 && u32::from_str_radix(clean, 16).is_ok() {
+            cfg.subject_colors
+                .insert(key, format!("#{}", clean.to_ascii_uppercase()));
+        } else {
+            return Err(CoreError::Validation(format!("Invalid hex color: {hex}")));
+        }
+        self.write_atomic(&cfg)?;
+        Ok(cfg.clone())
+    }
+
+    /// Saves the current subject titles, colors, custom subjects, and disabled tabs as a named workspace profile.
     pub fn save_workspace_profile(&self, name: &str) -> Result<AppConfig> {
         let trimmed = name.trim();
         if trimmed.is_empty() {
@@ -638,6 +685,7 @@ impl ConfigStore {
         let snapshot = WorkspaceProfile {
             name: trimmed.to_string(),
             subject_labels: cfg.subject_labels.clone(),
+            subject_colors: cfg.subject_colors.clone(),
             custom_subjects: cfg.custom_subjects.clone(),
             disabled_tabs: cfg.disabled_tabs.clone(),
         };
@@ -666,11 +714,13 @@ impl ConfigStore {
             .cloned()
         {
             cfg.subject_labels = profile.subject_labels;
+            cfg.subject_colors = profile.subject_colors;
             cfg.custom_subjects = profile.custom_subjects;
             cfg.disabled_tabs = profile.disabled_tabs;
             cfg.active_profile = Some(profile.name);
         } else if trimmed.eq_ignore_ascii_case(DEFAULT_PROFILE_NAME) {
             cfg.subject_labels.clear();
+            cfg.subject_colors.clear();
             cfg.custom_subjects.clear();
             cfg.disabled_tabs.clear();
             cfg.active_profile = Some(DEFAULT_PROFILE_NAME.to_string());

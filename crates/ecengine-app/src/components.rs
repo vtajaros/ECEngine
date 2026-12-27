@@ -19,7 +19,8 @@ use gpui::{
 
 use crate::theme::{
     accent_glow_shadow, c, mcq_correct_glow_shadow, mcq_wrong_glow_shadow, subject_badge_colors,
-    subject_filter_active_colors, ACCENT, ACCENT_TINT, ACCENT_TINT_HOVER, BG_BUTTON_DARK,
+    subject_filter_active_colors, subject_filter_active_colors_rgb, ACCENT, ACCENT_TINT,
+    ACCENT_TINT_HOVER, BG_BUTTON_DARK,
     BG_SURFACE, BG_SURFACE_ALT, BG_SURFACE_HOVER, BORDER_ACCENT, BORDER_DEFAULT, BORDER_STRONG,
     BORDER_SUBTLE, DANGER, DANGER_BORDER, DANGER_TINT, DANGER_TINT_HOVER, FONT_MONO, TEXT_MUTED,
     TEXT_ON_LIGHT, TEXT_PRIMARY, TEXT_SECONDARY,
@@ -157,20 +158,24 @@ pub fn subject_filter_pill(
     id: impl Into<ElementId>,
     code: &str,
     label: impl Into<String>,
+    color_rgb: Option<u32>,
     is_active: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
     let label = label.into();
     if is_active {
-        let (bg, fg, border, glow) = subject_filter_active_colors(code);
+        let (bg, fg, border, glow) = match color_rgb {
+            Some(rgb) => subject_filter_active_colors_rgb(rgb),
+            None => subject_filter_active_colors(code),
+        };
         div()
             .id(id)
             .flex()
             .items_center()
             .justify_center()
-            .px(px(12.0))
-            .py(px(6.0))
-            .rounded(px(7.0))
+            .px(px(14.0))
+            .py(px(6.5))
+            .rounded(px(8.0))
             .bg(bg)
             .border_1()
             .border_color(border)
@@ -190,19 +195,23 @@ pub fn subject_filter_pill(
             .flex()
             .items_center()
             .justify_center()
-            .px(px(12.0))
-            .py(px(6.0))
-            .rounded(px(7.0))
-            .bg(rgba(0x000000_00))
+            .px(px(14.0))
+            .py(px(6.5))
+            .rounded(px(8.0))
+            .bg(c(BG_BUTTON_DARK))
             .border_1()
-            .border_color(rgba(0x000000_00))
+            .border_color(c(BORDER_DEFAULT))
             .text_xs()
             .font_family(FONT_MONO)
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(c(TEXT_MUTED))
             .whitespace_nowrap()
             .cursor_pointer()
-            .hover(|s| s.bg(c(BG_SURFACE)).text_color(c(TEXT_PRIMARY)))
+            .hover(|s| {
+                s.bg(c(BG_SURFACE))
+                    .border_color(c(TEXT_MUTED))
+                    .text_color(c(TEXT_PRIMARY))
+            })
             .active(|s| s.opacity(0.82))
             .on_click(on_click)
             .child(label)
@@ -2092,36 +2101,43 @@ pub fn animate_slide_in<T: Styled + AnimationExt + IntoElement + 'static>(
 /// Phase 1 of the physical 2-phase card flip (~110ms ease-in):
 /// Folds the outgoing card face inward horizontally toward the spine without reflowing text
 /// (the inner card content maintains fixed width inside the `overflow_hidden` shell).
+/// Phase 1 of the physical 2-phase vertical card flip (~190ms smooth ease-in):
+/// Folds the outgoing card face vertically toward the horizontal spine with subtle perspective pinch.
 pub fn animate_flip_fold_out<T: Styled + AnimationExt + IntoElement + 'static>(
     el: T,
     id: impl Into<ElementId>,
 ) -> impl IntoElement {
     el.with_animation(
         id,
-        Animation::new(Duration::from_millis(110)),
+        Animation::new(Duration::from_millis(190)),
         |this, delta| {
             let ease_in = delta * delta;
-            let inset = ease_in * 280.0;
-            this.mx(px(inset))
-                .opacity(1.0 - 0.72 * ease_in)
+            let v_inset = ease_in * 115.0;
+            let h_pinch = ease_in * 18.0;
+            this.my(px(v_inset))
+                .mx(px(h_pinch))
+                .opacity(1.0 - 0.85 * ease_in)
                 .border_color(c(ACCENT))
         },
     )
 }
 
-/// Phase 2 of the physical 2-phase card flip (~130ms ease-out quint):
-/// Unfolds the incoming card face smoothly from the folded spine back to full width.
+/// Phase 2 of the physical 2-phase vertical card flip (~240ms ease-out quint):
+/// Unfolds the incoming card face smoothly from the horizontal spine back to full height.
 pub fn animate_flip_unfold_in<T: Styled + AnimationExt + IntoElement + 'static>(
     el: T,
     id: impl Into<ElementId>,
 ) -> impl IntoElement {
     el.with_animation(
         id,
-        Animation::new(Duration::from_millis(130)).with_easing(ease_out_quint()),
+        Animation::new(Duration::from_millis(240)).with_easing(ease_out_quint()),
         |this, delta| {
             let inv = 1.0 - delta;
-            let inset = inv * 280.0;
-            this.mx(px(inset)).opacity(0.28 + 0.72 * delta)
+            let v_inset = inv * 115.0;
+            let h_pinch = inv * 18.0;
+            this.my(px(v_inset))
+                .mx(px(h_pinch))
+                .opacity(0.15 + 0.85 * delta)
         },
     )
 }

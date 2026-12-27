@@ -126,22 +126,32 @@ pub fn subject_badge_colors(code: &str) -> (Hsla, Hsla, Hsla) {
 }
 
 /// Active subject filter pill colors `(bg, fg, border, glow_shadow)` matching `getSubjectFilterClasses`.
-pub fn subject_filter_active_colors(code: &str) -> (Hsla, Hsla, Hsla, Vec<BoxShadow>) {
-    let (bg, fg, glow_rgba) = match code {
-        "MATH" => (SUBJ_MATH, 0x111111_FF, 0xF59E0B_4D),
-        "GEAS" => (SUBJ_GEAS, TEXT_WHITE, 0x3B82F6_4D),
-        "ELECS" => (SUBJ_ELECS, TEXT_WHITE, 0xEF4444_4D),
-        "EST" => (SUBJ_EST, 0x111111_FF, 0x22C55E_4D),
-        _ => (ACCENT, TEXT_ON_LIGHT, 0x00FF41_4D),
-    };
+/// Electron-style translucent tinted subject filter pill colors (bg, fg, border, glow)
+/// for any 24-bit `0xRRGGBB` accent color.
+pub fn subject_filter_active_colors_rgb(rgb: u32) -> (Hsla, Hsla, Hsla, Vec<BoxShadow>) {
+    let rgb_shift = (rgb & 0x00FF_FFFF) << 8;
+    let bg = rgba(rgb_shift | 0x24).into();
+    let fg = rgba(rgb_shift | 0xFF).into();
+    let border = rgba(rgb_shift | 0xB8).into();
     let shadow = vec![BoxShadow {
-        color: rgba(glow_rgba).into(),
+        color: rgba(rgb_shift | 0x38).into(),
         offset: point(px(0.0), px(0.0)),
-        blur_radius: px(10.0),
+        blur_radius: px(12.0),
         spread_radius: px(0.0),
         inset: false,
     }];
-    (c(bg), c(fg), c(bg), shadow)
+    (bg, fg, border, shadow)
+}
+
+pub fn subject_filter_active_colors(code: &str) -> (Hsla, Hsla, Hsla, Vec<BoxShadow>) {
+    let rgb = match code {
+        "MATH" => 0xF59E0B,
+        "GEAS" => 0x3B82F6,
+        "ELECS" => 0xEF4444,
+        "EST" => 0x22C55E,
+        _ => 0x00FF41,
+    };
+    subject_filter_active_colors_rgb(rgb)
 }
 
 /// Elevated study card drop shadow for depth on `#0D0D0D` canvas.

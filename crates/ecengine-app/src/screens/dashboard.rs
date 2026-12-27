@@ -14,7 +14,6 @@ use ecengine_core::stats::{
     get_subject_breakdown, get_subject_progress, AccuracyTrendRow, DashboardStats, GlobalStats,
     SubjectBreakdownRow, SubjectProgressRow,
 };
-use ecengine_core::tos::overall_weighted_progress;
 use gpui::{
     canvas, div, fill, point, prelude::FluentBuilder, px, relative, rgba, size, Bounds, Context,
     FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, PathBuilder,
@@ -1048,11 +1047,6 @@ impl EcEngineApp {
         let exam_date = parse_naive_date(self.config.exam_date.as_deref());
         let preboard_date = parse_naive_date(self.config.preboard_date.as_deref());
         let streak = compute_study_streak(&d.stats.dates, &d.activity_history);
-        let tos_pct = overall_weighted_progress(
-            &self.ui_state.checklist_reviewed,
-            &self.ui_state.checklist_refresher,
-            &self.ui_state.checklist_self_review,
-        );
 
         let mut breakdown_map: HashMap<&'static str, i64> = HashMap::new();
         for row in &d.subject_breakdown {
@@ -1111,31 +1105,31 @@ impl EcEngineApp {
             };
 
             div()
-                .px(px(11.0))
-                .py(px(5.0))
-                .rounded(px(8.0))
+                .px(px(18.0))
+                .py(px(8.0))
+                .rounded(px(9.0))
                 .bg(c(BG_SURFACE))
                 .border_1()
                 .border_color(border_col)
                 .flex()
                 .items_center()
-                .gap(px(10.0))
+                .gap(px(16.0))
                 .child(
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(1.0))
+                        .gap(px(2.0))
                         .child(
                             div()
                                 .font_family(font_display())
-                                .text_size(px(9.0))
+                                .text_size(px(10.5))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(sec_col)
                                 .child(title),
                         )
                         .child(
                             div()
-                                .text_size(px(9.5))
+                                .text_size(px(10.5))
                                 .font_family(FONT_MONO)
                                 .text_color(c(TEXT_MUTED))
                                 .child(target.format("%b %d, %Y").to_string()),
@@ -1145,12 +1139,12 @@ impl EcEngineApp {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
-                        .child(unit(format!("{weeks}"), "WKS", c(TEXT_PRIMARY)))
-                        .child(unit(format!("{total_days}"), "DAYS", c(TEXT_PRIMARY)))
-                        .child(unit(format!("{hours:02}"), "HRS", c(TEXT_PRIMARY)))
-                        .child(unit(format!("{mins:02}"), "MIN", c(TEXT_PRIMARY)))
-                        .child(unit(format!("{secs:02}"), "SEC", sec_col)),
+                        .gap(px(10.0))
+                        .child(div().min_w(px(36.0)).flex().justify_center().child(unit(format!("{weeks}"), "WKS", c(TEXT_PRIMARY))))
+                        .child(div().min_w(px(40.0)).flex().justify_center().child(unit(format!("{total_days}"), "DAYS", c(TEXT_PRIMARY))))
+                        .child(div().min_w(px(36.0)).flex().justify_center().child(unit(format!("{hours:02}"), "HRS", c(TEXT_PRIMARY))))
+                        .child(div().min_w(px(36.0)).flex().justify_center().child(unit(format!("{mins:02}"), "MIN", c(TEXT_PRIMARY))))
+                        .child(div().min_w(px(36.0)).flex().justify_center().child(unit(format!("{secs:02}"), "SEC", sec_col))),
                 )
         };
 
@@ -1186,78 +1180,16 @@ impl EcEngineApp {
             ));
         }
 
-        countdown_inline = countdown_inline
-            .child(
-                div()
-                    .px(px(8.0))
-                    .py(px(5.0))
-                    .rounded(px(6.0))
-                    .bg(c(BG_BUTTON_DARK))
-                    .border_1()
-                    .border_color(if streak > 0 {
-                        c(BORDER_ACCENT)
-                    } else {
-                        c(BORDER_SUBTLE)
-                    })
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .child(icon(
-                        "flame",
-                        11.5,
-                        if streak > 0 { c(ACCENT) } else { c(TEXT_MUTED) },
-                    ))
-                    .child(
-                        div()
-                            .text_size(px(10.5))
-                            .font_family(FONT_MONO)
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(if streak > 0 {
-                                c(ACCENT)
-                            } else {
-                                c(TEXT_SECONDARY)
-                            })
-                            .child(format!("{streak}d streak")),
-                    ),
-            )
-            .child(
-                div()
-                    .px(px(8.0))
-                    .py(px(5.0))
-                    .rounded(px(6.0))
-                    .bg(c(BG_BUTTON_DARK))
-                    .border_1()
-                    .border_color(c(BORDER_DEFAULT))
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .child(icon("target", 11.5, c(ACCENT)))
-                    .child(
-                        div()
-                            .text_size(px(10.5))
-                            .font_family(FONT_MONO)
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(c(TEXT_PRIMARY))
-                            .child(format!("ToS {tos_pct:.0}%")),
-                    ),
-            )
-            .child(lab_button(
-                "dash-countdown-edit",
-                "",
-                Some("edit"),
-                BtnVariant::Ghost,
-                cx.listener(|this, _, _, cx| this.switch_nav(NavTab::Settings, cx)),
-            ))
-            .child(lab_button(
-                "dash-btn-refresh",
-                "",
-                Some("refresh"),
-                BtnVariant::Ghost,
-                cx.listener(|this, _, _, cx| {
-                    this.dashboard_refresh();
-                    cx.notify();
-                }),
-            ));
+        countdown_inline = countdown_inline.child(lab_button(
+            "dash-btn-refresh",
+            "",
+            Some("refresh"),
+            BtnVariant::Ghost,
+            cx.listener(|this, _, _, cx| {
+                this.dashboard_refresh();
+                cx.notify();
+            }),
+        ));
 
         let header = div()
             .w_full()
@@ -1639,7 +1571,7 @@ impl EcEngineApp {
             "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
         ];
 
-        let (cell_px, cell_gap) = (20.0_f32, 6.0_f32);
+        let (cell_px, cell_gap) = (18.0_f32, 4.5_f32);
         let dow_w = 28.0_f32;
         let dow_mr = 6.0_f32;
 
@@ -1953,11 +1885,13 @@ impl EcEngineApp {
             } else {
                 self.config.subject_label(label)
             };
+            let color_rgb = filter_val.map(|code| self.config.subject_color_rgb(code));
             let next_val = filter_val.map(|s| s.to_string());
             subject_pills = subject_pills.child(subject_filter_pill(
                 ("dash-trend", idx),
                 label,
                 display_label,
+                color_rgb,
                 is_active,
                 cx.listener(move |this, _, _, cx| {
                     this.dashboard.trend_subject = next_val.clone();

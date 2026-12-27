@@ -2845,11 +2845,13 @@ impl EcEngineApp {
         for (si, code) in self.config.active_subjects().into_iter().enumerate() {
             let active = self.editor.subject == code;
             let display_label = self.config.subject_label(&code);
+            let color_rgb = Some(self.config.subject_color_rgb(&code));
             let owned = code.clone();
             subject_pills = subject_pills.child(div().flex_1().min_w(px(62.0)).child(subject_filter_pill(
                 ("ed-subj", si),
                 &code,
                 display_label,
+                color_rgb,
                 active,
                 cx.listener(move |this, _, _, cx| {
                     this.editor.subject = owned.clone();

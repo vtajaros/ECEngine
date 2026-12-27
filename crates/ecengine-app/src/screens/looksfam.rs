@@ -2147,11 +2147,17 @@ impl EcEngineApp {
             } else {
                 self.config.subject_label(&code)
             };
+            let color_rgb = if code == "All" {
+                None
+            } else {
+                Some(self.config.subject_color_rgb(&code))
+            };
             let code_owned = code.clone();
             subject_pills = subject_pills.child(subject_filter_pill(
                 ("lf-subj", si),
                 &code,
                 display_label,
+                color_rgb,
                 is_active,
                 cx.listener(move |this, _, _, cx| {
                     this.looksfam.subject_filter = if code_owned == "All" {
