@@ -14,6 +14,7 @@
 
   <p>
     <a href="#features">Features</a> •
+    <a href="#tutorial-creating--importing-decks">Deck Creation Tutorial</a> •
     <a href="#building-from-source">Building from Source</a> •
     <a href="#local-first-storage--compatibility">Storage &amp; Compatibility</a> •
     <a href="#performance">Performance</a> •
@@ -23,7 +24,7 @@
 
 ---
 
-**ECEngine `v1.0.0`** is a ground-up **pure-Rust + GPUI** native desktop application for ECE &amp; ECT licensure exam preparation—unifying multiple-choice drills (**LooksFam**), SM-2 spaced-repetition **Flashcards &amp; Formulas**, a competitive Elo speed-run arena (**Gauntlet**), **Analytics &amp; Statistical EDA**, official **2022 PRC EELE ToS &amp; Weighted Checklist**, a **7-tab KaTeX/LaTeX Equation Editor** with Typst math rendering and in-process A4 PDF export, **Multi-Deck JSON Export/Import**, **Workspace Profiles**, **BYOK Multi-Provider AI**, and a built-in **Focus Timer &amp; Pomodoro Drawer** in a single self-contained native binary.
+**ECEngine `v1.0.0`** is a ground-up **pure-Rust + GPUI** native desktop application for ECE &amp; ECT licensure exam preparation—unifying multiple-choice drills (**LooksFam**), SM-2 spaced-repetition **Flashcards &amp; Formulas**, a competitive Elo speed-run arena (**Gauntlet**), **Analytics &amp; Statistical EDA**, the official **2022 PRC EELE ToS &amp; Weighted Checklist**, a **7-tab KaTeX/LaTeX Equation Editor** with Typst math rendering and in-process A4 PDF export, **Multi-Deck JSON Export/Import**, **Workspace Profiles**, **BYOK Multi-Provider AI**, and a built-in **Focus Timer &amp; Pomodoro Drawer** in a single self-contained native binary.
 
 All decks, diagrams, ratings, and study logs live locally in **SQLite (schema v18)**—backward-compatible with existing `v0.1.x` databases and the **[ECEngine Companion Mobile App](https://github.com/vtajaros/ECEngine-companion-app)**.
 
@@ -39,48 +40,178 @@ All decks, diagrams, ratings, and study logs live locally in **SQLite (schema v1
   <tr>
     <td width="50%" align="center">
       <img src="resources/screenshots/rust/looksfam.png" alt="LooksFam Deck Browser & Obsidian Folder Sidebar" /><br />
-      <sub>LooksFam MCQ browser with 5-subject filters &amp; Obsidian-style nested folders</sub>
+      <sub><b>LooksFam</b> — MCQ browser with 5-subject filters, bookmarks &amp; nested folders</sub>
     </td>
     <td width="50%" align="center">
       <img src="resources/screenshots/rust/printview.png" alt="Native Typst Test Paper View" /><br />
-      <sub>Floating Test Paper View &amp; 1:1 Typst A4 PDF exporter with LaTeX math</sub>
+      <sub><b>Test Paper View (PrintView)</b> — Floating exam sheet &amp; 1:1 Typst A4 PDF exporter</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="resources/screenshots/rust/flashcards.png" alt="SM-2 Flashcards Browser" /><br />
+      <sub><b>SM-2 Flashcards</b> — Active recall decks with mastery progress &amp; folder tree</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="resources/screenshots/rust/formulas.png" alt="Formulas Deck Browser" /><br />
+      <sub><b>Formula Studio</b> — Dedicated LaTeX equation decks with Drill &amp; Preview modes</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
       <img src="resources/screenshots/rust/gauntlet.png" alt="Gauntlet Arena Hub" /><br />
-      <sub>Gauntlet Arena — Timed &amp; Survival runs with 7-tier QUANTUM Elo ladder</sub>
+      <sub><b>Gauntlet Arena</b> — Timed &amp; Survival runs with 7-tier QUANTUM Elo ladder</sub>
     </td>
     <td width="50%" align="center">
       <img src="resources/screenshots/rust/analytics-tos.png" alt="Analytics and PRC ToS Matrix" /><br />
-      <sub>Analytics &amp; EDA — PRC ToS Coverage Matrix (181/181 subtopics)</sub>
+      <sub><b>Analytics &amp; EDA</b> — PRC ToS Coverage Matrix (181/181 subtopics) &amp; card inspector</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
       <img src="resources/screenshots/rust/eele-tos.png" alt="2022 EELE Table of Specifications" /><br />
-      <sub>Official 2022 PRC EELE Table of Specifications &amp; cognitive blueprint</sub>
+      <sub><b>EELE ToS</b> — Official 2022 PRC syllabus &amp; Bloom cognitive blueprint</sub>
     </td>
     <td width="50%" align="center">
       <img src="resources/screenshots/rust/checklist.png" alt="Weighted Review Checklist" /><br />
-      <sub>Weighted Review (10%) / Refresher (20%) / Self-Review (70%) tracker</sub>
+      <sub><b>Weighted Checklist</b> — Review (10%) / Refresher (20%) / Self-Review (70%) readiness</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="resources/screenshots/rust/focus-timer.png" alt="Built-In Focus Timer & Pomodoro Drawer" /><br />
+      <sub><b>Focus Timer (`Ctrl+T`)</b> — Classic/Progressive Pomodoro, custom timers &amp; Quick Command Bar</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="resources/screenshots/rust/settings.png" alt="Workspace Profiles & Settings" /><br />
+      <sub><b>Settings &amp; Profiles</b> — Exam countdown, custom subjects, color pickers &amp; backups</sub>
     </td>
   </tr>
 </table>
 
-### Core Study & Productivity Modules
+---
 
-- **LooksFam (Learn &amp; Test Modes)**: Partitioned Learn Mode with `RetryIntro` pass, timed Test Mode with 2-stage Summary/Review &amp; `Retry Wrong Items`, PRC ToS virtual decks, Bookmarks, Obsidian-style nested folder tree (`study` &amp; `formula` scopes with drag-and-drop), and active-session exit guardrails.
-- **SM-2 Flashcards &amp; Formulas**: Vertical card flip, SM-2 spaced repetition (`Again` / `Hard` / `Good` / `Easy`), Written Mode, Favorites, Sort &amp; Source Tag filters, plus dedicated Formula Mode (`backIsPlainText` &amp; variable breakdown).
-- **Gauntlet Arena**: Timed &amp; Survival runs with `3-2-1-GO!` countdown, **7-tier QUANTUM Elo ladder** (*Insulator → Semiconductor → Conductor → Copper → Silver → Superconductor → Quantum 2400+*) with progressive rank-scaled scoring (ignoring 0-answer subjects in Overall Elo), **Multi-Topic ToS filter**, **24-hour cooldown** stratified question sampler (weak/unseen/spaced-review blend across built-in &amp; custom subjects), adaptive `rodio` BGM, and 2-column post-run review.
-- **Analytics &amp; Statistical EDA**: PRC ToS Coverage Matrix with inline search &amp; card inspector, per-subject Mastery &amp; Elo trajectory charts, Speed vs. Par tracking, and built-in **Statistical EDA** (Chi-Square answer-position bias, ANOVA/Z-Score style distribution insights, stem length &amp; response time histograms, and endurance/failure-mode curves).
-- **EELE ToS &amp; Weighted Checklist**: Official 2022 PRC EELE 34-topic / 181-subtopic syllabus browser with search highlighting and weighted **Review (10%) / Refresher (20%) / Self-Review (70%)** progress tracking.
-- **7-Tab KaTeX/LaTeX Equation Editor &amp; Typst Rendering**: In-process **MiTeX + Typst 0.15** transparent SVG math rendering with configurable scale (`0.8×–2.5×`) &amp; bold toggle (`katex_scale` / `katex_bold`), matrices/cases/aligned equations, ECE phasors &amp; SI units (`\phase{}`, `\SI{}{}`, `\ang{}`), currency `$` protection, and a **7-tab Equation Editor** (*Basic*, *Relations &amp; Sets*, *Calculus*, *Trig &amp; Log*, *Matrices &amp; Cases*, *ECE &amp; Units*, *Greek*) with live Typst SVG preview.
-- **PrintView &amp; 1:1 A4 PDF Export**: Floating native Test Paper View (`Light` / `Sepia` / `Dark`, `Glossary` / `Table` / `Q&A`, `ANS` / `SOL` / `KEY`, zoom, inline search, image lightbox) paired with in-process Typst A4 PDF export.
-- **Multi-Deck JSON Export/Import &amp; WAL-Safe Backups**: Selective multi-deck/card-type JSON export and conflict-aware import (`New` / `Identical` / `Conflict` with per-deck `Overwrite` or `Copy` resolution, preserving ToS tags and FK integrity), plus online WAL-safe SQLite backups &amp; `ece-images.zip` export.
-- **Workspace Profiles**: **5 default subjects (`MATH`, `GEAS`, `ELECS`, `EST`, `ECT`)** with custom display titles, custom subjects &amp; native color picker, removable built-in slots, editable per-profile **Source Tags** (with internal `needs-*` workflow flags automatically excluded), and optional sidebar tab toggles.
-- **BYOK Multi-Provider AI &amp; Bulk ToS Classifier**: Bring your own API key for **Groq**, **Google Gemini**, **OpenAI**, **OpenRouter**, or **Anthropic** (auto-detected by key prefix, stored in `0o600` `config.json`) for on-demand step-by-step explanations with math rendering, plus Gemini `gemini-decision-2` bulk PRC ToS classification with pause/resume/cancel &amp; free-tier pacing.
-- **Built-In Focus Timer &amp; Pomodoro Drawer (`Ctrl+T` / `Esc`)**: Isolated floating drawer &amp; sidebar status dock supporting **Classic** and **Progressive** Pomodoro modes (chunk checkpoints &amp; soft caps), visual `HR:MIN:SEC` custom timers with quick sprint presets, an opt-in **Quick Command Bar** (`25m math`, `1h30m mock`, `pomo 50/10`, `pomo prog 10/30/5`), gentle `rodio` chimes, and daily focus stats persisted in `ui_state.json`.
+### Detailed Feature Breakdown
+
+#### 1. Dashboard & Study Telemetry
+- **Live Exam Target Countdown**: Track weeks, days, hours, minutes, and seconds to your board exam and optional preboard date right from the top bar.
+- **5-Subject Distribution & Mastery**: Instant breakdown of decks and mastery across all five default subjects (**`MATH`**, **`GEAS`**, **`ELECS`**, **`EST`**, **`ECT`**) plus any custom subjects you add.
+- **7-Day SM-2 Review Schedule**: Visualizes cards **Due Now**, **New**, and scheduled **Later** across the upcoming week with one-click launch into review.
+- **Full-Week Activity Heatmap**: Scrollable 7-day-labeled (`Sun`–`Sat`) study calendar tracking daily review intensity, total hours logged, active days, and current study streak.
+- **Accuracy & Gauntlet Elo Trends**: Toggle between daily/weekly/monthly **Accuracy Trend** and **Gauntlet Elo** trajectories, filterable by individual subject.
+
+#### 2. LooksFam (MCQ Learn & Test Engine)
+- **Partitioned Learn Mode**: Breaks large decks into focused rounds with an automatic **`RetryIntro`** pass for missed items until every question in the round is mastered.
+- **Timed Test Mode & 2-Stage Review**: Simulates board exam pressure with a summary screen, per-question answer breakdown, and one-click **`Retry Wrong Items`** to drill only what you missed.
+- **PRC ToS Virtual Decks**: Switch from *Custom Decks* to *ToS Topics* to study dynamically assembled decks grouped by official PRC syllabus subtopics—even if your questions live across multiple custom decks.
+- **Bookmarks & Obsidian-Style Nested Folders**: Bookmark tricky problems for targeted review, and organize decks into an infinitely nestable folder tree (`study` &amp; `formula` scopes) with drag-and-drop nesting, filtering, and active-session exit guardrails.
+
+#### 3. SM-2 Flashcards & Formula Studio
+- **True SM-2 Spaced Repetition**: Rate recall with **`Again`**, **`Hard`**, **`Good`**, or **`Easy`** (`1`–`4` keys) to automatically compute ease factors and optimal next-review intervals.
+- **Vertical Flip, Written Mode & Term Swap**: Smooth vertical card flip (`Space` / `↑` / `↓`), active **Written Mode** for typed recall, **`F`** to swap front/back, favorites filtering, and an optional **`Include MCQ`** toggle to drill MCQs as flashcards.
+- **Dedicated Formula Studio**: Purpose-built for engineering equations—stores LaTeX expressions alongside structured **variable breakdowns** (`L`, `C`, `\Gamma`, etc.) and supports both rapid **Drill** mode and clean **Preview** mode.
+
+#### 4. Gauntlet Arena (Competitive Elo Speed-Run)
+- **Time Trial & Survival Modes**: Launch into high-stakes speed drills with a `3-2-1-GO!` countdown, streak multipliers, skip credits (`S`), and pause guardrails (`P`).
+- **7-Tier QUANTUM Elo Ladder**: Climb from *Insulator → Semiconductor → Conductor → Copper → Silver → Superconductor → Quantum (2400+)* using a progressive rank-scaled scoring curve. Overall Elo automatically ignores 0-answer subjects so unstarted subjects never drag down your rank.
+- **Smart 24-Hour Cooldown Sampler**: Stratified question sampling blends weak, unseen, and spaced-review cards across built-in and custom subjects while enforcing a 24-hour cooldown to prevent repetitive memorization.
+- **Multi-Topic ToS Filter & Post-Run Review**: Target specific PRC ToS subtopics, enjoy adaptive `rodio` background music with independent volume control, and inspect every answer in a 2-column post-run review screen.
+
+#### 5. Analytics & Statistical EDA
+- **PRC ToS Coverage Matrix**: Maps your entire card library across all **34 PRC topics / 181 subtopics**, highlighting coverage percentages, unclassified items, and per-subtopic accuracy with an inline **Card Inspector**.
+- **Mastery Analytics**: Track subject-by-subject mastery, Elo progression, and **Speed vs. Par** response timing.
+- **Built-In Statistical EDA**: Run data-science diagnostics directly on your study history—including **Chi-Square answer-position bias** checks, distribution statistics, stem-length and response-time histograms, and endurance/failure-mode curves.
+
+#### 6. Official 2022 PRC EELE ToS & Weighted Checklist
+- **Complete 2022 Syllabus Blueprint**: Browse all 4 ECE board subjects, 34 topics, and 181 subtopics with official PRC item counts and Bloom cognitive difficulty breakdowns (*Easy / Moderate / Difficult*).
+- **Weighted Readiness Tracker**: Track your board exam preparation using a 3-stage weighted formula—**Review (10%)**, **Refresher (20%)**, and **Self-Review (70%)**—with per-subject progress bars, instant search, and batch *Check All* controls.
+
+#### 7. 7-Tab KaTeX/LaTeX Equation Editor & Typst Math Rendering
+- **In-Process MiTeX + Typst 0.15**: Renders crisp, transparent SVG math natively with zero browser engine—supporting matrices, `cases`, `aligned` blocks, ECE phasors &amp; SI units (`\phase{}`, `\SI{}{}`, `\ang{}`), and automatic currency `$` protection.
+- **Configurable Typography**: Tune math scale (`0.8×–2.5×`) and bold rendering (`katex_scale` / `katex_bold`) in Settings.
+- **7-Tab Visual Equation Editor**: Insert complex LaTeX templates with a live Typst SVG preview across *Basic*, *Relations &amp; Sets*, *Calculus*, *Trig &amp; Log*, *Matrices &amp; Cases*, *ECE &amp; Units*, and *Greek* tabs.
+
+#### 8. Test Paper View (PrintView) & 1:1 A4 PDF Export
+- **Floating Exam Sheet Window**: Open any deck in a dedicated native Test Paper window with **`Light` / `Sepia` / `Dark`** themes, **`Glossary` / `Table` / `Q&A`** layouts, toggleable **`ANS` / `SOLN` / `KEY`** overlays, zoom controls, `Ctrl+F` inline search, and an image lightbox.
+- **In-Process Typst A4 PDF Export**: Generate print-ready A4 exam papers with full LaTeX math and diagrams in under half a second—no external LaTeX installation required.
+
+#### 9. Built-In Focus Timer & Pomodoro Drawer (`Ctrl+T`)
+- **Classic & Progressive Pomodoro**: Run standard work/break intervals or **Progressive** sessions with chunk checkpoints and soft caps, plus visual `HR:MIN:SEC` custom timers and quick sprint presets.
+- **Opt-In Quick Command Bar**: Type natural shortcuts like `25m math`, `1h30m mock`, `pomo 50/10`, or `pomo prog 10/30/5` directly into the drawer to launch sessions instantly.
+- **Zero-Overhead Architecture**: Isolated `FocusDrawerView` and sidebar `FocusDockView` entities keep idle CPU near 0%, with gentle `rodio` chimes and daily focus totals persisted in `ui_state.json`.
+
+#### 10. Workspace Profiles, BYOK Multi-Provider AI & Safe Backups
+- **Workspace Profiles & Custom Subjects**: Start with 5 default subjects (**`MATH`**, **`GEAS`**, **`ELECS`**, **`EST`**, **`ECT`**), rename titles, pick custom hex colors via the native square ColorPicker, add custom subjects, hide/remove built-in slots, and manage per-profile **Source Tags** (`Textbook`, `Self-Made`, `Lab Notes`, etc.).
+- **BYOK Multi-Provider AI**: Bring your own API key for **Groq**, **Google Gemini**, **OpenAI**, **OpenRouter**, or **Anthropic** (auto-detected by key prefix and stored in `0o600` `config.json`) for on-demand step-by-step math explanations and bulk PRC ToS classification with pause/resume/cancel and free-tier pacing.
+- **Multi-Deck JSON Transfer & WAL-Safe Backups**: Export or import selective multi-deck JSON bundles with conflict resolution (`New` / `Identical` / `Conflict` → `Overwrite` or `Copy`) while preserving ToS tags, or create full online WAL-safe `ecengine.sqlite` + `ece-images.zip` backups for the Companion Mobile App.
+
+---
+
+## Tutorial: Creating & Importing Decks
+
+ECEngine gives you **three fast ways** to build your study library: manual authoring in the **Add Decks** editor, bulk plain-text paste (with automatic **Quizlet** conversion), or multi-deck **JSON** import.
+
+![ECEngine Add Decks & Deck Editor](resources/screenshots/rust/editor.png)
+
+### Step 1 — Configure Deck Metadata (Left Panel)
+1. Click **Add Decks** in the left sidebar (or click **+ Add MCQ deck** / **+ New deck** / **+ New formula deck** from LooksFam, Flashcards, or Formulas).
+2. Enter a clear **Deck Title** (e.g., *AM and FM Modulation*) and an optional short **Description**.
+3. Choose a **Folder / Category** from the dropdown (you can also drag-and-drop decks into nested folders later from the right-hand Folders panel).
+4. Pick a **Subject** pill (**`MATH`**, **`GEAS`**, **`ELECS`**, **`EST`**, **`ECT`**, or any custom subject you created in Settings).
+5. *(Optional)* Set a **Default ToS Topic (PRC Syllabus)** so every new card in this deck automatically maps to that PRC subtopic in Analytics &amp; ToS Virtual Decks, and add **Source Tags** (e.g., `Textbook`, `Self-Made`, `Lab Notes`) for filtering.
+
+### Step 2 — Choose Your Deck Type (Right Panel)
+At the top of the right pane, select the card format for your deck:
+- **`MCQ SET`**: 4-choice multiple-choice questions (`Choice A`–`Choice D`) with a selected answer radio button, optional explanation/derivation, and optional question/solution images.
+- **`FLASHCARD SET`**: Front/Back active-recall cards scheduled with SM-2 spaced repetition.
+- **`FORMULA SET`**: Equation name, LaTeX formula expression, and structured variable definitions (e.g., `L: Inductance per unit length`).
+
+### Step 3 — Author Cards with Rich Text, LaTeX Math & Diagrams
+- Click **`+ Add MCQ`** (or **`+ Add Flashcard`** / **`+ Add Formula`**) to append cards.
+- **Inline Formatting**: Use `Ctrl+B` (`**bold**`), `Ctrl+I` (`*italic*`), `Ctrl+U` (`__underline__`), or click **Format Guide** in the top bar for a quick cheatsheet.
+- **Equation Editor (`Σ`)**: Click the **`Σ`** button on any question or card field to open the **7-Tab Equation Editor** with a live Typst SVG preview, or type LaTeX directly (`$P_t = P_c(1 + m^2/2)$`, `$$Z_0 = \sqrt{\frac{L}{C}}$$`, `\phase{30}`, `\SI{10}{k\Omega}`).
+- **Attach Diagrams**: Click **`ADD IMAGE`** on the question or **`Attach solution/back image`** at the bottom of a card to embed circuit schematics, Smith charts, or handwritten derivations (stored locally in `ece-images/`).
+- **Per-Card ToS Tagging**: Override the PRC ToS subtopic on individual cards using the `No ToS` / ToS badge in the card header.
+
+### Step 4 — Bulk Paste Import (Plain Text & Automatic Quizlet Conversion)
+Have dozens of questions in a text file, notes doc, or Quizlet export? You don't have to type them one by one:
+
+1. Click **`IMPORT MCQS`** or **`IMPORT FLASHCARDS`** in the editor toolbar.
+2. Paste your cards using the templates below (separate each item with a blank line):
+
+**Plain-Text MCQ Format:**
+```text
+Q: For a standard AM wave with m = 0.8 and carrier power Pc = 100 W, what is the total power Pt?
+A: 108 W
+B: 132 W
+C: 164 W
+D: 180 W
+ANS: B
+
+Q: What is the unit of magnetic flux density?
+A: Weber
+B: Tesla
+C: Henry
+D: Maxwell
+ANS: B
+```
+
+**Plain-Text Flashcard Format:**
+```text
+Q: Characteristic Impedance
+A: Ratio of voltage to current wave amplitudes on an infinitely long transmission line ($Z_0 = \sqrt{L/C}$)
+
+Q: Barkhausen Criterion
+A: Loop gain magnitude $|A\beta| = 1$ and total phase shift $\angle A\beta = 0^\circ$
+```
+
+3. **Automatic Quizlet Detection**: If you paste raw Quizlet-exported text (tab-separated or numbered Q&amp;A), ECEngine automatically detects it and displays a one-click **`Convert Quizlet`** banner that converts the items and fixes common math symbols before importing them straight into your draft.
+4. Click **Import** to populate all parsed cards into the editor, review them, and hit **`Save Deck`** in the top-right corner!
+
+### Step 5 — Multi-Deck JSON Import & Sharing
+- To import a `.json` deck bundle shared by a study group or exported from another machine, click **`Import JSON`** in the top bar of **Add Decks** (or open **Settings → Deck Transfer**).
+- ECEngine inspects every deck in the bundle and classifies it as **`New`**, **`Identical`**, or **`Conflict`**—letting you choose **`Overwrite`** or **`Copy`** per deck while preserving all PRC ToS mappings.
+- You can also export any deck directly from the editor as **`.json`** (full fidelity) or **`.txt`** (plain-text MCQ format).
 
 ---
 
@@ -251,22 +382,6 @@ Measured against a real study database (**293 decks / 11,405 cards**) on Linux (
 | `x^2` / `R_L` / `10^{-8}` / `V_{out}` | Single- &amp; multi-char super/subscripts |
 | `$\sin\theta$` / `$$E = mc^2$$` | Inline / Display LaTeX (MiTeX + Typst SVG) |
 | `\phase{30}` / `\SI{10}{k\Omega}` | Electrical phasor angle &amp; SI units |
-
-</details>
-
-<details>
-<summary><b>📄 Plain-Text Bulk MCQ Import Format</b></summary>
-
-Separate questions with a blank line:
-
-```text
-Q: What is the unit of magnetic flux density?
-A: Weber
-B: Tesla
-C: Henry
-D: Maxwell
-ANS: B
-```
 
 </details>
 
