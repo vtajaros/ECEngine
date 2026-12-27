@@ -1612,7 +1612,8 @@ impl EcEngineApp {
             );
         }
 
-        // Day-of-week left labels (Sun..Sat, showing Mon / Wed / Fri like GitHub)
+        // Day-of-week left labels (all 7 days: Sun..Sat)
+        const DOW_LABELS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
         let mut dow_col = div()
             .w(px(dow_w))
             .flex_shrink_0()
@@ -1620,13 +1621,7 @@ impl EcEngineApp {
             .flex_col()
             .gap(px(cell_gap))
             .mr(px(dow_mr));
-        for d_idx in 0..7 {
-            let lbl = match d_idx {
-                1 => "Mon",
-                3 => "Wed",
-                5 => "Fri",
-                _ => "",
-            };
+        for lbl in DOW_LABELS {
             dow_col = dow_col.child(
                 div()
                     .h(px(cell_px))
