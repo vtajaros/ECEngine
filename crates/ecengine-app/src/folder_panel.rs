@@ -1361,7 +1361,7 @@ impl EcEngineApp {
             .w(width)
             .h_full()
             .flex_shrink_0()
-            .bg(rgba(0x0D0F14_CC))
+            .bg(rgba(0x0A0D10_66))
             .border_l_1()
             .border_color(c(BORDER_SUBTLE))
             .px(px(10.0))

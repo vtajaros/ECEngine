@@ -793,11 +793,36 @@ fn config_workspace_customization_subject_labels_and_tab_toggles_roundtrip() {
     cfg.set_tab_disabled("settings", true).unwrap();
 
     // Reload from disk and verify persistence
-    let reloaded = ConfigStore::new(user_dir).get_config();
+    let reloaded = ConfigStore::new(user_dir.clone()).get_config();
     assert_eq!(reloaded.subject_label("MATH"), "Calculus & Algebra");
     assert!(reloaded.is_tab_disabled("gauntlet"));
     assert!(reloaded.is_tab_disabled("tos"));
     assert!(!reloaded.is_tab_disabled("dashboard"));
     assert!(!reloaded.is_tab_disabled("settings"));
     assert!(!reloaded.is_tab_disabled("looksfam"));
+
+    // Custom subjects + workspace profiles (ECE default + custom saved profile)
+    let cfg2 = ConfigStore::new(user_dir);
+    assert_eq!(cfg2.get_config().active_profile_name(), "ECE");
+    let after_add = cfg2.add_custom_subject("DSP").unwrap();
+    assert!(after_add.active_subjects().contains(&"DSP".to_string()));
+    cfg2.save_workspace_profile("Grad School").unwrap();
+    assert_eq!(cfg2.get_config().active_profile_name(), "Grad School");
+
+    // Switching back to ECE default restores clean defaults
+    let ece = cfg2.load_workspace_profile("ECE").unwrap();
+    assert_eq!(ece.active_profile_name(), "ECE");
+    assert!(!ece.active_subjects().contains(&"DSP".to_string()));
+    assert!(!ece.is_tab_disabled("gauntlet"));
+
+    // Switching back to saved "Grad School" profile restores custom subject & disabled tabs
+    let grad = cfg2.load_workspace_profile("Grad School").unwrap();
+    assert!(grad.active_subjects().contains(&"DSP".to_string()));
+    assert!(grad.is_tab_disabled("gauntlet"));
+    assert_eq!(grad.subject_label("MATH"), "Calculus & Algebra");
+
+    // Deleting active profile falls back to ECE
+    let after_del = cfg2.delete_workspace_profile("Grad School").unwrap();
+    assert_eq!(after_del.active_profile_name(), "ECE");
+    assert!(after_del.workspace_profiles.is_empty());
 }

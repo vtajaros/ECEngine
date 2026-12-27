@@ -33,6 +33,8 @@ pub struct SettingsState {
     pub subj_geas_input: Entity<InputState>,
     pub subj_elecs_input: Entity<InputState>,
     pub subj_est_input: Entity<InputState>,
+    pub new_subject_input: Entity<InputState>,
+    pub profile_name_input: Entity<InputState>,
     pub available_voices: Vec<VoiceOption>,
     pub ai_summary: AiConfigSummary,
     pub cached_db_path: PathBuf,
@@ -80,6 +82,12 @@ impl SettingsState {
         let subj_geas_input = make_subj_input("GEAS", window, cx);
         let subj_elecs_input = make_subj_input("ELECS", window, cx);
         let subj_est_input = make_subj_input("EST", window, cx);
+        let new_subject_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Add custom subject (e.g. PHYSICS, DSP)...")
+        });
+        let profile_name_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("New profile name (e.g. Grad School, CS)...")
+        });
 
         let ai_summary = services.config.ai_summary();
         let cached_db_path = services.config.resolve_db_path();
@@ -94,6 +102,8 @@ impl SettingsState {
             subj_geas_input,
             subj_elecs_input,
             subj_est_input,
+            new_subject_input,
+            profile_name_input,
             available_voices: Vec::new(),
             ai_summary,
             cached_db_path,
@@ -1847,57 +1857,252 @@ impl EcEngineApp {
                 )),
         );
 
-        // Workspace Customization (Custom Subject Titles & Sidebar Tab Toggles)
-        const OPTIONAL_TABS: &[(&str, &str)] = &[
-            ("looksfam", "LooksFam"),
-            ("flashcards", "Flashcards"),
-            ("formulas", "Formulas"),
-            ("gauntlet", "Gauntlet"),
-            ("analytics", "Analytics"),
-            ("tos", "EELE ToS"),
-            ("checklist", "Checklist"),
-            ("editor", "Add Decks"),
+        // Workspace Customization (Profiles, Custom Subjects & 2-Col Sidebar Module Switches)
+        const OPTIONAL_TABS: &[(&str, &str, &str)] = &[
+            ("looksfam", "LooksFam", "brain"),
+            ("flashcards", "Flashcards", "layers"),
+            ("formulas", "Formulas", "sigma"),
+            ("gauntlet", "Gauntlet", "flame"),
+            ("analytics", "Analytics", "bar-chart"),
+            ("tos", "EELE ToS", "book-open"),
+            ("checklist", "Checklist", "check-square"),
+            ("editor", "Add Decks", "edit"),
         ];
-        let enabled_tab_count = OPTIONAL_TABS
-            .iter()
-            .filter(|&&(key, _)| !self.config.is_tab_disabled(key))
-            .count();
-        let mut tab_toggles = div().flex().flex_wrap().gap(px(7.0));
-        for (ti, &(tab_key, tab_label)) in OPTIONAL_TABS.iter().enumerate() {
-            let enabled = !self.config.is_tab_disabled(tab_key);
-            tab_toggles = tab_toggles.child(
+        let active_profile_name = self.config.active_profile_name().to_string();
+
+        // Profile selector chips: built-in ECE default + user-saved profiles
+        let mut profile_chips = div().flex().flex_wrap().items_center().gap(px(7.0));
+        let ece_active = active_profile_name.eq_ignore_ascii_case("ECE");
+        profile_chips = profile_chips.child(
+            div()
+                .id("settings-profile-ece")
+                .px(px(11.0))
+                .py(px(6.0))
+                .rounded(px(7.0))
+                .bg(if ece_active {
+                    c(ACCENT_TINT)
+                } else {
+                    c(BG_SURFACE_ALT)
+                })
+                .border_1()
+                .border_color(if ece_active {
+                    c(ACCENT)
+                } else {
+                    c(BORDER_SUBTLE)
+                })
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if let Ok(updated) = this.services.config.load_workspace_profile("ECE") {
+                        this.config = updated.clone();
+                        for (code, input) in [
+                            ("MATH", &this.settings.subj_math_input),
+                            ("GEAS", &this.settings.subj_geas_input),
+                            ("ELECS", &this.settings.subj_elecs_input),
+                            ("EST", &this.settings.subj_est_input),
+                        ] {
+                            let val = updated
+                                .subject_labels
+                                .get(code)
+                                .cloned()
+                                .unwrap_or_default();
+                            input.update(cx, |st, cx| st.set_value(val, window, cx));
+                        }
+                        this.sound.play(SoundCue::Flip);
+                        this.set_toast("Switched to ECE default profile", false, cx);
+                    }
+                }))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_family(FONT_MONO)
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(if ece_active {
+                            c(ACCENT)
+                        } else {
+                            c(TEXT_PRIMARY)
+                        })
+                        .child("ECE"),
+                )
+                .child(
+                    div()
+                        .text_size(px(9.5))
+                        .font_family(FONT_MONO)
+                        .text_color(c(TEXT_MUTED))
+                        .child("DEFAULT"),
+                ),
+        );
+
+        for (pi, prof) in self.config.workspace_profiles.iter().enumerate() {
+            if prof.name.eq_ignore_ascii_case("ECE") {
+                continue;
+            }
+            let is_active = active_profile_name.eq_ignore_ascii_case(&prof.name);
+            let pname_load = prof.name.clone();
+            let pname_del = prof.name.clone();
+            profile_chips = profile_chips.child(
                 div()
-                    .id(("settings-tab-toggle", ti))
-                    .px(px(11.0))
-                    .py(px(6.0))
+                    .id(("settings-profile-item", pi))
+                    .pl(px(11.0))
+                    .pr(px(7.0))
+                    .py(px(5.5))
                     .rounded(px(7.0))
-                    .bg(if enabled {
+                    .bg(if is_active {
                         c(ACCENT_TINT)
                     } else {
                         c(BG_SURFACE_ALT)
                     })
                     .border_1()
-                    .border_color(if enabled {
+                    .border_color(if is_active {
                         c(ACCENT)
                     } else {
                         c(BORDER_SUBTLE)
                     })
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
-                    .text_xs()
-                    .font_family(FONT_MONO)
-                    .font_weight(if enabled {
-                        FontWeight::BOLD
-                    } else {
-                        FontWeight::MEDIUM
-                    })
-                    .text_color(if enabled {
-                        c(ACCENT)
-                    } else {
-                        c(TEXT_MUTED)
-                    })
+                    .gap(px(7.0))
                     .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if let Ok(updated) =
+                            this.services.config.load_workspace_profile(&pname_load)
+                        {
+                            this.config = updated.clone();
+                            for (code, input) in [
+                                ("MATH", &this.settings.subj_math_input),
+                                ("GEAS", &this.settings.subj_geas_input),
+                                ("ELECS", &this.settings.subj_elecs_input),
+                                ("EST", &this.settings.subj_est_input),
+                            ] {
+                                let val = updated
+                                    .subject_labels
+                                    .get(code)
+                                    .cloned()
+                                    .unwrap_or_default();
+                                input.update(cx, |st, cx| st.set_value(val, window, cx));
+                            }
+                            this.sound.play(SoundCue::Flip);
+                            this.set_toast(
+                                format!("Loaded profile '{}'", pname_load),
+                                false,
+                                cx,
+                            );
+                        }
+                    }))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_family(FONT_MONO)
+                            .font_weight(if is_active {
+                                FontWeight::BOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .text_color(if is_active {
+                                c(ACCENT)
+                            } else {
+                                c(TEXT_PRIMARY)
+                            })
+                            .child(prof.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .id(("settings-profile-del", pi))
+                            .p(px(2.0))
+                            .rounded(px(4.0))
+                            .hover(|s| s.bg(c(BG_SURFACE)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                if let Ok(updated) =
+                                    this.services.config.delete_workspace_profile(&pname_del)
+                                {
+                                    this.config = updated;
+                                    this.set_toast(
+                                        format!("Deleted profile '{}'", pname_del),
+                                        false,
+                                        cx,
+                                    );
+                                }
+                            }))
+                            .child(icon("x", 11.0, c(TEXT_MUTED))),
+                    ),
+            );
+        }
+
+        // Custom subject chips
+        let mut custom_subj_chips = div().flex().flex_wrap().items_center().gap(px(6.0));
+        for (ci, subj) in self.config.custom_subjects.iter().enumerate() {
+            let subj_rm = subj.clone();
+            custom_subj_chips = custom_subj_chips.child(
+                div()
+                    .pl(px(10.0))
+                    .pr(px(6.0))
+                    .py(px(4.5))
+                    .rounded(px(7.0))
+                    .bg(c(BG_SURFACE_ALT))
+                    .border_1()
+                    .border_color(c(BORDER_ACCENT))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(div().size(px(6.0)).rounded_full().bg(c(ACCENT)))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_family(FONT_MONO)
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(c(TEXT_PRIMARY))
+                            .child(subj.clone()),
+                    )
+                    .child(
+                        div()
+                            .id(("settings-rm-custom-subj", ci))
+                            .p(px(2.0))
+                            .rounded(px(4.0))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c(BG_SURFACE)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Ok(updated) =
+                                    this.services.config.remove_custom_subject(&subj_rm)
+                                {
+                                    this.config = updated;
+                                    this.sound.play(SoundCue::Flip);
+                                    this.set_toast(
+                                        format!("Removed custom subject '{}'", subj_rm),
+                                        false,
+                                        cx,
+                                    );
+                                }
+                            }))
+                            .child(icon("x", 11.0, c(TEXT_MUTED))),
+                    ),
+            );
+        }
+
+        // 2-Column Sidebar Module Toggle Switches (balanced 4x2 grid)
+        let mut tab_grid = div().w_full().grid().grid_cols(2).gap(px(8.0));
+        for (ti, &(tab_key, tab_label, tab_icon)) in OPTIONAL_TABS.iter().enumerate() {
+            let enabled = !self.config.is_tab_disabled(tab_key);
+            tab_grid = tab_grid.child(
+                div()
+                    .id(("settings-tab-toggle", ti))
+                    .px(px(12.0))
+                    .py(px(9.0))
+                    .rounded(px(9.0))
+                    .bg(c(BG_SURFACE_ALT))
+                    .border_1()
+                    .border_color(if enabled {
+                        c(BORDER_DEFAULT)
+                    } else {
+                        c(BORDER_SUBTLE)
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .cursor_pointer()
+                    .hover(|s| s.border_color(c(BORDER_ACCENT)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let currently_disabled = this.config.is_tab_disabled(tab_key);
                         if let Ok(updated) = this
@@ -1910,12 +2115,65 @@ impl EcEngineApp {
                             cx.notify();
                         }
                     }))
-                    .child(icon(
-                        if enabled { "check-circle" } else { "x" },
-                        12.0,
-                        if enabled { c(ACCENT) } else { c(TEXT_MUTED) },
-                    ))
-                    .child(tab_label),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(9.0))
+                            .child(icon(
+                                tab_icon,
+                                15.0,
+                                if enabled { c(ACCENT) } else { c(TEXT_MUTED) },
+                            ))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(if enabled {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .text_color(if enabled {
+                                        c(TEXT_PRIMARY)
+                                    } else {
+                                        c(TEXT_MUTED)
+                                    })
+                                    .child(tab_label),
+                            ),
+                    )
+                    .child(
+                        // Sleek toggle switch pill
+                        div()
+                            .w(px(34.0))
+                            .h(px(18.0))
+                            .px(px(2.0))
+                            .rounded_full()
+                            .bg(if enabled {
+                                c(ACCENT)
+                            } else {
+                                c(BG_SURFACE)
+                            })
+                            .border_1()
+                            .border_color(if enabled {
+                                c(ACCENT)
+                            } else {
+                                c(BORDER_DEFAULT)
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .when(!enabled, |d| d.justify_start())
+                            .child(
+                                div()
+                                    .size(px(12.0))
+                                    .rounded_full()
+                                    .bg(if enabled {
+                                        c(0x0A0E0C_FF)
+                                    } else {
+                                        c(TEXT_MUTED)
+                                    }),
+                            ),
+                    ),
             );
         }
 
@@ -1938,12 +2196,10 @@ impl EcEngineApp {
         let workspace_card = Self::settings_section(
             "Workspace Customization",
             "sliders",
-            Some((
-                format!("{enabled_tab_count}/{} tabs active", OPTIONAL_TABS.len()),
-                true,
-            )),
+            Some((format!("PROFILE: {}", active_profile_name.to_uppercase()), true)),
         )
         .child(
+            // 1. Workspace Profiles
             div()
                 .flex()
                 .flex_col()
@@ -1954,13 +2210,80 @@ impl EcEngineApp {
                         .font_family(FONT_MONO)
                         .font_weight(FontWeight::BOLD)
                         .text_color(c(TEXT_SECONDARY))
-                        .child("CUSTOM SUBJECT TITLES"),
+                        .child("WORKSPACE PROFILES"),
                 )
                 .child(
                     div()
                         .text_xs()
                         .text_color(c(TEXT_MUTED))
-                        .child("Override the display titles shown on subject filters and deck selectors (leave blank for defaults)."),
+                        .child("Save and switch between subject & tab presets. ECE is always available as the built-in default."),
+                )
+                .child(profile_chips)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .child(Input::new(&self.settings.profile_name_input).appearance(true)),
+                        )
+                        .child(lab_button(
+                            "settings-save-profile",
+                            "Save Profile",
+                            Some("check"),
+                            BtnVariant::Primary,
+                            cx.listener(|this, _, window, cx| {
+                                let name = this
+                                    .settings
+                                    .profile_name_input
+                                    .read(cx)
+                                    .value()
+                                    .to_string();
+                                match this.services.config.save_workspace_profile(&name) {
+                                    Ok(updated) => {
+                                        this.config = updated;
+                                        this.settings
+                                            .profile_name_input
+                                            .update(cx, |st, cx| st.set_value("", window, cx));
+                                        this.sound.play(SoundCue::Correct);
+                                        this.set_toast(
+                                            format!("Saved workspace profile '{}'", name.trim()),
+                                            false,
+                                            cx,
+                                        );
+                                    }
+                                    Err(e) => {
+                                        this.set_toast(format!("{e}"), true, cx);
+                                    }
+                                }
+                            }),
+                        )),
+                ),
+        )
+        .child(
+            // 2. Subject Titles & Custom Subjects
+            div()
+                .pt(px(10.0))
+                .border_t_1()
+                .border_color(c(BORDER_SUBTLE))
+                .flex()
+                .flex_col()
+                .gap(px(9.0))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_family(FONT_MONO)
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(c(TEXT_SECONDARY))
+                        .child("SUBJECT TITLES & CUSTOM SUBJECTS"),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(c(TEXT_MUTED))
+                        .child("Rename the 4 built-in subject slots or add new custom subjects for your own courses."),
                 )
                 .child(
                     div()
@@ -1980,7 +2303,7 @@ impl EcEngineApp {
                         .gap(px(8.0))
                         .child(lab_button(
                             "settings-save-subj-labels",
-                            "Save Subject Titles",
+                            "Save Titles",
                             Some("check"),
                             BtnVariant::Primary,
                             cx.listener(|this, _, _, cx| {
@@ -2020,7 +2343,7 @@ impl EcEngineApp {
                         .child(lab_button(
                             "settings-reset-subj-labels",
                             "Reset Defaults",
-                            Some("rotate-ccw"),
+                            Some("refresh"),
                             BtnVariant::Secondary,
                             cx.listener(|this, _, window, cx| {
                                 if let Ok(updated) = this
@@ -2042,11 +2365,57 @@ impl EcEngineApp {
                                 }
                             }),
                         )),
+                )
+                .when(!self.config.custom_subjects.is_empty(), |d| {
+                    d.child(custom_subj_chips)
+                })
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .child(Input::new(&self.settings.new_subject_input).appearance(true)),
+                        )
+                        .child(lab_button(
+                            "settings-add-custom-subj",
+                            "Add Subject",
+                            Some("plus"),
+                            BtnVariant::Secondary,
+                            cx.listener(|this, _, window, cx| {
+                                let name = this
+                                    .settings
+                                    .new_subject_input
+                                    .read(cx)
+                                    .value()
+                                    .to_string();
+                                match this.services.config.add_custom_subject(&name) {
+                                    Ok(updated) => {
+                                        this.config = updated;
+                                        this.settings
+                                            .new_subject_input
+                                            .update(cx, |st, cx| st.set_value("", window, cx));
+                                        this.sound.play(SoundCue::Correct);
+                                        this.set_toast(
+                                            format!("Added subject '{}'", name.trim()),
+                                            false,
+                                            cx,
+                                        );
+                                    }
+                                    Err(e) => {
+                                        this.set_toast(format!("{e}"), true, cx);
+                                    }
+                                }
+                            }),
+                        )),
                 ),
         )
         .child(
+            // 3. Visible Sidebar Tabs (2-Column Switch Grid)
             div()
-                .pt(px(8.0))
+                .pt(px(10.0))
                 .border_t_1()
                 .border_color(c(BORDER_SUBTLE))
                 .flex()
@@ -2064,9 +2433,9 @@ impl EcEngineApp {
                     div()
                         .text_xs()
                         .text_color(c(TEXT_MUTED))
-                        .child("Hide modules you don't use to keep navigation minimal. Dashboard and Settings always stay visible."),
+                        .child("Toggle optional modules in the navigation rail. Dashboard and Settings always stay visible."),
                 )
-                .child(tab_toggles),
+                .child(tab_grid),
         );
 
         div()

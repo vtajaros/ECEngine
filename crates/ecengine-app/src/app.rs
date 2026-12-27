@@ -15,6 +15,7 @@ use gpui::{
     WindowBounds, WindowHandle, WindowKind, WindowOptions,
 };
 use gpui_component::input::InputState;
+use gpui_component::scroll::ScrollableElement;
 use gpui_component::Root;
 
 use crate::assets::APP_LOGO_PATH;
@@ -1220,19 +1221,25 @@ impl EcEngineApp {
                 .child(
                     div()
                         .id("image-lightbox-card")
-                        .max_w(px(1080.0))
-                        .max_h(px(760.0))
-                        .p(px(16.0))
+                        .w_full()
+                        .max_w(px(1000.0))
+                        .max_h(px(800.0))
                         .rounded(px(14.0))
                         .bg(c(BG_SURFACE))
                         .border_1()
                         .border_color(c(BORDER_DEFAULT))
                         .shadow(card_shadows())
+                        .overflow_hidden()
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(|_, _, cx| cx.stop_propagation())
                         .flex()
                         .flex_col()
-                        .gap(px(10.0))
                         .child(
                             div()
+                                .px(px(16.0))
+                                .py(px(10.0))
+                                .border_b_1()
+                                .border_color(c(BORDER_SUBTLE))
                                 .flex()
                                 .items_center()
                                 .justify_between()
@@ -1241,16 +1248,28 @@ impl EcEngineApp {
                                         .text_xs()
                                         .font_family(FONT_MONO)
                                         .text_color(c(TEXT_SECONDARY))
-                                        .child("Diagram Preview · Click anywhere or press Esc to close"),
+                                        .child("Diagram / Solution Preview · Scroll to inspect · Click backdrop or Esc to close"),
                                 )
-                                .child(icon("x", 16.0, c(TEXT_SECONDARY))),
+                                .child(icon_button(
+                                    "image-lightbox-close",
+                                    "x",
+                                    false,
+                                    c(TEXT_PRIMARY),
+                                    cx.listener(|this, _, _, cx| {
+                                        this.lightbox_image = None;
+                                        cx.notify();
+                                    }),
+                                )),
                         )
                         .child(
-                            img(path)
-                                .max_w(px(1020.0))
-                                .max_h(px(680.0))
-                                .rounded(px(8.0))
-                                .object_fit(ObjectFit::Contain),
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_y_scrollbar()
+                                .p(px(16.0))
+                                .flex()
+                                .justify_center()
+                                .child(crate::components::lightbox_image_view(path, 940.0)),
                         ),
                 )
                 .into_any_element(),

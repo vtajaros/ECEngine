@@ -622,6 +622,27 @@ pub fn paper_image(
         .into_any_element()
 }
 
+/// Renders an image scaled to fit `max_w` at full legible aspect ratio (preserving height for
+/// tall step-by-step solution sheets so they can scroll cleanly inside a lightbox viewport).
+pub fn lightbox_image_view(path: PathBuf, max_w: f32) -> AnyElement {
+    let (scaled_w, scaled_h) = match read_image_dimensions(&path) {
+        Some((nw, nh)) if nw > 0 && nh > 0 => {
+            let fw = nw as f32;
+            let fh = nh as f32;
+            let scale = (max_w / fw).min(1.0);
+            ((fw * scale).max(64.0), (fh * scale).max(64.0))
+        }
+        _ => (max_w.min(780.0), 540.0),
+    };
+
+    img(path)
+        .w(px(scaled_w))
+        .h(px(scaled_h))
+        .rounded(px(8.0))
+        .object_fit(ObjectFit::Contain)
+        .into_any_element()
+}
+
 /// Renders a LaTeX formula as a transparent Computer Modern SVG via Typst + MiTeX.
 /// Zero black box, zero duplicate plain text, auto-scaled cleanly to fit max width.
 pub fn typst_math_view(

@@ -2841,14 +2841,14 @@ impl EcEngineApp {
             );
         }
 
-        let mut subject_pills = div().w_full().flex().items_center().gap(px(5.0));
-        for code in ["MATH", "GEAS", "ELECS", "EST"] {
+        let mut subject_pills = div().w_full().flex().flex_wrap().items_center().gap(px(5.0));
+        for (si, code) in self.config.active_subjects().into_iter().enumerate() {
             let active = self.editor.subject == code;
-            let display_label = self.config.subject_label(code);
-            let owned = code.to_string();
-            subject_pills = subject_pills.child(div().flex_1().child(subject_filter_pill(
-                format!("ed-subj-{code}"),
-                code,
+            let display_label = self.config.subject_label(&code);
+            let owned = code.clone();
+            subject_pills = subject_pills.child(div().flex_1().min_w(px(62.0)).child(subject_filter_pill(
+                ("ed-subj", si),
+                &code,
                 display_label,
                 active,
                 cx.listener(move |this, _, _, cx| {

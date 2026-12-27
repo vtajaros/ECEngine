@@ -2134,20 +2134,23 @@ impl EcEngineApp {
             .bg(c(BG_SURFACE_ALT))
             .border_1()
             .border_color(c(BORDER_SUBTLE));
-        for code in ["All", "MATH", "GEAS", "ELECS", "EST"] {
-            let is_active = match code {
-                "All" => subj_filter.is_none(),
-                other => subj_filter.as_deref() == Some(other),
+        let mut subject_codes = vec!["All".to_string()];
+        subject_codes.extend(self.config.active_subjects());
+        for (si, code) in subject_codes.into_iter().enumerate() {
+            let is_active = if code == "All" {
+                subj_filter.is_none()
+            } else {
+                subj_filter.as_deref() == Some(code.as_str())
             };
             let display_label = if code == "All" {
                 "All".to_string()
             } else {
-                self.config.subject_label(code)
+                self.config.subject_label(&code)
             };
-            let code_owned = code.to_string();
+            let code_owned = code.clone();
             subject_pills = subject_pills.child(subject_filter_pill(
-                format!("lf-subj-{code}"),
-                code,
+                ("lf-subj", si),
+                &code,
                 display_label,
                 is_active,
                 cx.listener(move |this, _, _, cx| {

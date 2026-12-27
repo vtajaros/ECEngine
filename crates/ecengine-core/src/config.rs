@@ -80,6 +80,21 @@ impl AiProvider {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceProfile {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub subject_labels: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_subjects: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disabled_tabs: Vec<String>,
+}
+
+pub const DEFAULT_PROFILE_NAME: &str = "ECE";
+pub const DEFAULT_SUBJECTS: [&str; 4] = ["MATH", "GEAS", "ELECS", "EST"];
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
@@ -118,12 +133,40 @@ pub struct AppConfig {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub subject_labels: HashMap<String, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_subjects: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_tabs: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workspace_profiles: Vec<WorkspaceProfile>,
 }
 
 impl AppConfig {
+    /// Returns the active workspace profile name (defaults to `"ECE"`).
+    pub fn active_profile_name(&self) -> &str {
+        self.active_profile
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(DEFAULT_PROFILE_NAME)
+    }
+
+    /// Returns the ordered list of active subject codes: the 4 default ECE subjects
+    /// followed by any user-added custom subjects (deduplicated).
+    pub fn active_subjects(&self) -> Vec<String> {
+        let mut out: Vec<String> = DEFAULT_SUBJECTS.iter().map(|s| (*s).to_string()).collect();
+        for s in &self.custom_subjects {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() && !out.iter().any(|x| x.eq_ignore_ascii_case(trimmed)) {
+                out.push(trimmed.to_string());
+            }
+        }
+        out
+    }
+
     /// Returns the user-configured display title for a subject code (`MATH`, `GEAS`,
-    /// `ELECS`, `EST`), falling back to `code` when unset or blank.
+    /// `ELECS`, `EST`, or a custom subject), falling back to `code` when unset or blank.
     pub fn subject_label(&self, code: &str) -> String {
         let key = code.trim().to_ascii_uppercase();
         if let Some(custom) = self.subject_labels.get(&key) {
@@ -547,6 +590,111 @@ impl ConfigStore {
         cfg.disabled_tabs.retain(|t| !t.eq_ignore_ascii_case(&key));
         if disabled {
             cfg.disabled_tabs.push(key);
+        }
+        self.write_atomic(&cfg)?;
+        Ok(cfg.clone())
+    }
+
+    /// Adds a user-defined custom subject title (deduplicated against default and existing subjects).
+    pub fn add_custom_subject(&self, name: &str) -> Result<AppConfig> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(CoreError::Validation("Subject title cannot be empty".into()));
+        }
+        if DEFAULT_SUBJECTS.iter().any(|d| d.eq_ignore_ascii_case(trimmed)) {
+            return Err(CoreError::Validation(format!(
+                "'{trimmed}' is already a built-in subject"
+            )));
+        }
+        let mut cfg = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !cfg
+            .custom_subjects
+            .iter()
+            .any(|s| s.eq_ignore_ascii_case(trimmed))
+        {
+            cfg.custom_subjects.push(trimmed.to_string());
+        }
+        self.write_atomic(&cfg)?;
+        Ok(cfg.clone())
+    }
+
+    /// Removes a user-defined custom subject title.
+    pub fn remove_custom_subject(&self, name: &str) -> Result<AppConfig> {
+        let trimmed = name.trim();
+        let mut cfg = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        cfg.custom_subjects
+            .retain(|s| !s.eq_ignore_ascii_case(trimmed));
+        self.write_atomic(&cfg)?;
+        Ok(cfg.clone())
+    }
+
+    /// Saves the current subject titles, custom subjects, and disabled tabs as a named workspace profile.
+    pub fn save_workspace_profile(&self, name: &str) -> Result<AppConfig> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(CoreError::Validation("Profile name cannot be empty".into()));
+        }
+        let mut cfg = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let snapshot = WorkspaceProfile {
+            name: trimmed.to_string(),
+            subject_labels: cfg.subject_labels.clone(),
+            custom_subjects: cfg.custom_subjects.clone(),
+            disabled_tabs: cfg.disabled_tabs.clone(),
+        };
+        if let Some(existing) = cfg
+            .workspace_profiles
+            .iter_mut()
+            .find(|p| p.name.eq_ignore_ascii_case(trimmed))
+        {
+            *existing = snapshot;
+        } else {
+            cfg.workspace_profiles.push(snapshot);
+        }
+        cfg.active_profile = Some(trimmed.to_string());
+        self.write_atomic(&cfg)?;
+        Ok(cfg.clone())
+    }
+
+    /// Loads a saved workspace profile (or restores the built-in `ECE` default profile).
+    pub fn load_workspace_profile(&self, name: &str) -> Result<AppConfig> {
+        let trimmed = name.trim();
+        let mut cfg = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(profile) = cfg
+            .workspace_profiles
+            .iter()
+            .find(|p| p.name.eq_ignore_ascii_case(trimmed))
+            .cloned()
+        {
+            cfg.subject_labels = profile.subject_labels;
+            cfg.custom_subjects = profile.custom_subjects;
+            cfg.disabled_tabs = profile.disabled_tabs;
+            cfg.active_profile = Some(profile.name);
+        } else if trimmed.eq_ignore_ascii_case(DEFAULT_PROFILE_NAME) {
+            cfg.subject_labels.clear();
+            cfg.custom_subjects.clear();
+            cfg.disabled_tabs.clear();
+            cfg.active_profile = Some(DEFAULT_PROFILE_NAME.to_string());
+        } else {
+            return Err(CoreError::Validation(format!(
+                "Workspace profile '{trimmed}' not found"
+            )));
+        }
+        self.write_atomic(&cfg)?;
+        Ok(cfg.clone())
+    }
+
+    /// Deletes a saved workspace profile (if it was active, falls back to `"ECE"`).
+    pub fn delete_workspace_profile(&self, name: &str) -> Result<AppConfig> {
+        let trimmed = name.trim();
+        let mut cfg = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        cfg.workspace_profiles
+            .retain(|p| !p.name.eq_ignore_ascii_case(trimmed));
+        if cfg
+            .active_profile
+            .as_deref()
+            .is_some_and(|a| a.eq_ignore_ascii_case(trimmed))
+        {
+            cfg.active_profile = Some(DEFAULT_PROFILE_NAME.to_string());
         }
         self.write_atomic(&cfg)?;
         Ok(cfg.clone())

@@ -31,14 +31,16 @@ use serde_json::Value;
 
 use crate::assets::APP_LOGO_PATH;
 use crate::components::{
-    icon, icon_button, lab_button, math_or_text_view, paper_image, should_stack_choices,
+    icon, icon_button, lab_button, lightbox_image_view, math_or_text_view, paper_image,
+    should_stack_choices,
     BtnVariant,
 };
 use crate::services::AppServices;
 use crate::theme::{
     accent_glow_shadow, c, card_shadows, ACCENT, ACCENT_TINT, BG_BUTTON_DARK, BG_CANVAS,
-    BG_SURFACE, BG_SURFACE_ALT, BORDER_ACCENT, BORDER_DEFAULT, DANGER, DANGER_BORDER, DANGER_TINT,
-    FONT_MONO, TEXT_MUTED, TEXT_ON_LIGHT, TEXT_PRIMARY, TEXT_SECONDARY,
+    BG_SURFACE, BG_SURFACE_ALT, BORDER_ACCENT, BORDER_DEFAULT, BORDER_SUBTLE, DANGER,
+    DANGER_BORDER, DANGER_TINT, FONT_MONO, TEXT_MUTED, TEXT_ON_LIGHT, TEXT_PRIMARY,
+    TEXT_SECONDARY,
 };
 
 #[derive(Debug, Clone)]
@@ -1464,8 +1466,8 @@ impl PrintViewWindow {
                             sol = sol.child(paper_image(
                                 ("pv-img-sol", orig_idx),
                                 p,
-                                520.0,
-                                200.0,
+                                680.0,
+                                780.0,
                                 cx.listener(move |this, _, _, cx| {
                                     this.lightbox_image = Some(lb.clone());
                                     cx.notify();
@@ -1746,7 +1748,7 @@ impl Render for PrintViewWindow {
                     .id("pv-lightbox")
                     .absolute()
                     .inset_0()
-                    .bg(rgba(0x000000_CC))
+                    .bg(rgba(0x000000_D8))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -1757,20 +1759,58 @@ impl Render for PrintViewWindow {
                     }))
                     .child(
                         div()
-                            .max_w(px(820.0))
-                            .max_h(px(680.0))
-                            .p(px(14.0))
+                            .id("pv-lightbox-card")
+                            .w_full()
+                            .max_w(px(940.0))
+                            .max_h(px(780.0))
                             .rounded(px(12.0))
                             .bg(c(BG_SURFACE))
                             .border_1()
                             .border_color(c(BORDER_DEFAULT))
                             .shadow(card_shadows())
+                            .overflow_hidden()
+                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation()
+                            })
+                            .on_click(|_, _, cx| cx.stop_propagation())
+                            .flex()
+                            .flex_col()
                             .child(
-                                img(path)
-                                    .max_w(px(780.0))
-                                    .max_h(px(640.0))
-                                    .rounded(px(6.0))
-                                    .object_fit(ObjectFit::Contain),
+                                div()
+                                    .px(px(16.0))
+                                    .py(px(10.0))
+                                    .border_b_1()
+                                    .border_color(c(BORDER_SUBTLE))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_family(FONT_MONO)
+                                            .text_color(c(TEXT_SECONDARY))
+                                            .child("Solution / Diagram Preview · Scroll to inspect · Click backdrop or Esc to close"),
+                                    )
+                                    .child(icon_button(
+                                        "pv-lightbox-close",
+                                        "x",
+                                        false,
+                                        c(TEXT_PRIMARY),
+                                        cx.listener(|this, _, _, cx| {
+                                            this.lightbox_image = None;
+                                            cx.notify();
+                                        }),
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .overflow_y_scrollbar()
+                                    .p(px(16.0))
+                                    .flex()
+                                    .justify_center()
+                                    .child(lightbox_image_view(path, 880.0)),
                             ),
                     ),
             );
