@@ -28,7 +28,7 @@ use crate::app::{EcEngineApp, NavTab};
 use crate::components::{icon, icon_button, lab_button, BtnVariant};
 use crate::models::DeckItem;
 use crate::theme::{
-    accent_glow_shadow, c, card_shadows, font_ui, ACCENT, ACCENT_TINT, BG_BUTTON_DARK, BG_SIDEBAR,
+    accent_glow_shadow, c, card_shadows, font_ui, ACCENT, ACCENT_TINT, BG_BUTTON_DARK,
     BG_SURFACE, BG_SURFACE_ALT, BORDER_ACCENT, BORDER_DEFAULT, BORDER_SUBTLE, DANGER,
     DANGER_BORDER, DANGER_TINT, FONT_MONO, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
@@ -145,7 +145,7 @@ fn build_recursive_node(
         if let Some(ch_list) = children_by_parent.get(&row.id) {
             let mut sorted = ch_list.clone();
             if sort_alpha {
-                sorted.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+                sorted.sort_by_key(|a| a.name.to_lowercase());
             } else {
                 sorted.sort_by(|a, b| a.order_index.cmp(&b.order_index).then(a.name.cmp(&b.name)));
             }
@@ -238,7 +238,7 @@ fn build_folder_tree(
     }
 
     if sort_alpha {
-        roots_rows.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        roots_rows.sort_by_key(|a| a.name.to_lowercase());
     } else {
         roots_rows.sort_by(|a, b| a.order_index.cmp(&b.order_index).then(a.name.cmp(&b.name)));
     }
@@ -1361,7 +1361,7 @@ impl EcEngineApp {
             .w(width)
             .h_full()
             .flex_shrink_0()
-            .bg(c(BG_SIDEBAR))
+            .bg(rgba(0x0D0F14_CC))
             .border_l_1()
             .border_color(c(BORDER_SUBTLE))
             .px(px(10.0))

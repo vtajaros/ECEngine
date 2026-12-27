@@ -49,7 +49,7 @@ use crate::screens::analytics::AnalyticsTab;
 use crate::theme::{
     accent_glow_shadow, c, card_shadows, danger_glow_shadow, font_display, font_ui,
     mcq_correct_glow_shadow, mcq_wrong_glow_shadow, subject_badge_colors, subtle_card_shadows,
-    ACCENT, ACCENT_TINT, BG_BUTTON_DARK, BG_CANVAS, BG_SURFACE, BG_SURFACE_ALT, BG_SURFACE_HOVER,
+    ACCENT, ACCENT_TINT, BG_BUTTON_DARK, BG_SURFACE, BG_SURFACE_ALT, BG_SURFACE_HOVER,
     BORDER_ACCENT, BORDER_DEFAULT, BORDER_STRONG, BORDER_SUBTLE, DANGER, DANGER_BORDER,
     DANGER_TINT, FONT_MONO, INFO, INFO_TINT, MCQ_CORRECT_BG, MCQ_WRONG_BG, TEXT_MUTED,
     TEXT_ON_LIGHT, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_WHITE, WARN,
@@ -317,6 +317,8 @@ pub struct GauntletState {
     pub run: Option<ActiveRun>,
     pub summary: Option<RunSummary>,
     pub review_filter: ReviewFilter,
+    pub review_subject_filter: Option<&'static str>,
+    pub expanded_review_rows: HashSet<usize>,
     pub summary_ai_index: Option<usize>,
     pub summary_ai_loading: bool,
     pub summary_ai_text: Option<String>,
@@ -346,6 +348,8 @@ impl GauntletState {
             run: None,
             summary: None,
             review_filter: ReviewFilter::All,
+            review_subject_filter: None,
+            expanded_review_rows: HashSet::new(),
             summary_ai_index: None,
             summary_ai_loading: false,
             summary_ai_text: None,
@@ -2046,7 +2050,7 @@ impl EcEngineApp {
             GauntletHubModal::Ranks => ("Elo Rank Tiers", "award", ACCENT),
             GauntletHubModal::Records => ("Records & History", "trophy", WARN),
             GauntletHubModal::WeakAreas => ("Weak ToS Areas", "target", DANGER),
-            GauntletHubModal::Faq => ("How Gauntlet Works", "help-circle", INFO),
+            GauntletHubModal::Faq => ("How Gauntlet Works", "help-circle", ACCENT),
         };
 
         let body: AnyElement = match modal {
@@ -2062,6 +2066,11 @@ impl EcEngineApp {
             GauntletHubModal::Faq => self.render_faq_modal_body().into_any_element(),
         };
 
+        let modal_max_w = if modal == GauntletHubModal::Ranks {
+            860.0
+        } else {
+            640.0
+        };
         div()
             .absolute()
             .inset_0()
@@ -2073,9 +2082,9 @@ impl EcEngineApp {
             .child(
                 div()
                     .w_full()
-                    .max_w(px(640.0))
-                    .max_h(px(620.0))
-                    .rounded(px(14.0))
+                    .max_w(px(modal_max_w))
+                    .max_h(px(680.0))
+                    .rounded(px(16.0))
                     .bg(c(BG_SURFACE))
                     .border_1()
                     .border_color(c(BORDER_DEFAULT))
@@ -2147,88 +2156,102 @@ impl EcEngineApp {
             None => "MAX RANK ACHIEVED".to_string(),
         };
 
-        let mut list = div().flex().flex_col().gap(px(10.0)).child(
-            div()
-                .p(px(14.0))
-                .rounded(px(10.0))
-                .bg(c(BG_SURFACE_ALT))
-                .border_1()
-                .border_color(c(current_rank.color_hex))
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(
-                                    div()
-                                        .size(px(10.0))
-                                        .rounded_full()
-                                        .bg(c(current_rank.color_hex)),
-                                )
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_family(FONT_MONO)
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(c(current_rank.color_hex))
-                                        .child(current_rank.name),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_family(FONT_MONO)
-                                        .text_color(c(TEXT_PRIMARY))
-                                        .child(format!("{} Elo", overall.round() as i64)),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_family(FONT_MONO)
-                                .text_color(c(TEXT_SECONDARY))
-                                .child(progress_label),
-                        ),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(6.0))
-                        .rounded_full()
-                        .bg(c(BG_BUTTON_DARK))
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .h_full()
-                                .w(relative(progress_fraction))
-                                .rounded_full()
-                                .bg(c(current_rank.color_hex)),
-                        ),
-                ),
-        );
+        let pct_to_next = (progress_fraction * 100.0).round() as i64;
+        let hero_bg = rgba((current_rank.color_hex & 0xFFFFFF00) | 0x16);
+        let hero_banner = div()
+            .w_full()
+            .p(px(18.0))
+            .rounded(px(12.0))
+            .bg(hero_bg)
+            .border_1()
+            .border_color(c(current_rank.color_hex))
+            .shadow(card_shadows())
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .size(px(12.0))
+                                    .rounded_full()
+                                    .bg(c(current_rank.color_hex)),
+                            )
+                            .child(
+                                div()
+                                    .font_family(font_display())
+                                    .text_xl()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(c(current_rank.color_hex))
+                                    .child(current_rank.name),
+                            )
+                            .child(
+                                div()
+                                    .px(px(8.0))
+                                    .py(px(2.5))
+                                    .rounded(px(5.0))
+                                    .bg(c(BG_BUTTON_DARK))
+                                    .border_1()
+                                    .border_color(c(current_rank.color_hex))
+                                    .text_xs()
+                                    .font_family(FONT_MONO)
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child(format!("{} Elo", overall.round() as i64)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_family(FONT_MONO)
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(c(ACCENT))
+                            .child(format!("{progress_label} ({pct_to_next}%)")),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .h(px(8.0))
+                    .rounded_full()
+                    .bg(c(BG_BUTTON_DARK))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .h_full()
+                            .w(relative(progress_fraction))
+                            .rounded_full()
+                            .bg(c(current_rank.color_hex)),
+                    ),
+            );
 
+        let mut tiers_grid = div().w_full().grid().grid_cols(2).gap(px(10.0));
         for r in GAUNTLET_RANKS.iter().rev() {
             let is_current = r.name == current_rank.name;
+            let is_unlocked = overall >= r.min_elo as f64;
             let range_label = match r.next_elo {
-                Some(hi) => format!("{} – {} Elo", r.min_elo, hi - 1),
-                None => format!("{}+ Elo", r.min_elo),
+                Some(hi) => format!("{}–{}", r.min_elo, hi - 1),
+                None => format!("{}+", r.min_elo),
             };
-            list = list.child(
+            let current_tint = rgba((r.color_hex & 0xFFFFFF00) | 0x1A);
+            tiers_grid = tiers_grid.child(
                 div()
                     .px(px(14.0))
-                    .py(px(10.0))
+                    .py(px(12.0))
                     .rounded(px(10.0))
                     .bg(if is_current {
-                        c(ACCENT_TINT)
+                        current_tint
                     } else {
-                        c(BG_SURFACE_ALT)
+                        c(BG_SURFACE_ALT).into()
                     })
                     .border_1()
                     .border_color(if is_current {
@@ -2236,19 +2259,23 @@ impl EcEngineApp {
                     } else {
                         c(BORDER_SUBTLE)
                     })
+                    .border_l_4()
+                    .when(is_current, |d| d.shadow(card_shadows()))
+                    .when(!is_unlocked && !is_current, |d| d.opacity(0.62))
                     .flex()
                     .flex_col()
-                    .gap(px(4.0))
+                    .gap(px(6.0))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .justify_between()
+                            .gap(px(6.0))
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(10.0))
+                                    .gap(px(8.0))
                                     .child(
                                         div()
                                             .size(px(10.0))
@@ -2257,8 +2284,8 @@ impl EcEngineApp {
                                     )
                                     .child(
                                         div()
+                                            .font_family(font_display())
                                             .text_sm()
-                                            .font_family(FONT_MONO)
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(c(r.color_hex))
                                             .child(r.name),
@@ -2269,18 +2296,25 @@ impl EcEngineApp {
                                                 .px(px(6.0))
                                                 .py(px(1.5))
                                                 .rounded(px(4.0))
-                                                .bg(c(ACCENT))
-                                                .text_size(px(9.5))
+                                                .bg(c(r.color_hex))
+                                                .text_size(px(9.0))
                                                 .font_family(FONT_MONO)
                                                 .font_weight(FontWeight::BOLD)
                                                 .text_color(c(TEXT_ON_LIGHT))
-                                                .child("CURRENT"),
+                                                .child("YOU"),
                                         )
+                                    })
+                                    .when(is_unlocked && !is_current, |this| {
+                                        this.child(icon("check", 12.0, c(ACCENT)))
                                     }),
                             )
                             .child(
                                 div()
-                                    .text_xs()
+                                    .px(px(7.0))
+                                    .py(px(2.0))
+                                    .rounded(px(4.0))
+                                    .bg(c(BG_BUTTON_DARK))
+                                    .text_size(px(10.0))
                                     .font_family(FONT_MONO)
                                     .text_color(c(TEXT_SECONDARY))
                                     .child(range_label),
@@ -2288,14 +2322,24 @@ impl EcEngineApp {
                     )
                     .child(
                         div()
-                            .pl(px(20.0))
                             .text_xs()
                             .line_height(relative(1.4))
-                            .text_color(c(TEXT_MUTED))
+                            .text_color(if is_current {
+                                c(TEXT_PRIMARY)
+                            } else {
+                                c(TEXT_MUTED)
+                            })
                             .child(r.description),
                     ),
             );
         }
+
+        let list = div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(hero_banner)
+            .child(tiers_grid);
 
         list.child(
             div()
@@ -2796,15 +2840,15 @@ impl EcEngineApp {
                                 .px(px(10.0))
                                 .py(px(6.0))
                                 .rounded(px(8.0))
-                                .bg(c(INFO_TINT))
+                                .bg(c(ACCENT_TINT))
                                 .border_1()
-                                .border_color(c(INFO))
+                                .border_color(c(BORDER_ACCENT))
                                 .child(
                                     div()
                                         .text_xs()
                                         .font_family(FONT_MONO)
                                         .font_weight(FontWeight::BOLD)
-                                        .text_color(c(INFO))
+                                        .text_color(c(ACCENT))
                                         .child(format!(
                                             "Weak ToS Focus: {sub} {}",
                                             short_tos_code(&tid)
@@ -3271,17 +3315,15 @@ impl EcEngineApp {
             }
         }
 
-        let hud = div()
+        let hud_inner = div()
             .w_full()
-            .px(px(20.0))
-            .py(px(12.0))
-            .bg(c(BG_SURFACE))
-            .border_b_1()
-            .border_color(c(BORDER_DEFAULT))
+            .px(px(16.0))
+            .py(px(10.0))
             .flex()
+            .flex_wrap()
             .items_center()
             .justify_between()
-            .gap(px(12.0))
+            .gap(px(10.0))
             .child(
                 div()
                     .flex()
@@ -3432,6 +3474,24 @@ impl EcEngineApp {
                         }),
                     )),
             );
+
+        let hud_card = div()
+            .w_full()
+            .max_w(px(880.0))
+            .rounded(px(12.0))
+            .bg(c(BG_SURFACE))
+            .border_1()
+            .border_color(if timer_urgent {
+                c(DANGER)
+            } else {
+                c(BORDER_DEFAULT)
+            })
+            .shadow(card_shadows())
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .child(hud_inner)
+            .child(study_progress_bar(timer_fraction));
 
         // Question Arena
         let stack_choices = should_stack_choices(&q.choices);
@@ -3701,7 +3761,7 @@ impl EcEngineApp {
                                     div()
                                         .text_xs()
                                         .font_family(FONT_MONO)
-                                        .text_color(c(INFO))
+                                        .text_color(c(ACCENT))
                                         .child("+1 SKIP"),
                                 )
                             }),
@@ -3870,6 +3930,7 @@ impl EcEngineApp {
                     .items_center()
                     .justify_center()
                     .gap(px(12.0))
+                    .child(hud_card)
                     .child(question_card)
                     .child(
                         div()
@@ -3886,11 +3947,8 @@ impl EcEngineApp {
             .relative()
             .w_full()
             .h_full()
-            .bg(c(BG_CANVAS))
             .flex()
             .flex_col()
-            .child(hud)
-            .child(study_progress_bar(timer_fraction))
             .child(arena);
 
         if run.paused {
@@ -3986,20 +4044,42 @@ impl EcEngineApp {
             0
         };
 
-        let stat_card = |label: &'static str, value: String, color: u32| {
+        let to_parsed_mcq = |a: &GauntletAnswerRecord| crate::models::ParsedMcq {
+            id: a.card_id.clone(),
+            subject: a.subject.clone(),
+            tos_topic_id: None,
+            question: a.question.clone(),
+            choices: a.choices.clone(),
+            answer_index: a.answer_index,
+            explanation: a.explanation.clone(),
+            image_path: None,
+            solution_image_path: None,
+        };
+        let missed_mcqs: Vec<crate::models::ParsedMcq> = sum
+            .answers
+            .iter()
+            .filter(|a| a.outcome != GauntletOutcome::Correct)
+            .map(to_parsed_mcq)
+            .collect();
+        let all_mcqs: Vec<crate::models::ParsedMcq> =
+            sum.answers.iter().map(to_parsed_mcq).collect();
+        let missed_count = missed_mcqs.len();
+        let all_count = all_mcqs.len();
+
+        let stat_box = |label: &'static str, value: String, color: u32| {
             div()
-                .p(px(14.0))
-                .rounded(px(10.0))
-                .bg(c(BG_SURFACE))
+                .p(px(10.0))
+                .rounded(px(8.0))
+                .bg(c(BG_SURFACE_ALT))
                 .border_1()
-                .border_color(c(BORDER_DEFAULT))
+                .border_color(c(BORDER_SUBTLE))
                 .flex()
                 .flex_col()
-                .gap(px(4.0))
+                .gap(px(2.0))
                 .child(section_label(label))
                 .child(
                     div()
-                        .text_size(px(22.0))
+                        .text_size(px(18.0))
                         .font_family(FONT_MONO)
                         .font_weight(FontWeight::BOLD)
                         .text_color(c(color))
@@ -4009,24 +4089,62 @@ impl EcEngineApp {
 
         let stats_grid = div()
             .w_full()
-            .grid()
-            .grid_cols(5)
-            .gap(px(12.0))
-            .child(stat_card("FINAL SCORE", format!("{}", sum.score), ACCENT))
-            .child(stat_card("ACCURACY", format!("{accuracy}%"), TEXT_PRIMARY))
-            .child(stat_card("BEST STREAK", format!("{}", sum.best_streak), WARN))
-            .child(stat_card(
-                "ANSWERED",
-                format!("{}/{}", sum.correct, sum.answered),
-                INFO,
-            ))
-            .child(stat_card(
-                "TIME PLAYED",
-                format_duration_ms(sum.duration_ms),
-                TEXT_SECONDARY,
-            ));
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .w_full()
+                    .grid()
+                    .grid_cols(2)
+                    .gap(px(8.0))
+                    .child(stat_box("SCORE", format!("{}", sum.score), ACCENT))
+                    .child(stat_box("ACCURACY", format!("{accuracy}%"), TEXT_PRIMARY))
+                    .child(stat_box("STREAK", format!("{}", sum.best_streak), WARN))
+                    .child(stat_box(
+                        "TIME",
+                        format_duration_ms(sum.duration_ms),
+                        ACCENT,
+                    )),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(7.0))
+                    .bg(c(BG_BUTTON_DARK))
+                    .border_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_size(px(10.5))
+                    .font_family(FONT_MONO)
+                    .child(
+                        div()
+                            .text_color(c(ACCENT))
+                            .child(format!("✓ {}", sum.correct)),
+                    )
+                    .child(
+                        div()
+                            .text_color(c(DANGER))
+                            .child(format!("✗ {}", sum.wrong)),
+                    )
+                    .child(
+                        div()
+                            .text_color(c(WARN))
+                            .child(format!("↷ {}", sum.skipped)),
+                    ),
+            );
 
-        let mut elo_grid = div().w_full().grid().grid_cols(4).gap(px(12.0));
+        // Compact vertical Rating Changes list (Electron 2-col sidebar style)
+        let mut elo_list = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(section_label("RATING CHANGES"));
         for &code in &SUBJECT_CODES {
             let before = sum
                 .ratings_before
@@ -4049,64 +4167,73 @@ impl EcEngineApp {
                 c(TEXT_MUTED)
             };
 
-            elo_grid = elo_grid.child(
+            elo_list = elo_list.child(
                 div()
-                    .p(px(12.0))
-                    .rounded(px(10.0))
-                    .bg(c(BG_SURFACE))
+                    .w_full()
+                    .px(px(10.0))
+                    .py(px(7.0))
+                    .rounded(px(7.0))
+                    .bg(c(BG_SURFACE_ALT))
                     .border_1()
-                    .border_color(c(BORDER_DEFAULT))
+                    .border_color(c(BORDER_SUBTLE))
                     .flex()
-                    .flex_col()
+                    .items_center()
+                    .justify_between()
                     .gap(px(6.0))
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .justify_between()
+                            .gap(px(7.0))
                             .child(subject_badge(code))
                             .child(
                                 div()
-                                    .text_xs()
-                                    .font_family(FONT_MONO)
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(delta_col)
-                                    .child(format!("{sign}{:.1}", delta)),
+                                    .text_size(px(10.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(c(rank.color_hex))
+                                    .child(rank.name),
                             ),
                     )
                     .child(
                         div()
-                            .text_lg()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
                             .font_family(FONT_MONO)
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(c(TEXT_PRIMARY))
-                            .child(format!("{}", after.round() as i64)),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c(rank.color_hex))
-                            .child(rank.name),
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child(format!("{}", after.round() as i64)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(delta_col)
+                                    .child(format!("{sign}{:.1}", delta)),
+                            ),
                     ),
             );
         }
 
-        // Filter bar
+        // Outcome + Subject filter bars for Right Review Pane
         let total_ans_records = sum.answers.len();
         let wrong_timeout_cnt = sum.wrong;
         let skipped_cnt = sum.skipped;
         let correct_cnt = sum.correct;
-        let filter_row = div()
+        let outcome_filter_row = div()
             .flex()
             .items_center()
+            .flex_wrap()
             .gap(px(6.0))
             .children(
                 [
                     (ReviewFilter::All, format!("All ({total_ans_records})")),
                     (
                         ReviewFilter::WrongOrTimeout,
-                        format!("Wrong / Timeout ({wrong_timeout_cnt})"),
+                        format!("Wrong ({wrong_timeout_cnt})"),
                     ),
                     (ReviewFilter::Skipped, format!("Skipped ({skipped_cnt})")),
                     (ReviewFilter::Correct, format!("Correct ({correct_cnt})")),
@@ -4126,17 +4253,53 @@ impl EcEngineApp {
                 }),
             );
 
-        let mut review_list = div().flex().flex_col().gap(px(10.0));
-        let filtered: Vec<&GauntletAnswerRecord> = sum
+        let mut subj_filter_row = div()
+            .flex()
+            .items_center()
+            .gap(px(5.0))
+            .child(self.config_chip(
+                "g-rev-subj-all",
+                "All Subj",
+                self.gauntlet.review_subject_filter.is_none(),
+                cx.listener(|this, _, _, cx| {
+                    this.gauntlet.review_subject_filter = None;
+                    cx.notify();
+                }),
+            ));
+        for (s_idx, &code) in SUBJECT_CODES.iter().enumerate() {
+            subj_filter_row = subj_filter_row.child(self.config_chip(
+                ("g-rev-subj", s_idx),
+                code,
+                self.gauntlet.review_subject_filter == Some(code),
+                cx.listener(move |this, _, _, cx| {
+                    this.gauntlet.review_subject_filter =
+                        if this.gauntlet.review_subject_filter == Some(code) {
+                            None
+                        } else {
+                            Some(code)
+                        };
+                    cx.notify();
+                }),
+            ));
+        }
+
+        let mut review_list = div().flex().flex_col().gap(px(8.0));
+        let filtered: Vec<(usize, &GauntletAnswerRecord)> = sum
             .answers
             .iter()
-            .filter(|a| match self.gauntlet.review_filter {
+            .enumerate()
+            .filter(|(_, a)| match self.gauntlet.review_filter {
                 ReviewFilter::All => true,
                 ReviewFilter::WrongOrTimeout => {
                     matches!(a.outcome, GauntletOutcome::Wrong | GauntletOutcome::Timeout)
                 }
                 ReviewFilter::Skipped => a.outcome == GauntletOutcome::Skipped,
                 ReviewFilter::Correct => a.outcome == GauntletOutcome::Correct,
+            })
+            .filter(|(_, a)| {
+                self.gauntlet
+                    .review_subject_filter
+                    .is_none_or(|s| a.subject.eq_ignore_ascii_case(s))
             })
             .collect();
 
@@ -4149,13 +4312,15 @@ impl EcEngineApp {
                     .child("No answers match this filter."),
             );
         } else {
-            for (row_i, a) in filtered.into_iter().enumerate() {
+            for (row_i, a) in filtered {
                 let (badge_col, badge_txt) = match a.outcome {
                     GauntletOutcome::Correct => (ACCENT, "CORRECT"),
                     GauntletOutcome::Wrong => (DANGER, "WRONG"),
                     GauntletOutcome::Timeout => (DANGER, "TIMEOUT"),
                     GauntletOutcome::Skipped => (WARN, "SKIPPED"),
                 };
+                let is_expanded = self.gauntlet.expanded_review_rows.contains(&row_i)
+                    || self.gauntlet.summary_ai_index == Some(row_i);
                 let chosen_txt = a
                     .chosen
                     .and_then(|idx| a.choices.get(idx))
@@ -4196,163 +4361,229 @@ impl EcEngineApp {
                 let flag_cid = a.card_id.clone();
                 let is_flagged = self.gauntlet.summary_flagged.contains(&a.card_id);
 
-                let mut row_body = div()
+                // Clickable accordion header row
+                let header_row = div()
+                    .id(("g-rev-toggle", row_i))
+                    .w_full()
+                    .cursor_pointer()
                     .flex()
-                    .flex_col()
+                    .items_center()
+                    .justify_between()
                     .gap(px(8.0))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.gauntlet.expanded_review_rows.remove(&row_i) {
+                            this.gauntlet.expanded_review_rows.insert(row_i);
+                        }
+                        cx.notify();
+                    }))
                     .child(
                         div()
                             .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .child(subject_badge(&a.subject))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_family(FONT_MONO)
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(c(badge_col))
-                                            .child(badge_txt),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_family(FONT_MONO)
-                                    .text_color(c(TEXT_MUTED))
-                                    .child(format!(
-                                        "{:.1}s / par {:.1}s  •  {:+.0} Elo",
-                                        a.time_ms as f64 / 1000.0,
-                                        a.par_ms as f64 / 1000.0,
-                                        a.elo_delta
-                                    )),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(c(TEXT_PRIMARY))
-                            .child(format_rich_text(&a.question)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap(px(16.0))
-                            .text_xs()
-                            .child(
-                                div()
-                                    .text_color(c(TEXT_MUTED))
-                                    .child(format!("Your answer: {chosen_txt}")),
-                            )
-                            .child(
-                                div()
-                                    .text_color(c(ACCENT))
-                                    .child(format!("Correct: {correct_txt}")),
-                            ),
-                    )
-                    .when(!a.explanation.trim().is_empty(), |this| {
-                        this.child(
-                            div()
-                                .p(px(10.0))
-                                .rounded(px(7.0))
-                                .bg(c(BG_SURFACE_ALT))
-                                .child(rich_text_block(&a.explanation, 12.5, c(TEXT_SECONDARY))),
-                        )
-                    })
-                    .child(
-                        div()
-                            .pt(px(4.0))
-                            .flex()
-                            .flex_wrap()
                             .items_center()
                             .gap(px(8.0))
-                            .child(get_context_split_button(
-                                g_menu_id,
-                                g_menu_open,
-                                false,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.open_context_menu = None;
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        g_text.clone(),
-                                    ));
-                                    this.set_toast("Copied Text Explanation context", false, cx);
-                                }),
-                                cx.listener(move |this, _, _, cx| {
-                                    this.open_context_menu = None;
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        g_visual.clone(),
-                                    ));
-                                    this.set_toast(
-                                        "Copied Visual Breakdown (Image) context",
-                                        false,
-                                        cx,
-                                    );
-                                }),
-                                cx.listener(move |this, _, _, cx| {
-                                    if this.open_context_menu.as_deref()
-                                        == Some(g_menu_toggle.as_str())
-                                    {
-                                        this.open_context_menu = None;
-                                    } else {
-                                        this.open_context_menu = Some(g_menu_toggle.clone());
-                                    }
-                                    cx.notify();
-                                }),
-                            ))
-                            .child(lab_button(
-                                ("g-sum-ai", row_i),
-                                if ai_open { "Hide Explain" } else { "AI Explain" },
-                                Some("sparkles"),
-                                if ai_open {
-                                    BtnVariant::Primary
+                            .flex_1()
+                            .min_w_0()
+                            .child(icon(
+                                if is_expanded {
+                                    "chevron-down"
                                 } else {
-                                    BtnVariant::DeckAction
+                                    "chevron-right"
                                 },
-                                cx.listener(move |this, _, _, cx| {
-                                    this.gauntlet_request_summary_ai(row_i, a_for_ai.clone(), cx);
-                                }),
+                                13.0,
+                                c(TEXT_MUTED),
                             ))
-                            .child(lab_button(
-                                ("g-sum-flag", row_i),
-                                if is_flagged { "Flagged" } else { "Flag Question" },
-                                Some("flag"),
-                                if is_flagged {
-                                    BtnVariant::Danger
-                                } else {
-                                    BtnVariant::Ghost
-                                },
-                                cx.listener(move |this, _, _, cx| {
-                                    let cid = flag_cid.clone();
-                                    let _ = this.services.db.call_blocking(move |conn| {
-                                        flag_question(conn, &cid, Some("flagged_from_summary"))
-                                    });
-                                    this.gauntlet.summary_flagged.insert(flag_cid.clone());
-                                    this.set_toast("Flagged question from Gauntlet pool", false, cx);
-                                }),
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .font_family(FONT_MONO)
+                                    .text_color(c(TEXT_MUTED))
+                                    .child(format!("Q{}", row_i + 1)),
+                            )
+                            .child(subject_badge(&a.subject))
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .font_family(FONT_MONO)
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(c(badge_col))
+                                    .child(badge_txt),
+                            )
+                            .when(!is_expanded, |this| {
+                                this.child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_xs()
+                                        .text_color(c(TEXT_SECONDARY))
+                                        .child(format_rich_text(&a.question)),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(10.5))
+                            .font_family(FONT_MONO)
+                            .text_color(c(TEXT_MUTED))
+                            .child(format!(
+                                "{:.1}s / par {:.1}s · {:+.0} Elo",
+                                a.time_ms as f64 / 1000.0,
+                                a.par_ms as f64 / 1000.0,
+                                a.elo_delta
                             )),
                     );
 
-                if ai_open {
-                    let g_ai_copy = self.gauntlet.summary_ai_text.clone().unwrap_or_default();
-                    row_body = row_body.child(ai_explanation_panel(
-                        format!("g-sum-ai-panel-{row_i}"),
-                        self.gauntlet.summary_ai_loading,
-                        self.gauntlet.summary_ai_text.as_deref(),
-                        cx.listener(move |this, _, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(g_ai_copy.clone()));
-                            this.set_toast("Copied AI explanation", false, cx);
-                        }),
-                        cx.listener(|this, _, _, cx| {
-                            this.switch_nav(NavTab::Settings, cx);
-                        }),
-                    ));
+                let mut row_body = div().flex().flex_col().gap(px(8.0)).child(header_row);
+
+                if is_expanded {
+                    row_body = row_body
+                        .child(
+                            div()
+                                .pt(px(4.0))
+                                .text_sm()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(c(TEXT_PRIMARY))
+                                .child(format_rich_text(&a.question)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap(px(16.0))
+                                .text_xs()
+                                .child(
+                                    div()
+                                        .text_color(c(TEXT_MUTED))
+                                        .child(format!("Your answer: {chosen_txt}")),
+                                )
+                                .child(
+                                    div()
+                                        .text_color(c(ACCENT))
+                                        .child(format!("Correct: {correct_txt}")),
+                                ),
+                        )
+                        .when(!a.explanation.trim().is_empty(), |this| {
+                            this.child(
+                                div()
+                                    .p(px(10.0))
+                                    .rounded(px(7.0))
+                                    .bg(c(BG_SURFACE_ALT))
+                                    .child(rich_text_block(
+                                        &a.explanation,
+                                        12.5,
+                                        c(TEXT_SECONDARY),
+                                    )),
+                            )
+                        })
+                        .child(
+                            div()
+                                .pt(px(4.0))
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(get_context_split_button(
+                                    g_menu_id,
+                                    g_menu_open,
+                                    false,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.open_context_menu = None;
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            g_text.clone(),
+                                        ));
+                                        this.set_toast(
+                                            "Copied Text Explanation context",
+                                            false,
+                                            cx,
+                                        );
+                                    }),
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.open_context_menu = None;
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            g_visual.clone(),
+                                        ));
+                                        this.set_toast(
+                                            "Copied Visual Breakdown (Image) context",
+                                            false,
+                                            cx,
+                                        );
+                                    }),
+                                    cx.listener(move |this, _, _, cx| {
+                                        if this.open_context_menu.as_deref()
+                                            == Some(g_menu_toggle.as_str())
+                                        {
+                                            this.open_context_menu = None;
+                                        } else {
+                                            this.open_context_menu = Some(g_menu_toggle.clone());
+                                        }
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(lab_button(
+                                    ("g-sum-ai", row_i),
+                                    if ai_open { "Hide Explain" } else { "AI Explain" },
+                                    Some("sparkles"),
+                                    if ai_open {
+                                        BtnVariant::Primary
+                                    } else {
+                                        BtnVariant::DeckAction
+                                    },
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.gauntlet_request_summary_ai(
+                                            row_i,
+                                            a_for_ai.clone(),
+                                            cx,
+                                        );
+                                    }),
+                                ))
+                                .child(lab_button(
+                                    ("g-sum-flag", row_i),
+                                    if is_flagged { "Flagged" } else { "Flag Question" },
+                                    Some("flag"),
+                                    if is_flagged {
+                                        BtnVariant::Danger
+                                    } else {
+                                        BtnVariant::Ghost
+                                    },
+                                    cx.listener(move |this, _, _, cx| {
+                                        let cid = flag_cid.clone();
+                                        let _ = this.services.db.call_blocking(move |conn| {
+                                            flag_question(
+                                                conn,
+                                                &cid,
+                                                Some("flagged_from_summary"),
+                                            )
+                                        });
+                                        this.gauntlet.summary_flagged.insert(flag_cid.clone());
+                                        this.set_toast(
+                                            "Flagged question from Gauntlet pool",
+                                            false,
+                                            cx,
+                                        );
+                                    }),
+                                )),
+                        );
+
+                    if ai_open {
+                        let g_ai_copy = self.gauntlet.summary_ai_text.clone().unwrap_or_default();
+                        let ai_badge = crate::components::active_ai_badge(&self.services.config);
+                        row_body = row_body.child(ai_explanation_panel(
+                            format!("g-sum-ai-panel-{row_i}"),
+                            ai_badge,
+                            self.gauntlet.summary_ai_loading,
+                            self.gauntlet.summary_ai_text.as_deref(),
+                            cx.listener(move |this, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    g_ai_copy.clone(),
+                                ));
+                                this.set_toast("Copied AI explanation", false, cx);
+                            }),
+                            cx.listener(|this, _, _, cx| {
+                                this.switch_nav(NavTab::Settings, cx);
+                            }),
+                        ));
+                    }
                 }
 
                 review_list = review_list.child(accent_left_card(
@@ -4365,15 +4596,15 @@ impl EcEngineApp {
 
         // Detect Elo Rank-Up Promotion across this run
         let avg_elo = |map: &HashMap<String, RatingEntryInput>| -> f64 {
-            let mut sum = 0.0;
+            let mut total = 0.0;
             let mut n = 0;
             for &code in &SUBJECT_CODES {
                 if let Some(r) = map.get(code) {
-                    sum += r.rating;
+                    total += r.rating;
                     n += 1;
                 }
             }
-            if n > 0 { sum / n as f64 } else { DEFAULT_ELO }
+            if n > 0 { total / n as f64 } else { DEFAULT_ELO }
         };
         let rank_before = rank_for_elo(avg_elo(&sum.ratings_before));
         let rank_after = rank_for_elo(avg_elo(&sum.ratings_after));
@@ -4381,137 +4612,168 @@ impl EcEngineApp {
             Some(
                 div()
                     .w_full()
-                    .p(px(16.0))
-                    .rounded(px(12.0))
+                    .p(px(10.0))
+                    .rounded(px(9.0))
                     .bg(c(ACCENT_TINT))
                     .border_1()
                     .border_color(c(ACCENT))
-                    .shadow(accent_glow_shadow())
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .gap(px(12.0))
+                    .gap(px(8.0))
+                    .child(icon("trophy", 18.0, c(ACCENT)))
                     .child(
                         div()
                             .flex()
-                            .items_center()
-                            .gap(px(12.0))
-                            .child(icon("trophy", 26.0, c(ACCENT)))
+                            .flex_col()
                             .child(
                                 div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.0))
-                                    .child(
-                                        div()
-                                            .font_family(font_display())
-                                            .text_base()
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(c(ACCENT))
-                                            .child("RANK PROMOTION UNLOCKED!"),
-                                    )
-                                    .child(
-                                        div()
-                                            .font_family(font_ui())
-                                            .text_sm()
-                                            .text_color(c(TEXT_PRIMARY))
-                                            .child(format!(
-                                                "{}  →  {}",
-                                                rank_before.name, rank_after.name
-                                            )),
-                                    ),
+                                    .font_family(font_display())
+                                    .text_xs()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(c(ACCENT))
+                                    .child("RANK UP!"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child(format!("{} → {}", rank_before.name, rank_after.name)),
                             ),
-                    )
-                    .child(
-                        div()
-                            .px(px(10.0))
-                            .py(px(4.0))
-                            .rounded_full()
-                            .bg(c(rank_after.color_hex))
-                            .font_family(font_display())
-                            .text_xs()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(c(TEXT_ON_LIGHT))
-                            .child(rank_after.name),
                     ),
             )
         } else {
             None
         };
 
-        div()
-            .w_full()
+        // Left 320px Sidebar: Header + Stats + Elo + Stacked Actions
+        let left_sidebar = div()
+            .id("g-sum-left-scroll")
+            .w(px(320.0))
+            .flex_shrink_0()
             .h_full()
             .overflow_y_scrollbar()
-            .p(px(24.0))
+            .p(px(16.0))
+            .rounded(px(14.0))
+            .bg(c(BG_SURFACE))
+            .border_1()
+            .border_color(c(BORDER_DEFAULT))
             .flex()
             .flex_col()
-            .gap(px(18.0))
+            .gap(px(12.0))
             .when_some(rank_up_banner, |d, b| d.child(b))
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(10.0))
-                                    .child(icon("award", 22.0, c(ACCENT)))
-                                    .child(
-                                        div()
-                                            .text_size(px(22.0))
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(c(TEXT_PRIMARY))
-                                            .child(end_reason_label(&sum.end_reason)),
-                                    )
-                                    .child(
-                                        div()
-                                            .px(px(7.0))
-                                            .py(px(2.5))
-                                            .rounded(px(5.0))
-                                            .bg(c(ACCENT_TINT))
-                                            .border_1()
-                                            .border_color(c(BORDER_ACCENT))
-                                            .text_size(px(10.5))
-                                            .font_family(FONT_MONO)
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(c(ACCENT))
-                                            .child(sum.mode.as_str().to_uppercase()),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_family(FONT_MONO)
-                                    .text_color(c(TEXT_MUTED))
-                                    .child(format!(
-                                        "{}  •  Run {}",
-                                        if sum.saved_ok {
-                                            "Saved to SQLite history & Elo ratings updated."
-                                        } else {
-                                            "Run summary (no rated answers saved)."
-                                        },
-                                        &sum.run_id.chars().take(8).collect::<String>()
-                                    )),
-                            ),
-                    )
+                    .flex_col()
+                    .gap(px(4.0))
                     .child(
                         div()
                             .flex()
                             .items_center()
+                            .justify_between()
                             .gap(px(8.0))
-                            .child(lab_button(
-                                "g-sum-hub",
-                                "Back to Hub",
-                                Some("arrow-left"),
+                            .child(
+                                div()
+                                    .font_family(font_display())
+                                    .text_lg()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child(end_reason_label(&sum.end_reason)),
+                            )
+                            .child(
+                                div()
+                                    .px(px(7.0))
+                                    .py(px(2.0))
+                                    .rounded(px(4.0))
+                                    .bg(c(ACCENT_TINT))
+                                    .border_1()
+                                    .border_color(c(BORDER_ACCENT))
+                                    .text_size(px(10.0))
+                                    .font_family(FONT_MONO)
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(c(ACCENT))
+                                    .child(sum.mode.as_str().to_uppercase()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .font_family(FONT_MONO)
+                            .text_color(c(TEXT_MUTED))
+                            .child(format!(
+                                "Run {} · {}",
+                                sum.run_id.chars().take(8).collect::<String>(),
+                                if sum.saved_ok { "Saved" } else { "Unrated" }
+                            )),
+                    ),
+            )
+            .child(stats_grid)
+            .child(elo_list)
+            .child(
+                div()
+                    .pt(px(4.0))
+                    .border_t_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .flex()
+                    .flex_col()
+                    .gap(px(7.0))
+                    .when(missed_count > 0, |this| {
+                        this.child(lab_button(
+                            "g-sum-learn-missed",
+                            format!("Learn Missed ({missed_count})"),
+                            Some("book-open"),
+                            BtnVariant::SolidAccent,
+                            cx.listener(move |this, _, _, cx| {
+                                this.gauntlet.phase = GauntletPhase::Hub;
+                                this.sound.music_stop();
+                                this.looksfam_start_learn_cards(
+                                    "gauntlet-missed".into(),
+                                    "Gauntlet Missed".into(),
+                                    missed_mcqs.clone(),
+                                    true,
+                                    cx,
+                                );
+                            }),
+                        ))
+                    })
+                    .when(all_count > 0, |this| {
+                        this.child(lab_button(
+                            "g-sum-learn-all",
+                            format!("Learn All ({all_count})"),
+                            Some("layers"),
+                            BtnVariant::Primary,
+                            cx.listener(move |this, _, _, cx| {
+                                this.gauntlet.phase = GauntletPhase::Hub;
+                                this.sound.music_stop();
+                                this.looksfam_start_learn_cards(
+                                    "gauntlet-all".into(),
+                                    "Gauntlet Review".into(),
+                                    all_mcqs.clone(),
+                                    true,
+                                    cx,
+                                );
+                            }),
+                        ))
+                    })
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .gap(px(8.0))
+                            .child(div().flex_1().child(lab_button(
+                                "g-sum-again",
+                                "Run It Back",
+                                Some("refresh"),
                                 BtnVariant::Secondary,
+                                cx.listener(|this, _, _, cx| {
+                                    this.gauntlet_start_run(cx);
+                                }),
+                            )))
+                            .child(div().flex_1().child(lab_button(
+                                "g-sum-hub",
+                                "Hub",
+                                Some("arrow-left"),
+                                BtnVariant::Ghost,
                                 cx.listener(|this, _, _, cx| {
                                     this.gauntlet.hub_modal = None;
                                     this.gauntlet.phase = GauntletPhase::Hub;
@@ -4519,29 +4781,65 @@ impl EcEngineApp {
                                     this.gauntlet_refresh();
                                     cx.notify();
                                 }),
-                            ))
-                            .child(lab_button(
-                                "g-sum-again",
-                                "Play Again",
-                                Some("refresh"),
-                                BtnVariant::SolidAccent,
-                                cx.listener(|this, _, _, cx| {
-                                    this.gauntlet_start_run(cx);
-                                }),
-                            )),
+                            ))),
                     ),
-            )
-            .child(stats_grid)
-            .child(elo_grid)
+            );
+
+        // Right Review Pane: Pinned Filter Header + Scrollable Collapsible Review Rows
+        let right_pane = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .rounded(px(14.0))
+            .bg(c(BG_SURFACE))
+            .border_1()
+            .border_color(c(BORDER_DEFAULT))
+            .overflow_hidden()
+            .flex()
+            .flex_col()
             .child(
                 div()
+                    .w_full()
+                    .px(px(16.0))
+                    .py(px(12.0))
+                    .bg(c(BG_SURFACE_ALT))
+                    .border_b_1()
+                    .border_color(c(BORDER_SUBTLE))
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .child(section_label("ANSWER REVIEW"))
-                    .child(filter_row),
+                    .gap(px(8.0))
+                    .child(outcome_filter_row)
+                    .child(subj_filter_row),
             )
-            .child(review_list)
+            .child(
+                div()
+                    .id("g-sum-right-scroll")
+                    .flex_1()
+                    .w_full()
+                    .overflow_y_scrollbar()
+                    .p(px(14.0))
+                    .child(review_list),
+            );
+
+        div()
+            .w_full()
+            .h_full()
+            .p(px(18.0))
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(1220.0))
+                    .h_full()
+                    .flex()
+                    .flex_row()
+                    .gap(px(14.0))
+                    .child(left_sidebar)
+                    .child(right_pane),
+            )
             .into_any_element()
     }
 

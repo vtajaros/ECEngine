@@ -24,7 +24,7 @@
 
 ---
 
-**ECEngine `v1.0.0`** is a ground-up **pure-Rust + GPUI** native desktop application for ECE & ECT board exam preparation—combining spaced-repetition flashcards (SM-2), multiple-choice drills (**LooksFam**), a competitive Elo speed-run arena (**Gauntlet**), official 2022 PRC Table of Specifications (ToS) tracking, statistical EDA, Groq AI explanations, and in-process Typst A4 PDF exam sheets in a single self-contained native binary.
+**ECEngine `v1.0.0`** is a ground-up **pure-Rust + GPUI** native desktop application for ECE & ECT board exam preparation—combining spaced-repetition flashcards (SM-2), multiple-choice drills (**LooksFam**), a competitive Elo speed-run arena (**Gauntlet**), official 2022 PRC Table of Specifications (ToS) tracking, statistical EDA, **multi-provider BYOK AI** (Groq, Gemini, OpenAI, OpenRouter, Anthropic) + bulk ToS auto-classification, a **Mathway-style KaTeX/LaTeX Equation Editor**, **Workspace Customization**, and in-process Typst A4 PDF exam sheets in a single self-contained native binary.
 
 All decks, diagrams, ratings, and study logs live locally in **SQLite (schema v18)**—100% compatible with legacy `v0.1.x` databases and the **[ECEngine Companion Mobile App](https://github.com/vtajaros/ECEngine-companion-app)**.
 
@@ -38,7 +38,7 @@ All decks, diagrams, ratings, and study logs live locally in **SQLite (schema v1
 
 ECEngine `v1.0.0` is a self-contained Rust workspace (`crates/ecengine-core` + `crates/ecengine-app`) with all fonts, icons, audio, SQLite, Typst, and MiTeX statically bundled—no Node.js, Electron, or Chromium required.
 
-### 1. Install Rust & System Dependencies
+### 1. Linux: Install Rust & System Dependencies
 
 Install the stable Rust toolchain via [rustup](https://rustup.rs/):
 
@@ -65,29 +65,61 @@ Install the native graphics, windowing, and audio development headers for your L
   sudo zypper install -y gcc-c++ pkg-config alsa-devel libxkbcommon-devel wayland-devel libvulkan1 vulkan-devel
   ```
 
-### 2. Clone, Test & Build
+### 2. Building from Source on Windows
+
+ECEngine compiles natively on **Windows 10/11 (x86_64)** using GPUI's DirectX 12 backend, native WASAPI audio (`rodio`), and built-in Windows SAPI text-to-speech—no MSYS2 or extra audio/graphics DLLs required.
+
+1. **Install Visual Studio 2022 Build Tools** (or Visual Studio Community):
+   - Download [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/).
+   - In the installer, select the **Desktop development with C++** workload and ensure the **Windows 10/11 SDK** and **MSVC v143 build tools** components are checked.
+2. **Install Rust (MSVC toolchain)** via [rustup-init.exe](https://rustup.rs/):
+   - Accept the default `x86_64-pc-windows-msvc` host triple.
+3. **Install Git** (if not already installed): `winget install Git.Git`
+4. **Clone, Test & Build** (from PowerShell or Windows Terminal):
+   ```powershell
+   git clone https://github.com/vtajaros/ECEngine.git
+   cd ECEngine
+
+   # Run the pure-Rust backend test suite (31 tests)
+   cargo test -p ecengine-core
+
+   # Build an optimized standalone Windows executable
+   cargo build --release -p ecengine-app
+
+   # Launch ECEngine
+   .\target\release\ecengine-app.exe
+   ```
+
+> **Windows Data & Config Location:** SQLite databases (`ecengine.sqlite`), `config.json`, and `ece-images/` are stored in `%APPDATA%\ECEngine\`. Existing legacy Electron `v0.1.x` data in that folder is automatically detected and upgraded in place.
+>
+> **Windows TTS:** Native Windows Speech Synthesis (SAPI) works out of the box—no Piper installation required.
+
+### 3. Clone, Test & Build (Linux / macOS)
 
 ```bash
 # Clone the repository
 git clone https://github.com/vtajaros/ECEngine.git
 cd ECEngine
 
-# Run the backend unit & parity test suite (20 tests)
+# Run the backend unit & parity test suite (31 tests)
 cargo test -p ecengine-core
 
 # Fast development run (line-tables-only debuginfo)
 cargo run -p ecengine-app
+
+# Launch directly into a specific tab during development
+ECENGINE_START_TAB=analytics cargo run -p ecengine-app
 
 # Optimized, stripped single-binary release (~104 MB)
 cargo build --release -p ecengine-app
 ./target/release/ecengine-app
 ```
 
-> **First Launch & Data Location:** On first launch, ECEngine automatically initializes a fresh SQLite v18 database in your OS config directory (e.g., `~/.config/ECEngine/ecengine.sqlite` on Linux). Existing `v0.1.x` databases are detected and upgraded in place with zero data loss.
+> **First Launch & Data Location:** On first launch, ECEngine automatically initializes a fresh SQLite v18 database in your OS config directory (`~/.config/ECEngine/ecengine.sqlite` on Linux, `~/Library/Application Support/ECEngine/` on macOS, `%APPDATA%\ECEngine\` on Windows). Existing `v0.1.x` databases are detected and upgraded in place with zero data loss.
 
-> **Build Profile Optimization:** `Cargo.toml` configures `[profile.dev]` with `debug = "line-tables-only"` (and `debug = false` for dependencies) to keep local dev compiles fast and disk usage low, while `[profile.release]` enables `strip = true`, `lto = "thin"`, and `codegen-units = 1` for a lean standalone executable.
+> **Fast Linux Dev Loop:** Install `mold`, `sccache`, and `cargo-watch` and configure `~/.cargo/config.toml` with `-fuse-ld=mold` and `rustc-wrapper = "sccache"` to cut incremental link times down to ~2s. `Cargo.toml` also sets `opt-level = 2` on dependencies in dev builds and `strip = true`, `lto = "thin"`, `codegen-units = 1` on release builds.
 
-### 3. Optional: Local Neural TTS on Linux (Piper)
+### 4. Optional: Local Neural TTS on Linux (Piper)
 
 On Linux, ECEngine supports offline neural text-to-speech via [Piper](https://github.com/rhasspy/piper) + ALSA (`aplay`).
 
@@ -157,12 +189,13 @@ ECEngine automatically discovers `.onnx` voices in `~/.local/share/piper-voices/
 ### Core Study Pillars
 
 - **Unified 3-Font Cyberpunk Typography**: Embedded **Orbitron** (display titles), **Rajdhani** (crisp UI & cards), and **JetBrains Mono** (telemetry, AI explanations, badges, and LaTeX metrics), with a live **Settings** toggle back to System Default.
-- **Pure-Rust LaTeX & ECE Math Engine**: Hybrid rich-text + **MiTeX + Typst** inline/display SVG math rendering with ECE symbol normalization (`\phase{}`, `\SI{}{}`, `\ang{}`), currency `$` protection, and a 2,048-entry render cache.
-- **LooksFam & Active Recall (SM-2)**: Partitioned Learn Mode, timed Test Mode, SM-2 spaced repetition (`Again`/`Hard`/`Good`/`Easy`), Written Mode, and isolated retry drills that protect review schedules.
-- **Obsidian-Style Folder Tree**: Separate `study` and `formula` folder scopes, recursive multi-level nesting with cycle protection, inline create/rename, right-click context menu, sort/expand-collapse toolbar, and native drag-and-drop.
-- **Gauntlet Arena**: Timed & Survival runs, `3-2-1-GO!` countdown, 6 PRC-weighted subject Elo tiers (*Insulator → Superconductor*), Rank-Up banners, persisted BGM volume control (`rodio`), and tactical post-run review.
-- **Data Lab & PRC ToS**: Official 2022 EELE 34-topic / 181-subtopic blueprint, weighted Review Checklist, and full statistical EDA (Elo trajectory, Speed vs. Par, Chi-Square answer balance, Z-score outliers, and endurance curves).
-- **Groq AI & Dual Get Context**: On-demand step-by-step AI explanations rendered in `JetBrains Mono` with math pills and live rate-limit monitoring, plus 1-click **Text Explanation** and **Visual Breakdown** prompt exporters for ChatGPT, Claude, or Gemini.
+- **Pure-Rust LaTeX & Mathway-Style Equation Editor**: Hybrid rich-text + **MiTeX + Typst** inline/display SVG math rendering supporting matrices (`pmatrix`, `bmatrix`, `vmatrix`), `cases`, `aligned`, partial derivatives (`\partial`), set/logic operators, ECE phasors/SI units (`\phase{}`, `\SI{}{}`, `\ang{}`), currency `$` protection, and a **7-tab Equation Editor** (*Basic*, *Relations & Sets*, *Calculus*, *Trig & Log*, *Matrices & Cases*, *ECE & Units*, *Greek*) with live Typst SVG preview.
+- **Workspace Customization**: Configure custom display titles for the four subjects (`MATH`, `GEAS`, `ELECS`, `EST`) and toggle optional sidebar navigation tabs on or off directly from **Settings → Workspace Customization**.
+- **LooksFam & Active Recall (SM-2)**: Partitioned Learn Mode with `RetryIntro` pass, timed Test Mode with 2-stage Summary/Review & `Retry Wrong Items`, session exit guardrails, SM-2 spaced repetition (`Again`/`Hard`/`Good`/`Easy`), Written Mode, and isolated retry drills that protect review schedules.
+- **Translucent Obsidian-Style Folder Tree**: Separate `study` and `formula` folder scopes with translucent backdrop styling, recursive multi-level nesting with cycle protection, inline create/rename, right-click context menu, sort/expand-collapse toolbar, and native drag-and-drop.
+- **Gauntlet Arena**: Timed & Survival runs over the animated oscilloscope backdrop, card-aligned HUD, `3-2-1-GO!` countdown, 6 PRC-weighted subject Elo tiers (*Insulator → Superconductor*) with tier-colored Rank modal, Rank-Up banners, persisted BGM volume control (`rodio`), and 2-column post-run review.
+- **Data Lab & PRC ToS**: Official 2022 EELE 34-topic / 181-subtopic blueprint, weighted Review (10%) / Refresher (20%) / Self-Review (70%) Checklist, and compact 2-column Mastery & Statistical EDA (Elo trajectory, Speed vs. Par, Chi-Square answer position bias, stem length & response time distributions, and endurance curves).
+- **Multi-Provider BYOK AI & Bulk ToS Classifier**: Bring your own API key for **Groq**, **Google Gemini**, **OpenAI**, **OpenRouter**, or **Anthropic** (auto-detected by key prefix) for on-demand step-by-step AI explanations with math rendering, plus Gemini `gemini-decision-2` bulk PRC ToS classification with pause/resume/cancel & free-tier pacing, and 1-click **Text Explanation** / **Visual Breakdown** prompt exporters.
 
 ---
 
@@ -186,16 +219,17 @@ Measured directly against a real study database (**293 decks / 11,405 cards**) o
 
 | Subsystem | Status | Details in `v1.0.0` |
 |---|---|---|
-| **`ecengine-core` Backend** | ✅ Complete | Pure-Rust SQLite (schema v18, 20/20 tests passing), SM-2 scheduler, Gauntlet Elo/scoring engine, deck JSON/TXT/Quizlet parsers, ZIP backup & companion export. |
-| **Dashboard & Telemetry** | ✅ Complete | Board exam countdown, circular Subject Distribution donut + Elo badges, 7-day SM-2 schedule bars, full-width study-time Activity Heatmap (`0H–2H+`), dual-tab Accuracy & Elo line charts. |
-| **LooksFam & Flashcards/Formulas** | ✅ Complete | Learn Mode, Test Mode, ToS virtual decks, Bookmarks, SM-2 drill, Written Mode, formula `backIsPlainText` & `variables`, per-card summary + Drill Weak Cards. |
-| **Obsidian-Style Folder Panel** | ✅ Complete | Multi-level nesting, inline create/rename, right-click context menu, sort/expand-collapse toolbar, native drag-and-drop. |
-| **Gauntlet Arena** | ✅ Complete | Timed & Survival modes, 6 Elo tiers, Rank-Up banner, persisted `rodio` BGM volume stepper, post-run AI Explain, Get Context & card flagging. |
-| **Analytics & Statistical EDA** | ✅ Complete | PRC ToS Matrix, card inspector, Elo trajectory line graph, Par Benchmark Track, Weak ToS Matrix + inline drill, Endurance histogram, 4×4 Answer Position Heatmap. |
-| **EELE ToS & Checklist** | ✅ Complete | Official 2022 EELE blueprint with search highlighting, deck/mastery coverage badges, weighted 10/20/70 checklist with clickable subject filter cards. |
-| **Deck Editor & Format Guide** | ✅ Complete | MCQ / Flashcard / Formula editor, live Format Guide + math palette, `Ctrl+B/I/U/Tab`, image attachments, dirty-state `LeaveConfirmModal`, clean Add Decks reset. |
-| **PrintView & 1:1 Typst PDF** | ✅ Complete | Floating native Test Paper View (`Light`/`Sepia`/`Dark`, `Glossary`/`Table`/`Q&A`, `ANS`/`SOLN`/`KEY`, `Ctrl+F`, lightbox) + 1:1 embedded Typst A4 PDF export. |
-| **Cross-Platform Packaging** | 🚧 In Progress | Linux Wayland/X11 release binary is built & verified; Windows/macOS target-gating, native SAPI/`say` TTS backends, and GitHub Actions release packaging are next. |
+| **`ecengine-core` Backend** | ✅ Complete | Pure-Rust SQLite (schema v18, transactional migrations, WAL-safe backups, **31/31 tests passing**), SM-2 scheduler, Gauntlet Elo/scoring engine, multi-provider BYOK AI + `gemini-decision-2` bulk ToS classifier, cross-platform TTS, deck JSON/TXT/Quizlet parsers, ZIP backup & companion export. |
+| **Dashboard & Telemetry** | ✅ Complete | Compact 2-row bento with live 5-unit (`WKS \| DAYS \| HRS \| MIN \| SEC`) board exam countdown, circular Subject Distribution donut + Elo badges, 7-day SM-2 schedule bars, scrollable Activity Heatmap, and dual-tab Accuracy & Elo line charts. |
+| **LooksFam & Flashcards/Formulas** | ✅ Complete | Card-aligned Learn Mode + `RetryIntro`, timed Test Mode + 2-stage Review, exit guardrails, centered Subject Filters (with custom titles), ToS virtual decks, Bookmarks, SM-2 drill, Written Mode, formula `backIsPlainText` & `variables`. |
+| **Obsidian-Style Folder Panel** | ✅ Complete | Translucent sidebar over the animated backdrop, multi-level nesting, inline create/rename, right-click context menu, sort/expand-collapse toolbar, native drag-and-drop. |
+| **Gauntlet Arena** | ✅ Complete | Timed & Survival modes over animated backdrop, card-aligned HUD, 6 Elo tiers with tier-colored Rank modal, Rank-Up banner, persisted `rodio` BGM volume stepper, 2-column post-run summary with AI Explain, Get Context & card flagging. |
+| **Analytics & Statistical EDA** | ✅ Complete | PRC ToS Matrix, card inspector, compact 2-column Mastery & EDA grids, Elo trajectory, Par Benchmark Track, Weak ToS Matrix + inline drill, Endurance & Failure Modes, Chi-Square Answer Position Bias & Stem/Response Time distributions. |
+| **EELE ToS & Checklist** | ✅ Complete | Official 2022 EELE blueprint with search highlighting & `23px` Orbitron subject headers, deck/mastery coverage badges, weighted `Review (10%)` / `Refresher (20%)` / `Self-Review (70%)` checklist. |
+| **Deck Editor & Equation Editor** | ✅ Complete | MCQ / Flashcard / Formula editor, 7-tab Mathway-style KaTeX/LaTeX Equation Editor with live Typst SVG preview, Format Guide, `Ctrl+B/I/U/Tab`, image attachments, dirty-state `LeaveConfirmModal`. |
+| **Workspace Customization** | ✅ Complete | Settings panel for custom Subject Titles (`MATH`, `GEAS`, `ELECS`, `EST`) and toggling optional sidebar navigation tabs on/off. |
+| **PrintView & 1:1 Typst PDF** | ✅ Complete | Floating native Test Paper View (`Light`/`Sepia`/`Dark`, `Glossary`/`Table`/`Q&A`, `ANS`/`SOLN`/`KEY`, `Ctrl+F`, lightbox, comfortable page margins) + 1:1 embedded Typst A4 PDF export. |
+| **Cross-Platform Packaging** | 🚧 In Progress | Linux Wayland/X11 release binary & cross-platform TTS (Piper / SAPI / `say`) are complete; GitHub Actions release packaging for Windows/macOS installers is next. |
 
 ---
 
@@ -205,8 +239,8 @@ Measured directly against a real study database (**293 decks / 11,405 cards**) o
 |---|---|---|---|---|
 | **Linux (Wayland / Hyprland)** | ✅ **Fully Supported** | ✅ ALSA / PipeWire / PulseAudio | ✅ Piper + `aplay` | Primary tested environment; native Vulkan GPU rendering. |
 | **Linux (X11)** | ✅ **Supported** | ✅ ALSA / PipeWire / PulseAudio | ✅ Piper + `aplay` | Enabled alongside Wayland in `gpui_platform`. |
-| **Windows (x86_64)** | 🟡 **Pending Target Gate** | ✅ Native WASAPI (`rodio`) | 🚧 Planned (Windows SAPI) | `ecengine-core` & GPUI (DirectX) support Windows; needs target-gated Linux features in `crates/ecengine-app/Cargo.toml` + CI verification. |
-| **macOS (Apple Silicon / Intel)** | 🟡 **Pending Target Gate** | ✅ Native CoreAudio (`rodio`) | 🚧 Planned (`say` / AVSpeech) | GPUI (Metal) supports macOS natively; needs target-gated Linux features + CI verification. |
+| **Windows (x86_64)** | ✅ **Build from Source** | ✅ Native WASAPI (`rodio`) | ✅ Native Windows SAPI | Builds natively with MSVC + DirectX 12; see [Building from Source on Windows](#2-building-from-source-on-windows). |
+| **macOS (Apple Silicon / Intel)** | 🟡 **Build from Source** | ✅ Native CoreAudio (`rodio`) | ✅ Native macOS `say` | GPUI Metal backend + native `say` TTS wired up; signed `.dmg` packaging planned. |
 
 ---
 

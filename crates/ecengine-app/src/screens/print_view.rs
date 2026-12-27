@@ -596,10 +596,11 @@ impl PrintViewWindow {
                 .child(label)
         };
 
+        type ToggleClickHandler<T> = Box<dyn Fn(&mut T, &mut Context<T>) + 'static>;
         let toggle_chip = |id: &'static str,
                            label: &'static str,
                            active: bool,
-                           on_click: Box<dyn Fn(&mut Self, &mut Context<Self>) + 'static>,
+                           on_click: ToggleClickHandler<Self>,
                            cx: &mut Context<Self>| {
             div()
                 .id(id)
@@ -949,9 +950,9 @@ impl PrintViewWindow {
 
         let mut paper = div()
             .w_full()
-            .max_w(px(794.0))
-            .px(px(36.0))
-            .py(px(34.0))
+            .max_w(px(960.0))
+            .px(px(70.0))
+            .py(px(54.0))
             .rounded(px(6.0))
             .bg(pal.paper_bg)
             .border_1()
@@ -1180,18 +1181,17 @@ impl PrintViewWindow {
                                     .p(px(6.0))
                                     .rounded(px(4.0))
                                     .bg(pal.formula_bg)
-                                    .child(if *back_is_plain_text {
+                                    .child(if *back_is_plain_text || latex.contains('\n') {
                                         crate::components::rich_text_block(
                                             latex,
                                             choice_size,
                                             pal.answer_text,
                                         )
                                     } else {
-                                        math_or_text_view(
+                                        crate::components::typst_math_view(
                                             latex,
-                                            choice_size,
-                                            210.0,
-                                            pal.answer_text,
+                                            (choice_size * 1.05).max(13.5),
+                                            420.0,
                                             pal.answer_text_hex,
                                         )
                                     }),
@@ -1503,7 +1503,7 @@ impl PrintViewWindow {
                                 .text_color(pal.text_primary)
                                 .child(format!("{num}. {}", format_rich_text(name))),
                         )
-                        .child(if *back_is_plain_text {
+                        .child(if *back_is_plain_text || latex.contains('\n') {
                             div().w_full().py(px(4.0)).child(
                                 crate::components::rich_text_block(
                                     latex,
@@ -1513,11 +1513,10 @@ impl PrintViewWindow {
                             )
                         } else {
                             div().w_full().flex().justify_center().py(px(6.0)).child(
-                                math_or_text_view(
+                                crate::components::typst_math_view(
                                     latex,
                                     18.0 * scale,
-                                    640.0,
-                                    pal.answer_text,
+                                    880.0,
                                     pal.answer_text_hex,
                                 ),
                             )
@@ -1686,7 +1685,8 @@ impl Render for PrintViewWindow {
                     .child(
                         div()
                             .w_full()
-                            .p(px(24.0))
+                            .px(px(36.0))
+                            .py(px(32.0))
                             .flex()
                             .flex_col()
                             .items_center()

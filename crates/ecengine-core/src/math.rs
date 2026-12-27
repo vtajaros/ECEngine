@@ -21,6 +21,113 @@ pub struct RenderedMathSvg {
     pub height: f32,
 }
 
+/// Top-level block split from multiline rich text before line-by-line inline parsing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RichBlock {
+    DisplayMath(String),
+    Line(String),
+}
+
+/// Splits multiline rich text into standalone display-math blocks (`$$...$$` or `\[...\]`,
+/// including multiline equations) and regular lines so LLM multi-line equations stay intact.
+pub fn split_rich_blocks(input: &str) -> Vec<RichBlock> {
+    let mut blocks = Vec::new();
+    let chars: Vec<char> = input.chars().collect();
+    let n = chars.len();
+    let mut i = 0;
+    let mut text_buf = String::new();
+
+    let flush_lines = |buf: &mut String, out: &mut Vec<RichBlock>| {
+        if !buf.is_empty() {
+            for line in buf.lines() {
+                out.push(RichBlock::Line(line.to_string()));
+            }
+            buf.clear();
+        }
+    };
+
+    while i < n {
+        // Escaped `\$`
+        if chars[i] == '\\' && i + 1 < n && chars[i + 1] == '$' {
+            text_buf.push('\\');
+            text_buf.push('$');
+            i += 2;
+            continue;
+        }
+        // Display `$$ ... $$`
+        if chars[i] == '$' && i + 1 < n && chars[i + 1] == '$' {
+            let start = i + 2;
+            let mut j = start;
+            let mut end = None;
+            while j + 1 < n {
+                if chars[j] == '$' && chars[j + 1] == '$' {
+                    end = Some(j);
+                    break;
+                }
+                j += 1;
+            }
+            if let Some(e) = end {
+                let raw: String = chars[start..e].iter().collect();
+                let trimmed = raw.trim();
+                if !trimmed.is_empty() {
+                    flush_lines(&mut text_buf, &mut blocks);
+                    blocks.push(RichBlock::DisplayMath(trimmed.to_string()));
+                    i = e + 2;
+                    continue;
+                }
+            }
+        }
+        // Display `\[ ... \]`
+        if chars[i] == '\\' && i + 1 < n && chars[i + 1] == '[' {
+            let start = i + 2;
+            let mut j = start;
+            let mut end = None;
+            while j + 1 < n {
+                if chars[j] == '\\' && chars[j + 1] == ']' {
+                    end = Some(j);
+                    break;
+                }
+                j += 1;
+            }
+            if let Some(e) = end {
+                let raw: String = chars[start..e].iter().collect();
+                let trimmed = raw.trim();
+                if !trimmed.is_empty() {
+                    flush_lines(&mut text_buf, &mut blocks);
+                    blocks.push(RichBlock::DisplayMath(trimmed.to_string()));
+                    i = e + 2;
+                    continue;
+                }
+            }
+        }
+        text_buf.push(chars[i]);
+        i += 1;
+    }
+
+    flush_lines(&mut text_buf, &mut blocks);
+    blocks
+}
+
+/// Returns `true` when an inline `$...$` span looks like English prose between two currency
+/// figures (e.g. `"$500,000, but the cost was $150,000"`). Any LaTeX math syntax (`\`, `=`, `^`,
+/// `_`, `/`) immediately disqualifies it as currency so `$2\pi f$` and `$50\ \Omega$` render.
+fn looks_like_currency_span(raw: &str) -> bool {
+    if raw.contains('\\')
+        || raw.contains('=')
+        || raw.contains('^')
+        || raw.contains('_')
+        || raw.contains('/')
+    {
+        return false;
+    }
+    raw.chars().next().is_some_and(|c| c.is_ascii_digit())
+        && raw
+            .split(|c: char| !c.is_ascii_alphabetic())
+            .any(|w| {
+                w.len() >= 2 && !MATH_FUNCTION_WORDS.contains(&w.to_ascii_lowercase().as_str())
+            })
+}
+
 /// Styled inline span for rendering notes and AI explanations in native UIs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RichSpan {
@@ -219,7 +326,11 @@ pub fn normalize_latex(raw: &str) -> String {
         s.replace_range(idx..replace_end, &replacement);
     }
 
-    // MathLive symbolic aliases
+    // Strip TeX style-switch macros that MiTeX does not need and that cause fallback text
+    s = s.replace(r"\displaystyle", "");
+    s = s.replace(r"\textstyle", "");
+    s = s.replace(r"\scriptstyle", "");
+    s = s.replace(r"\scriptscriptstyle", "");
     s = s.replace(r"\left\lbrack", r"\left[");
     s = s.replace(r"\right\rbrack", r"\right]");
     s = s.replace(r"\lbrack", "[");
@@ -229,6 +340,16 @@ pub fn normalize_latex(raw: &str) -> String {
     s = s.replace(r"\imaginaryJ", "j");
     s = s.replace(r"\exponentialE", "e");
     s = s.replace(r"\placeholder{}", "?");
+    s = s.replace(r"\textdegree", r"^{\circ}");
+    s = s.replace(r"\degree", r"^{\circ}");
+    s = s.replace(r"\ohm", r"\Omega");
+    s = s.replace(r"\micro", r"\mu");
+    s = s.replace(r"\textbf{", r"\mathbf{");
+    s = s.replace(r"\textit{", r"\mathit{");
+    s = s.replace(r"\dfrac{", r"\frac{");
+    s = s.replace(r"\tfrac{", r"\frac{");
+    s = s.replace(r"\implies", r"\Rightarrow");
+    s = s.replace(r"\iff", r"\Leftrightarrow");
     s
 }
 
@@ -240,9 +361,10 @@ struct TypstMathEnv {
     fonts: Vec<Font>,
 }
 
+type SvgCacheMap = HashMap<(String, u16, String), RenderedMathSvg>;
+
 static TYPST_ENV: OnceLock<TypstMathEnv> = OnceLock::new();
-static SVG_CACHE: OnceLock<Mutex<HashMap<(String, u16, String), RenderedMathSvg>>> =
-    OnceLock::new();
+static SVG_CACHE: OnceLock<Mutex<SvgCacheMap>> = OnceLock::new();
 
 fn typst_env() -> &'static TypstMathEnv {
     TYPST_ENV.get_or_init(|| {
@@ -351,6 +473,19 @@ pub const MITEX_TYPST_PRELUDE: &str = r#"
   let rows = args.pos()
   rows.join(linebreak())
 }
+#let matrix(..args) = math.mat(delim: none, ..args)
+#let smallmatrix(..args) = math.mat(delim: none, ..args)
+#let pmatrix(..args) = math.mat(delim: "(", ..args)
+#let bmatrix(..args) = math.mat(delim: "[", ..args)
+#let Bmatrix(..args) = math.mat(delim: "{", ..args)
+#let vmatrix(..args) = math.mat(delim: "|", ..args)
+#let Vmatrix(..args) = math.mat(delim: "||", ..args)
+#let aligned(it) = it
+#let align(it) = it
+#let gathered(it) = it
+#let split(it) = it
+#let diff = sym.partial
+#let sect = sym.inter
 #let mitexquad = h(1em)
 #let mitexqquad = h(2em)
 #let mitexthin = h(0.167em)
@@ -411,9 +546,9 @@ fn compile_typst_math_svg_inner(
     let typst_math = mitex::convert_math(&normalized, None).ok()?;
     let color = hex_color.trim();
     let (margin, math_block) = if display {
-        ("4pt", format!("$ {typst_math} $"))
+        ("6pt", format!("$ {typst_math} $"))
     } else {
-        ("1.5pt", format!("${typst_math}$"))
+        ("3.5pt", format!("${typst_math}$"))
     };
     let typst_src = format!(
         "{MITEX_TYPST_PRELUDE}\n\
@@ -427,11 +562,11 @@ fn compile_typst_math_svg_inner(
     let page = doc.pages().first()?;
 
     let svg_str = typst_svg::svg(page, &SvgOptions::default());
-    // Convert Typst points (1pt = 96/72 px) to crisp logical pixels.
-    let min_w = if display { 24.0 } else { 8.0 };
-    let min_h = if display { 20.0 } else { 12.0 };
+    // Convert Typst points (1pt = 96/72 px) to crisp logical pixels with vertical headroom so fractions never clip.
+    let min_w = if display { 24.0 } else { 10.0 };
+    let min_h = if display { 24.0 } else { 16.0 };
     let width = (page.frame.width().to_pt() as f32 * (96.0 / 72.0)).max(min_w);
-    let height = (page.frame.height().to_pt() as f32 * (96.0 / 72.0)).max(min_h);
+    let height = (page.frame.height().to_pt() as f32 * (96.0 / 72.0) + 2.0).max(min_h);
 
     Some(RenderedMathSvg {
         svg: svg_str.into_bytes(),
@@ -1174,25 +1309,16 @@ pub fn format_rich_text(input: &str) -> String {
                 if !is_display && chars[j] == '\n' {
                     break;
                 }
-                if chars[j] == '$' {
-                    if is_display && j + 1 < n && chars[j + 1] == '$' {
-                        end = Some(j);
-                        break;
-                    } else if !is_display {
-                        end = Some(j);
-                        break;
-                    }
+                if chars[j] == '$' && (!is_display || (j + 1 < n && chars[j + 1] == '$')) {
+                    end = Some(j);
+                    break;
                 }
                 j += 1;
             }
             if let Some(e) = end {
                 let raw_math: String = chars[start..e].iter().collect();
                 // Protect currency like "$500,000, but the cost was $150,000"
-                let looks_like_currency = !is_display
-                    && raw_math.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false)
-                    && raw_math
-                        .split(|c: char| !c.is_ascii_alphabetic())
-                        .any(|w| w.len() >= 2 && !MATH_FUNCTION_WORDS.contains(&w.to_ascii_lowercase().as_str()));
+                let looks_like_currency = !is_display && looks_like_currency_span(&raw_math);
                 if !looks_like_currency {
                     out.push_str(&latex_to_unicode(&raw_math));
                     i = e + delim_len;
@@ -1349,14 +1475,7 @@ pub fn parse_rich_spans(input: &str) -> Vec<RichSpan> {
             }
             if let Some(e) = end {
                 let raw: String = chars[start..e].iter().collect();
-                let looks_like_currency = !is_display
-                    && raw.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false)
-                    && raw
-                        .split(|c: char| !c.is_ascii_alphabetic())
-                        .any(|w| {
-                            w.len() >= 2
-                                && !MATH_FUNCTION_WORDS.contains(&w.to_ascii_lowercase().as_str())
-                        });
+                let looks_like_currency = !is_display && looks_like_currency_span(&raw);
                 if !looks_like_currency && !raw.trim().is_empty() {
                     flush_plain(&mut buf, &mut spans);
                     if is_display {
@@ -1411,7 +1530,16 @@ pub fn parse_rich_spans(input: &str) -> Vec<RichSpan> {
             if let Some(e) = end {
                 flush_plain(&mut buf, &mut spans);
                 let inner: String = chars[start..e].iter().collect();
-                spans.push(RichSpan::Bold(format_inline_scripts(&inner)));
+                if inner.contains('$') || inner.contains(r"\(") || inner.contains(r"\[") {
+                    for sub in parse_rich_spans(&inner) {
+                        match sub {
+                            RichSpan::Plain(s) => spans.push(RichSpan::Bold(s)),
+                            other => spans.push(other),
+                        }
+                    }
+                } else {
+                    spans.push(RichSpan::Bold(format_inline_scripts(&inner)));
+                }
                 i = e + 2;
                 continue;
             } else {
@@ -1538,5 +1666,106 @@ mod tests {
         assert!(prose_out.contains("a/b"), "got: {prose_out}");
         assert!(prose_out.contains("$500,000"), "got: {prose_out}");
         assert!(prose_out.contains("$150,000"), "got: {prose_out}");
+    }
+
+    #[test]
+    fn ai_math_parses_digit_prefixed_latex_bold_math_and_multiline_display() {
+        // Digit-prefixed LaTeX equations must NOT be misclassified as currency
+        for expr in [r"$2\pi f$", r"$50\ \Omega$", r"$10\text{ kHz}$", r"$1/\sqrt{LC}$"] {
+            let spans = parse_rich_spans(&format!("Use {expr} here."));
+            assert!(
+                spans.iter().any(|s| matches!(s, RichSpan::InlineMath(_))),
+                "expected InlineMath for {expr}, got: {spans:?}"
+            );
+        }
+        // Genuine currency stays plain text
+        let currency = parse_rich_spans("Budget is $500,000, but actual cost was $150,000.");
+        assert!(
+            !currency.iter().any(|s| matches!(s, RichSpan::InlineMath(_))),
+            "currency should not parse as InlineMath: {currency:?}"
+        );
+
+        // Math inside **bold** still parses as InlineMath
+        let bold_math = parse_rich_spans(r"**Key Formula: $Z_0 = 50\ \Omega$**");
+        assert!(
+            bold_math.iter().any(|s| matches!(s, RichSpan::InlineMath(_))),
+            "expected InlineMath inside bold, got: {bold_math:?}"
+        );
+
+        // Multiline $$...$$ and \[...\] blocks are extracted intact before line splitting
+        let multi = "Explanation:\n$$\nZ_0 = \\sqrt{\\frac{R+j\\omega L}{G+j\\omega C}}\n$$\nDone.";
+        let blocks = split_rich_blocks(multi);
+        assert!(
+            blocks.iter().any(|b| matches!(b, RichBlock::DisplayMath(tex) if tex.contains(r"\sqrt"))),
+            "expected DisplayMath block, got: {blocks:?}"
+        );
+    }
+
+    #[test]
+    fn equation_editor_katex_latex_templates_compile_to_typst_svg() {
+        let templates = [
+            // Basic
+            r"\frac{a}{b}",
+            r"\sqrt{x}",
+            r"\sqrt[n]{x}",
+            r"x_{i}^{n} \pm y \mp z \cdot a \times b \div c",
+            r"\left( x \right) + \left[ y \right] + \left\{ z \right\} + \left| x \right| + \left\| v \right\|",
+            r"\lfloor x \rfloor + \lceil x \rceil + 90^{\circ}",
+            // Relations & Sets
+            r"a = b \neq c \approx d \equiv e \propto f",
+            r"a \leq b \geq c \ll d \gg e",
+            r"x \in A \notin B \subset C \subseteq D \cup E \cap F = \emptyset",
+            r"\forall x \in \mathbb{R}, \exists y \in \mathbb{C} \therefore p \because q \Rightarrow r \Leftrightarrow s",
+            // Calculus
+            r"\int f(x)\,dx + \int_{a}^{b} f(x)\,dx",
+            r"\iint_{D} f(x,y)\,dA + \iiint_{V} f\,dV",
+            r"\oint_{C} \vec{F}\cdot d\vec{r}",
+            r"\frac{d}{dx} + \frac{d^{2}}{dx^{2}} + \frac{\partial}{\partial x}",
+            r"\sum_{i=1}^{n} i + \prod_{i=1}^{n} i",
+            r"\lim_{x \to 0} \frac{\sin(x)}{x} = \lim_{x \to \infty} \left(1 + \frac{1}{x}\right)^{x}",
+            r"\nabla \cdot \vec{E} = \frac{\rho}{\varepsilon_{0}}",
+            r"\mathcal{L}\{f(t)\} + \mathcal{F}\{f(t)\}",
+            // Trig & Log
+            r"\sin(x) + \cos(x) + \tan(x) + \cot(x) + \sec(x) + \csc(x)",
+            r"\arcsin(x) + \arccos(x) + \arctan(x)",
+            r"\sinh(x) + \cosh(x) + \tanh(x)",
+            r"\log(x) + \log_{10}(x) + \log_{2}(x) + \ln(x) + \exp(x) + e^{x} + 10^{x}",
+            // Matrices, Cases, Aligned, Accents, Binom
+            r"\begin{pmatrix} a & b \\ c & d \end{pmatrix}",
+            r"\begin{bmatrix} a & b \\ c & d \end{bmatrix}",
+            r"\begin{vmatrix} a & b \\ c & d \end{vmatrix}",
+            r"\begin{pmatrix} a & b & c \\ d & e & f \\ g & h & i \end{pmatrix}",
+            r"\begin{cases} x, & x \ge 0 \\ -x, & x < 0 \end{cases}",
+            r"\begin{aligned} y &= mx + b \\ m &= \frac{\Delta y}{\Delta x} \end{aligned}",
+            r"\binom{n}{k} + \vec{v} + \hat{a} + \overline{x} + \dot{x} + \ddot{x}",
+            // ECE & Units
+            r"Z_{0} = 50\ \Omega \angle 45^{\circ}, f_{c} = \frac{1}{2\pi\sqrt{LC}}",
+            r"V_{\text{rms}} = I_{\text{rms}} \cdot j\omega L, \mu_{0}\varepsilon_{0}, R_1 \parallel R_2 \perp \Phi \Gamma",
+            r"10\text{ dB} + 50\text{ Hz} + 10\text{ kHz} + 2.4\text{ MHz} + 5\text{ mA} + 10\text{ }\mu\text{F}",
+            // Full Greek
+            r"\alpha\beta\gamma\delta\varepsilon\zeta\eta\theta\iota\kappa\lambda\mu\nu\xi\pi\rho\sigma\tau\upsilon\phi\chi\psi\omega",
+            r"\Gamma\Delta\Theta\Lambda\Xi\Pi\Sigma\Phi\Psi\Omega",
+        ];
+
+        let mut failures = Vec::new();
+        for expr in templates {
+            if compile_typst_math_svg(expr, 16.0, "#00FF41").is_none() {
+                let normalized = normalize_latex(expr);
+                let mitex_res = mitex::convert_math(&normalized, None);
+                let typst_err = mitex_res.as_ref().ok().map(|tm| {
+                    let src = format!(
+                        "{MITEX_TYPST_PRELUDE}\n#set page(width: auto, height: auto, margin: 6pt, fill: none)\n#set text(size: 16.0pt, fill: rgb(\"#00FF41\"))\n$ {tm} $"
+                    );
+                    let world = MathWorld::new(src);
+                    typst::compile::<PagedDocument>(&world).output.err()
+                });
+                failures.push(format!("{expr}\n  mitex={mitex_res:?}\n  typst_err={typst_err:?}"));
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "Equation editor templates failed to compile:\n{}",
+            failures.join("\n")
+        );
     }
 }

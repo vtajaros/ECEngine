@@ -24,7 +24,7 @@ use crate::components::{icon, lab_button, subject_badge, BtnVariant};
 use crate::theme::{
     accent_glow_shadow, c, font_display, font_ui, subject_badge_colors, subtle_card_shadows,
     ACCENT, ACCENT_TINT, BG_BUTTON_DARK, BG_SURFACE, BG_SURFACE_ALT, BG_SURFACE_HOVER,
-    BORDER_ACCENT, BORDER_DEFAULT, BORDER_STRONG, BORDER_SUBTLE, FONT_MONO, INFO, SUBJ_ELECS,
+    BORDER_ACCENT, BORDER_DEFAULT, BORDER_STRONG, BORDER_SUBTLE, FONT_MONO, SUBJ_ELECS,
     SUBJ_EST, SUBJ_MATH, TEXT_MUTED, TEXT_ON_LIGHT, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 
@@ -580,7 +580,13 @@ impl EcEngineApp {
             let subj_hit = !has_query || spec_subject_matches(spec, &ql);
 
             // Filter topics & rows against search query
-            let matching_topics: Vec<(&TosTopicSpec, Option<&'static TosTopic>, Vec<usize>, Vec<&'static str>)> =
+            type MatchingTopicEntry<'a> = (
+                &'a TosTopicSpec,
+                Option<&'static TosTopic>,
+                Vec<usize>,
+                Vec<&'static str>,
+            );
+            let matching_topics: Vec<MatchingTopicEntry<'_>> =
                 spec.topics
                     .iter()
                     .filter_map(|topic| {
@@ -706,7 +712,7 @@ impl EcEngineApp {
                                                 .child(
                                                     div()
                                                         .font_family(font_display())
-                                                        .text_size(px(17.5))
+                                                        .text_size(px(23.0))
                                                         .font_weight(FontWeight::BOLD)
                                                         .text_color(c(TEXT_PRIMARY))
                                                         .child(spec.label.to_uppercase()),
@@ -1423,11 +1429,11 @@ impl EcEngineApp {
                                     .rounded(px(6.0))
                                     .bg(c(BG_SURFACE_ALT))
                                     .border_1()
-                                    .border_color(c(0x00BFFF_44))
+                                    .border_color(c(BORDER_ACCENT))
                                     .text_xs()
                                     .font_family(FONT_MONO)
-                                    .text_color(c(INFO))
-                                    .child(format!("REV {rev_count}/{total_subs}")),
+                                    .text_color(c(ACCENT))
+                                    .child(format!("Review (10%): {rev_count}/{total_subs}")),
                             )
                             .child(
                                 div()
@@ -1440,7 +1446,7 @@ impl EcEngineApp {
                                     .text_xs()
                                     .font_family(FONT_MONO)
                                     .text_color(c(SUBJ_MATH))
-                                    .child(format!("REF {refr_count}/{total_subs}")),
+                                    .child(format!("Refresher (20%): {refr_count}/{total_subs}")),
                             )
                             .child(
                                 div()
@@ -1453,7 +1459,7 @@ impl EcEngineApp {
                                     .text_xs()
                                     .font_family(FONT_MONO)
                                     .text_color(c(ACCENT))
-                                    .child(format!("SELF {self_count}/{total_subs}")),
+                                    .child(format!("Self-Review (70%): {self_count}/{total_subs}")),
                             ),
                     ),
             )
@@ -1631,33 +1637,33 @@ impl EcEngineApp {
                                 .pr(px(16.0))
                                 .child(
                                     div()
-                                        .w(px(74.0))
-                                        .text_center()
-                                        .text_size(px(10.0))
-                                        .font_family(FONT_MONO)
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(c(INFO))
-                                        .child(format!("REV {WEIGHT_REVIEW}%")),
-                                )
-                                .child(
-                                    div()
-                                        .w(px(74.0))
-                                        .text_center()
-                                        .text_size(px(10.0))
-                                        .font_family(FONT_MONO)
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(c(SUBJ_MATH))
-                                        .child(format!("REF {WEIGHT_REFRESHER}%")),
-                                )
-                                .child(
-                                    div()
-                                        .w(px(74.0))
+                                        .w(px(92.0))
                                         .text_center()
                                         .text_size(px(10.0))
                                         .font_family(FONT_MONO)
                                         .font_weight(FontWeight::BOLD)
                                         .text_color(c(ACCENT))
-                                        .child(format!("SELF {WEIGHT_SELF_REVIEW}%")),
+                                        .child(format!("REVIEW {WEIGHT_REVIEW}%")),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(92.0))
+                                        .text_center()
+                                        .text_size(px(10.0))
+                                        .font_family(FONT_MONO)
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(c(SUBJ_MATH))
+                                        .child(format!("REFRESHER {WEIGHT_REFRESHER}%")),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(96.0))
+                                        .text_center()
+                                        .text_size(px(10.0))
+                                        .font_family(FONT_MONO)
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(c(ACCENT))
+                                        .child(format!("SELF-REV {WEIGHT_SELF_REVIEW}%")),
                                 ),
                         ),
                 );
@@ -1888,7 +1894,7 @@ impl EcEngineApp {
                                         .flex_shrink_0()
                                         .child(
                                             div()
-                                                .w(px(74.0))
+                                                .w(px(92.0))
                                                 .flex()
                                                 .justify_center()
                                                 .child(render_checkbox(
@@ -1896,9 +1902,9 @@ impl EcEngineApp {
                                                         "chk-rev-{subj_code}-{topic_id}-{idx}"
                                                     )),
                                                     is_rev,
-                                                    INFO,
-                                                    0x00BFFF_22,
-                                                    0x00BFFF_AA,
+                                                    ACCENT,
+                                                    0x00FF41_22,
+                                                    0x00FF41_AA,
                                                     cx.listener(move |this, _, _, cx| {
                                                         let k = k_rev.clone();
                                                         if let Ok(u) =
@@ -1920,7 +1926,7 @@ impl EcEngineApp {
                                         )
                                         .child(
                                             div()
-                                                .w(px(74.0))
+                                                .w(px(92.0))
                                                 .flex()
                                                 .justify_center()
                                                 .child(render_checkbox(
@@ -1952,7 +1958,7 @@ impl EcEngineApp {
                                         )
                                         .child(
                                             div()
-                                                .w(px(74.0))
+                                                .w(px(96.0))
                                                 .flex()
                                                 .justify_center()
                                                 .child(render_checkbox(

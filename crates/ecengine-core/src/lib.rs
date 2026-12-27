@@ -1,3 +1,5 @@
+#![allow(clippy::unusual_byte_groupings)]
+
 pub mod ai;
 pub mod analytics;
 pub mod config;

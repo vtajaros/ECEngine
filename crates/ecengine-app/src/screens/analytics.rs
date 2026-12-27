@@ -308,41 +308,30 @@ fn kpi_tile(label: &'static str, value: String, sub: String, value_color: Hsla) 
         .gap(px(2.0))
         .child(
             div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .text_size(px(10.0))
-                        .font_family(FONT_MONO)
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(c(TEXT_MUTED))
-                        .child(label),
-                ),
+                .text_size(px(10.0))
+                .font_family(FONT_MONO)
+                .font_weight(FontWeight::BOLD)
+                .text_color(c(TEXT_MUTED))
+                .child(label),
         )
         .child(
             div()
-                .flex()
-                .items_baseline()
-                .justify_between()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .text_xl()
-                        .font_family(FONT_MONO)
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(value_color)
-                        .child(value),
-                )
-                .child(
-                    div()
-                        .text_size(px(10.5))
-                        .font_family(FONT_MONO)
-                        .text_color(c(TEXT_SECONDARY))
-                        .truncate()
-                        .child(sub),
-                ),
+                .text_xl()
+                .font_family(FONT_MONO)
+                .font_weight(FontWeight::BOLD)
+                .text_color(value_color)
+                .whitespace_nowrap()
+                .child(value),
+        )
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .text_size(px(10.0))
+                .font_family(FONT_MONO)
+                .text_color(c(TEXT_SECONDARY))
+                .truncate()
+                .child(sub),
         )
 }
 
@@ -732,7 +721,7 @@ impl EcEngineApp {
                     .child(
                         div()
                             .w_full()
-                            .max_w(px(1220.0))
+                            .max_w(px(1380.0))
                             .mx_auto()
                             .px(px(28.0))
                             .py(px(24.0))
@@ -1662,10 +1651,14 @@ impl EcEngineApp {
                         let mut grid = div().w_full().flex().flex_col().gap(px(6.0));
                         for pair_start in (0..choices.len()).step_by(2) {
                             let mut row = div().w_full().flex().gap(px(8.0));
-                            for idx in pair_start..(pair_start + 2).min(choices.len()) {
+                            for (offset, choice) in choices[pair_start..(pair_start + 2).min(choices.len())]
+                                .iter()
+                                .enumerate()
+                            {
+                                let idx = pair_start + offset;
                                 let is_correct = correct_idx == Some(idx);
                                 let letter = CHOICE_LETTERS.get(idx).copied().unwrap_or("?");
-                                let choice_text = format_rich_text(&choices[idx]);
+                                let choice_text = format_rich_text(choice);
                                 row = row.child(
                                     div()
                                         .flex_1()
@@ -2272,7 +2265,15 @@ impl EcEngineApp {
                 "flame",
                 Some(format!("{} weak topics · Click Drill to practice", self.analytics.weak_topics.len())),
             )
-            .child(list)
+            .child(
+                div()
+                    .id("an-weak-scroll")
+                    .w_full()
+                    .max_h(px(290.0))
+                    .overflow_y_scrollbar()
+                    .pr(px(4.0))
+                    .child(list),
+            )
         };
 
         // Gauntlet Elo Trajectory — True Multi-Series Line Graph (replaces bar chart!)
@@ -2713,10 +2714,11 @@ impl EcEngineApp {
                     .max(1);
                 let mut hist = div()
                     .w_full()
-                    .h(px(140.0))
+                    .flex_1()
+                    .min_h(px(180.0))
                     .px(px(14.0))
                     .pt(px(14.0))
-                    .pb(px(6.0))
+                    .pb(px(10.0))
                     .rounded(px(9.0))
                     .bg(c(BG_SURFACE_ALT))
                     .border_1()
@@ -2725,7 +2727,7 @@ impl EcEngineApp {
                     .items_end()
                     .gap(px(12.0));
                 for (bi, b) in end.streak_buckets.iter().enumerate() {
-                    let h = ((b.count as f32 / max_bucket as f32) * 86.0).max(6.0);
+                    let h = ((b.count as f32 / max_bucket as f32) * 130.0).max(8.0);
                     let col = match bi {
                         0 => c(TEXT_MUTED),
                         1 => c(INFO),
@@ -2766,29 +2768,76 @@ impl EcEngineApp {
                             ),
                     );
                 }
+                let end_kpis = div()
+                    .w_full()
+                    .pt(px(4.0))
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(10.0))
+                    .child(kpi_tile(
+                        "AVG DURATION",
+                        format!("{:.0}s", end.avg_run_duration_sec),
+                        "Per Gauntlet run".into(),
+                        c(TEXT_PRIMARY),
+                    ))
+                    .child(kpi_tile(
+                        "AVG SCORE",
+                        format!("{:.1}", end.avg_run_score),
+                        format!("{:.1} Qs / run", end.avg_questions_per_run),
+                        c(ACCENT),
+                    ))
+                    .child(kpi_tile(
+                        "TOTAL ANSWERS",
+                        format!("{}", end.total_answers),
+                        format!("Best streak {}", end.best_streak_overall),
+                        c(ACCENT),
+                    ));
                 Some(
                     section_card(
                         "Gauntlet Endurance & Streak Distribution",
                         "flame",
                         Some(format!("{} runs · Best streak {}", end.total_runs, end.best_streak_overall)),
                     )
-                    .child(hist),
+                    .h_full()
+                    .child(hist)
+                    .child(end_kpis),
                 )
             }
             _ => None,
         };
 
-        div()
+        let mut root = div()
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(16.0))
+            .gap(px(14.0))
             .child(kpis)
             .child(section_card("Per-Subject Mastery & Elo", "trophy", None).child(subj_cards))
-            .child(weak_section)
-            .child(trajectory_section)
-            .child(speed_section)
-            .when_some(endurance_mastery, |d, sec| d.child(sec))
+            .child(
+                div()
+                    .w_full()
+                    .grid()
+                    .grid_cols(2)
+                    .gap(px(14.0))
+                    .child(weak_section)
+                    .child(trajectory_section),
+            );
+
+        if let Some(end_sec) = endurance_mastery {
+            root = root.child(
+                div()
+                    .w_full()
+                    .grid()
+                    .grid_cols(2)
+                    .gap(px(14.0))
+                    .child(speed_section)
+                    .child(end_sec),
+            );
+        } else {
+            root = root.child(speed_section);
+        }
+
+        root
     }
 
     // ── Tab 3: Statistical EDA ──────────────────────────────────────────────
@@ -2902,10 +2951,11 @@ impl EcEngineApp {
                 .bg(c(BG_SURFACE_ALT))
                 .border_1()
                 .border_color(if skewed { c(WARN) } else { c(BORDER_SUBTLE) })
+                .overflow_hidden()
                 .flex()
                 .items_center()
-                .gap(px(12.0))
-                .child(subject_badge(code));
+                .gap(px(6.0))
+                .child(div().w(px(54.0)).flex_shrink_0().child(subject_badge(code)));
             for idx in 0..4 {
                 let pct = if tot > 0 {
                     (counts[idx] as f64 / tot as f64) * 100.0
@@ -2926,7 +2976,8 @@ impl EcEngineApp {
                 row = row.child(
                     div()
                         .flex_1()
-                        .px(px(8.0))
+                        .min_w_0()
+                        .px(px(6.0))
                         .py(px(4.0))
                         .rounded(px(5.0))
                         .bg(cell_bg)
@@ -2936,17 +2987,22 @@ impl EcEngineApp {
                         .font_family(FONT_MONO)
                         .font_weight(if pct > 26.0 { FontWeight::BOLD } else { FontWeight::NORMAL })
                         .text_color(cell_fg)
-                        .child(format!("{}: {pct:.1}% ({})", CHOICE_LETTERS[idx], counts[idx])),
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .child(format!("{}: {pct:.1}%", CHOICE_LETTERS[idx])),
                 );
             }
             row = row.child(
                 div()
-                    .w(px(110.0))
+                    .w(px(82.0))
+                    .flex_shrink_0()
+                    .text_right()
                     .text_xs()
                     .font_family(FONT_MONO)
                     .text_color(if skewed { c(WARN) } else { c(TEXT_MUTED) })
+                    .whitespace_nowrap()
                     .child(if skewed {
-                        format!("χ²={chi:.1} SKEW")
+                        format!("χ²={chi:.1} !")
                     } else {
                         format!("χ²={chi:.1} OK")
                     }),
@@ -3033,7 +3089,7 @@ impl EcEngineApp {
                                 .w_full()
                                 .h(px(h))
                                 .rounded_t(px(4.0))
-                                .bg(c(INFO)),
+                                .bg(c(ACCENT)),
                         )
                         .child(
                             div()
@@ -3044,14 +3100,13 @@ impl EcEngineApp {
                         ),
                 );
             }
-            let mut stats_row = div().w_full().flex().flex_wrap().gap(px(10.0));
+            let mut stats_row = div().w_full().grid().grid_cols(2).gap(px(8.0));
             for code in SUBJECTS {
                 let vals = len_by_subj.remove(code).unwrap_or_default();
                 let (mean, med, p90) = summary_stats(vals);
                 stats_row = stats_row.child(
                     div()
-                        .flex_1()
-                        .min_w(px(180.0))
+                        .min_w_0()
                         .px(px(10.0))
                         .py(px(8.0))
                         .rounded(px(8.0))
@@ -3158,14 +3213,13 @@ impl EcEngineApp {
                         ),
                 );
             }
-            let mut stats_row = div().w_full().flex().flex_wrap().gap(px(10.0));
+            let mut stats_row = div().w_full().grid().grid_cols(2).gap(px(8.0));
             for code in SUBJECTS {
                 let vals = rt_by_subj.remove(code).unwrap_or_default();
                 let (mean, med, _p90) = summary_stats(vals);
                 stats_row = stats_row.child(
                     div()
-                        .flex_1()
-                        .min_w(px(180.0))
+                        .min_w_0()
                         .px(px(10.0))
                         .py(px(8.0))
                         .rounded(px(8.0))
@@ -3322,8 +3376,9 @@ impl EcEngineApp {
                     );
                 }
 
+                let _ = streak_col;
                 section_card(
-                    "Gauntlet Endurance & Failure Modes",
+                    "Gauntlet Failure Modes & Run Summary",
                     "flame",
                     Some(format!(
                         "{} runs · best streak {}",
@@ -3352,32 +3407,24 @@ impl EcEngineApp {
                             "BEST STREAK",
                             format!("{}", end.best_streak_overall),
                             format!("{} total answers", end.total_answers),
-                            c(INFO),
+                            c(ACCENT),
                         )),
                 )
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_wrap()
-                        .gap(px(16.0))
-                        .child(streak_col)
-                        .child(fail_col),
-                )
+                .child(fail_col)
             }
-            _ => section_card("Gauntlet Endurance & Failure Modes", "flame", None).child(
+            _ => section_card("Gauntlet Failure Modes & Run Summary", "flame", None).child(
                 empty_state_card(
-                    "No Gauntlet endurance data yet",
-                    "Complete Gauntlet runs to populate streak buckets and failure mode analysis.",
+                    "No Gauntlet run data yet",
+                    "Complete Gauntlet runs to populate failure mode analysis.",
                 ),
             ),
         };
 
         div()
             .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(16.0))
+            .grid()
+            .grid_cols(2)
+            .gap(px(14.0))
             .child(bias_section)
             .child(len_section)
             .child(rt_section)

@@ -330,9 +330,9 @@ fn render_typst_rich_text(raw: &str) -> String {
             }
             RichSpan::InlineMath(tex) => out.push_str(&render_typst_math_or_text(&tex, false)),
             RichSpan::DisplayMath(tex) => {
-                out.push_str("\n");
+                out.push('\n');
                 out.push_str(&render_typst_math_or_text(&tex, true));
-                out.push_str("\n");
+                out.push('\n');
             }
         }
     }

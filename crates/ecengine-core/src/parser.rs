@@ -208,7 +208,7 @@ pub fn parse_imported_mcqs(raw_text: &str) -> ParsedMcqImport {
         let ans_raw = strip_ci_prefix(lines[ans_idx].text, "ANS:")
             .unwrap_or("")
             .trim();
-        let trimmed_ans = ans_raw.trim_start_matches(|c| matches!(c, '(' | '[' | ' '));
+        let trimmed_ans = ans_raw.trim_start_matches(['(', '[', ' ']);
         let letter_opt = trimmed_ans
             .chars()
             .next()
@@ -338,7 +338,7 @@ pub fn auto_fix_mcq_text(raw_text: &str) -> String {
                 return format!("Q: {rest}");
             }
             if let Some(rest) = strip_ci_prefix(trimmed, "ans:") {
-                let cleaned_ans = rest.trim_start_matches(|c| matches!(c, '(' | '[' | ' '));
+                let cleaned_ans = rest.trim_start_matches(['(', '[', ' ']);
                 if let Some(ch) = cleaned_ans
                     .chars()
                     .next()

@@ -405,8 +405,18 @@ impl SoundPlayer {
                 let mut sink_handle = None;
                 let mut music_shared: Option<(Arc<Mutex<MusicEngineShared>>, usize, usize, usize)> =
                     None;
+                let mut pending_volume: f32 = 1.0;
 
                 while let Ok(cmd) = rx.recv() {
+                    if let AudioCommand::MusicVolume(vol) = cmd {
+                        pending_volume = vol.clamp(0.0, 1.0);
+                        if let Some((ref shared, _, _, _)) = music_shared {
+                            if let Ok(mut st) = shared.lock() {
+                                st.user_volume = pending_volume;
+                            }
+                        }
+                        continue;
+                    }
                     if sink_handle.is_none() {
                         sink_handle = rodio::DeviceSinkBuilder::open_default_sink().ok();
                     }
@@ -518,7 +528,9 @@ impl SoundPlayer {
                                     let total_len = bg.samples.len();
                                     let ch = bg.channels.get() as usize;
                                     let sr = bg.sample_rate.get() as usize;
-                                    let shared = Arc::new(Mutex::new(MusicEngineShared::new()));
+                                    let mut engine = MusicEngineShared::new();
+                                    engine.user_volume = pending_volume;
+                                    let shared = Arc::new(Mutex::new(engine));
                                     let src = AdaptiveMusicSource::new(
                                         bg,
                                         lh,

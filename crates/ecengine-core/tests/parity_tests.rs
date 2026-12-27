@@ -591,3 +591,213 @@ fn real_db_compatibility_and_timings() {
     assert_eq!(pool.len(), 4);
     assert_eq!(sched.days.len(), 7);
 }
+
+#[test]
+fn deck_transfer_preserves_tos_tags_and_detects_tos_conflict() {
+    use ecengine_core::deck_transfer::{
+        analyze_import, build_deck_export, import_decks, ImportStatus, Resolution,
+    };
+    use std::collections::HashMap;
+
+    let mut src = open_in_memory().unwrap();
+    seed_sample_deck(&mut src);
+    src.execute(
+        "UPDATE topics SET default_tos_topic_id = 'ELECS-1.1' WHERE id = 'topic-elecs-1'",
+        [],
+    )
+    .unwrap();
+    src.execute(
+        "UPDATE cards SET tos_topic_id = 'ELECS-1.2' WHERE topic_id = 'topic-elecs-1'",
+        [],
+    )
+    .unwrap();
+
+    let mut payload = build_deck_export(&src, Some(&["topic-elecs-1".to_string()]), None).unwrap();
+    assert_eq!(
+        payload.topics[0].default_tos_topic_id.as_deref(),
+        Some("ELECS-1.1")
+    );
+    assert_eq!(payload.cards[0].tos_topic_id.as_deref(), Some("ELECS-1.2"));
+
+    let mut dst = open_in_memory().unwrap();
+    let (_, summary) = import_decks(&mut dst, &payload, None, None).unwrap();
+    assert_eq!(summary.imported, 1);
+
+    let imported_default_tos: Option<String> = dst
+        .query_row(
+            "SELECT default_tos_topic_id FROM topics WHERE id = 'topic-elecs-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let imported_card_tos: Option<String> = dst
+        .query_row(
+            "SELECT tos_topic_id FROM cards WHERE topic_id = 'topic-elecs-1' LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(imported_default_tos.as_deref(), Some("ELECS-1.1"));
+    assert_eq!(imported_card_tos.as_deref(), Some("ELECS-1.2"));
+
+    // Identical re-import is skipped
+    let analysis_same = analyze_import(&dst, &payload).unwrap();
+    assert_eq!(analysis_same[0].status, ImportStatus::Identical);
+
+    // Changing tos_topic_id triggers Conflict so Overwrite syncs ToS tags
+    payload.cards[0].tos_topic_id = Some("ELECS-2.1".to_string());
+    let analysis_changed = analyze_import(&dst, &payload).unwrap();
+    assert_eq!(analysis_changed[0].status, ImportStatus::Conflict);
+
+    let mut res = HashMap::new();
+    res.insert("topic-elecs-1".to_string(), Resolution::Overwrite);
+    let (_, overwrite_summary) = import_decks(&mut dst, &payload, None, Some(&res)).unwrap();
+    assert_eq!(overwrite_summary.overwritten, 1);
+
+    let updated_card_tos: Option<String> = dst
+        .query_row(
+            "SELECT tos_topic_id FROM cards WHERE id = ?1",
+            [&payload.cards[0].id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(updated_card_tos.as_deref(), Some("ELECS-2.1"));
+}
+
+#[test]
+fn clear_all_data_wipes_attempt_log_and_creates_wal_backup() {
+    use ecengine_core::db::open_database;
+    use ecengine_core::export::clear_all_data;
+    use tempfile::TempDir;
+
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("ecengine.sqlite");
+    let mut conn = open_database(&db_path).unwrap();
+    seed_sample_deck(&mut conn);
+    conn.execute(
+        "INSERT INTO attempt_log (ts, day, card_id, topic_id, subject, card_type, mode, correct)
+         VALUES (1700000000, '2026-12-27', 'c1', 'topic-elecs-1', 'ELECS', 'mcq', 'study', 1)",
+        [],
+    )
+    .unwrap();
+
+    clear_all_data(&mut conn, Some(&db_path)).unwrap();
+
+    let attempt_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM attempt_log", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(attempt_count, 0, "clear_all_data must wipe attempt_log");
+
+    // Verify WAL-safe timestamped backup exists and contains the pre-wipe data
+    let backups: Vec<_> = std::fs::read_dir(tmp.path())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("ecengine_backup_") && n.ends_with(".sqlite"))
+        })
+        .collect();
+    assert_eq!(backups.len(), 1, "expected 1 timestamped backup");
+
+    let backup_conn = rusqlite::Connection::open(&backups[0]).unwrap();
+    let backed_up_attempts: i64 = backup_conn
+        .query_row("SELECT COUNT(*) FROM attempt_log", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(backed_up_attempts, 1, "backup should contain pre-wipe WAL data");
+}
+
+#[test]
+fn config_clears_exam_date_validates_dates_backs_up_corrupt_and_sets_0600() {
+    use ecengine_core::config::{ConfigStore, SettingsPatch};
+    use tempfile::TempDir;
+
+    let tmp = TempDir::new().unwrap();
+    let user_dir = tmp.path().join("userdata");
+    let cfg = ConfigStore::new(user_dir.clone());
+
+    // Set valid exam date
+    cfg.update_settings(&SettingsPatch {
+        exam_date: Some(Some("2027-04-20".to_string())),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(cfg.get_config().exam_date.as_deref(), Some("2027-04-20"));
+
+    // Invalid date is rejected without overwriting valid date
+    let err = cfg.update_settings(&SettingsPatch {
+        exam_date: Some(Some("2027-99-99".to_string())),
+        ..Default::default()
+    });
+    assert!(err.is_err());
+    assert_eq!(cfg.get_config().exam_date.as_deref(), Some("2027-04-20"));
+
+    // Clearing exam_date via Some(None) succeeds
+    cfg.update_settings(&SettingsPatch {
+        exam_date: Some(None),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(cfg.get_config().exam_date, None);
+
+    // Unix permissions are 0o600
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(cfg.config_path())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    // Corrupt config.json is preserved to config.json.corrupt.* on load
+    std::fs::write(cfg.config_path(), "{ not valid json").unwrap();
+    let recovered = ConfigStore::new(user_dir.clone());
+    assert_eq!(recovered.get_config().exam_date, None);
+    let corrupt_backups: Vec<_> = std::fs::read_dir(&user_dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with("config.json.corrupt."))
+        })
+        .collect();
+    assert_eq!(corrupt_backups.len(), 1);
+}
+
+#[test]
+fn config_workspace_customization_subject_labels_and_tab_toggles_roundtrip() {
+    use ecengine_core::config::ConfigStore;
+    let tmp = tempfile::tempdir().unwrap();
+    let user_dir = tmp.path().join("workspace-cfg");
+    let cfg = ConfigStore::new(user_dir.clone());
+
+    let mut labels = HashMap::new();
+    labels.insert("math".into(), "Calculus & Algebra".into());
+    labels.insert("ELECS".into(), "Electronics".into());
+    labels.insert("GEAS".into(), "   ".into()); // blank -> default
+    let updated = cfg.set_subject_labels(labels).unwrap();
+    assert_eq!(updated.subject_label("MATH"), "Calculus & Algebra");
+    assert_eq!(updated.subject_label("ELECS"), "Electronics");
+    assert_eq!(updated.subject_label("GEAS"), "GEAS");
+    assert_eq!(updated.subject_label("EST"), "EST");
+
+    // Disable optional tabs; dashboard & settings remain protected
+    cfg.set_tab_disabled("gauntlet", true).unwrap();
+    cfg.set_tab_disabled("tos", true).unwrap();
+    cfg.set_tab_disabled("dashboard", true).unwrap();
+    cfg.set_tab_disabled("settings", true).unwrap();
+
+    // Reload from disk and verify persistence
+    let reloaded = ConfigStore::new(user_dir).get_config();
+    assert_eq!(reloaded.subject_label("MATH"), "Calculus & Algebra");
+    assert!(reloaded.is_tab_disabled("gauntlet"));
+    assert!(reloaded.is_tab_disabled("tos"));
+    assert!(!reloaded.is_tab_disabled("dashboard"));
+    assert!(!reloaded.is_tab_disabled("settings"));
+    assert!(!reloaded.is_tab_disabled("looksfam"));
+}

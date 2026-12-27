@@ -819,8 +819,10 @@ impl EcEngineApp {
                     .cursor_pointer()
                     .hover(|s| s.border_color(c(ACCENT)).bg(c(ACCENT_TINT)))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        let mut cfg = FlashCardModalSettings::default();
-                        cfg.bookmarked_only = true;
+                        let cfg = FlashCardModalSettings {
+                            bookmarked_only: true,
+                            ..FlashCardModalSettings::default()
+                        };
                         this.flashcards_start_deck_with_settings(
                             &d_bm_id,
                             d_bm_name.clone(),
@@ -1326,10 +1328,16 @@ impl EcEngineApp {
                 "All" => subj_filter.is_none(),
                 other => subj_filter.as_deref() == Some(other),
             };
+            let display_label = if code == "All" {
+                "All".to_string()
+            } else {
+                self.config.subject_label(code)
+            };
             let owned = code.to_string();
             subject_pills = subject_pills.child(subject_filter_pill(
                 format!("fc-subj-{code}"),
                 code,
+                display_label,
                 active,
                 cx.listener(move |this, _, _, cx| {
                     this.flashcards.subject_filter = if owned == "All" {
@@ -1460,7 +1468,13 @@ impl EcEngineApp {
                             .flex_1()
                             .min_w(px(240.0))
                             .child(Input::new(&self.flashcards.search_input)),
-                    )
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .justify_center()
                     .child(subject_pills),
             );
 
@@ -2379,7 +2393,7 @@ impl EcEngineApp {
                 (1u8, "Again", "< 1m", "Wrong or blank", c(DANGER)),
                 (2u8, "Hard", "~5m", "Struggled", c(WARN)),
                 (3u8, "Good", "~10m", "Some effort", c(ACCENT)),
-                (4u8, "Easy", "4d+", "Instant recall", c(INFO)),
+                (4u8, "Easy", "4d+", "Instant recall", c(ACCENT)),
             ];
             let mut row = div().w_full().max_w(px(740.0)).flex().gap(px(12.0));
             for (q, label, sub, hint, color) in btns {
@@ -2563,9 +2577,11 @@ impl EcEngineApp {
         // Hybrid AI Explanation panel (ONLY post-flip) — JetBrains Mono + Typst/MiTeX formulas + Copy + Settings shortcut
         let ai_box = if sess.flipped && (sess.ai_loading || sess.ai_text.is_some()) {
             let fc_ai_copy = sess.ai_text.clone().unwrap_or_default();
+            let ai_badge = crate::components::active_ai_badge(&self.services.config);
             Some(
                 div().w_full().max_w(px(740.0)).child(ai_explanation_panel(
                     "fc-ai-panel",
+                    ai_badge,
                     sess.ai_loading,
                     sess.ai_text.as_deref(),
                     cx.listener(move |this, _, _, cx| {

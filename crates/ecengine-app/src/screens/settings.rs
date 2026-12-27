@@ -1,11 +1,15 @@
-use ecengine_core::config::{AppConfig, SettingsPatch};
+use ecengine_core::ai::{
+    BulkTosControl, BulkTosMode, BulkTosOptions, BulkTosProgress, TOS_CONFIDENCE_THRESHOLD,
+};
+use ecengine_core::config::{is_valid_iso_date, AiConfigSummary, AiProvider, AppConfig, SettingsPatch};
 use ecengine_core::export::{export_database_and_images, reset_progress};
-use ecengine_core::tts::find_installed_voice_models;
+use ecengine_core::tts::{check_voice_model_configured, TtsBackend, VoiceOption};
+use std::path::PathBuf;
 use ecengine_core::ui_state::UiState;
 use ecengine_core::updater::{check_for_update, UpdateCheckResult};
 use gpui::{
-    div, prelude::FluentBuilder, px, AnyElement, AppContext, Context, Entity, FontWeight,
-    IntoElement, ParentElement, Styled, Window,
+    div, prelude::FluentBuilder, px, relative, AnyElement, AppContext, Context, Entity, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window,
 };
 use gpui_component::input::{Input, InputState};
 use gpui_component::scroll::ScrollableElement;
@@ -21,11 +25,23 @@ use crate::theme::{
 };
 
 pub struct SettingsState {
-    pub groq_key_input: Entity<InputState>,
+    pub api_key_input: Entity<InputState>,
+    pub manual_provider: AiProvider,
     pub exam_date_input: Entity<InputState>,
     pub preboard_date_input: Entity<InputState>,
-    pub piper_voices: Vec<(String, String)>,
+    pub subj_math_input: Entity<InputState>,
+    pub subj_geas_input: Entity<InputState>,
+    pub subj_elecs_input: Entity<InputState>,
+    pub subj_est_input: Entity<InputState>,
+    pub available_voices: Vec<VoiceOption>,
+    pub ai_summary: AiConfigSummary,
+    pub cached_db_path: PathBuf,
+    pub cached_images_path: PathBuf,
     pub rate_limit_status: Option<String>,
+    pub bulk_tos_mode: BulkTosMode,
+    pub bulk_tos_free_tier_pacing: bool,
+    pub bulk_tos_progress: Option<BulkTosProgress>,
+    pub bulk_tos_control: Option<BulkTosControl>,
     pub update_status: Option<String>,
     pub checking_update: bool,
     pub reset_armed: bool,
@@ -33,15 +49,15 @@ pub struct SettingsState {
 
 impl SettingsState {
     pub fn new(
-        _services: &AppServices,
+        services: &AppServices,
         config: &AppConfig,
         _ui_state: &UiState,
         window: &mut Window,
         cx: &mut Context<EcEngineApp>,
     ) -> Self {
-        let groq_key_input = cx.new(|cx| {
+        let api_key_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Paste Groq API key (gsk_...)...")
+                .placeholder("Paste API key (gsk_, AIza..., sk-..., sk-or-..., sk-ant-...)...")
                 .masked(true)
         });
         let exam_date_default = config.exam_date.clone().unwrap_or_default();
@@ -56,28 +72,47 @@ impl SettingsState {
                 .placeholder("YYYY-MM-DD (optional)")
                 .default_value(preboard_default)
         });
+        let make_subj_input = |code: &'static str, window: &mut Window, cx: &mut Context<EcEngineApp>| {
+            let val = config.subject_labels.get(code).cloned().unwrap_or_default();
+            cx.new(|cx| InputState::new(window, cx).placeholder(code).default_value(val))
+        };
+        let subj_math_input = make_subj_input("MATH", window, cx);
+        let subj_geas_input = make_subj_input("GEAS", window, cx);
+        let subj_elecs_input = make_subj_input("ELECS", window, cx);
+        let subj_est_input = make_subj_input("EST", window, cx);
 
-        let piper_voices = find_installed_voice_models()
-            .into_iter()
-            .map(|p| {
-                let name = std::path::Path::new(&p)
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_else(|| p.clone());
-                (name, p)
-            })
-            .collect();
+        let ai_summary = services.config.ai_summary();
+        let cached_db_path = services.config.resolve_db_path();
+        let cached_images_path = services.config.resolve_images_path();
 
         Self {
-            groq_key_input,
+            api_key_input,
+            manual_provider: AiProvider::Groq,
             exam_date_input,
             preboard_date_input,
-            piper_voices,
+            subj_math_input,
+            subj_geas_input,
+            subj_elecs_input,
+            subj_est_input,
+            available_voices: Vec::new(),
+            ai_summary,
+            cached_db_path,
+            cached_images_path,
             rate_limit_status: None,
+            bulk_tos_mode: BulkTosMode::UnclassifiedOnly,
+            bulk_tos_free_tier_pacing: false,
+            bulk_tos_progress: None,
+            bulk_tos_control: None,
             update_status: None,
             checking_update: false,
             reset_armed: false,
         }
+    }
+
+    pub fn refresh_config_cache(&mut self, services: &AppServices) {
+        self.ai_summary = services.config.ai_summary();
+        self.cached_db_path = services.config.resolve_db_path();
+        self.cached_images_path = services.config.resolve_images_path();
     }
 }
 
@@ -144,14 +179,12 @@ impl EcEngineApp {
     }
 
     pub fn render_settings(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let has_groq = self
-            .config
-            .groq_api_key
-            .as_deref()
-            .map(|s| !s.trim().is_empty())
-            .unwrap_or(false);
-        let db_path = self.services.config.resolve_db_path();
-        let images_path = self.services.config.resolve_images_path();
+        let configured_providers = self.settings.ai_summary.configured_providers.clone();
+        let active_pref = self.settings.ai_summary.active_provider;
+        let resolved_tutor = self.settings.ai_summary.resolved_tutor;
+        let has_gemini = self.settings.ai_summary.has_gemini;
+        let db_path = self.settings.cached_db_path.clone();
+        let images_path = self.settings.cached_images_path.clone();
         let tts_on = self.ui_state.tts_enabled;
         let current_voice = self.ui_state.tts_piper_model_path.clone();
         let sound_on = self.ui_state.sound_enabled;
@@ -430,102 +463,339 @@ impl EcEngineApp {
                     )),
             );
 
-        // 2. AI Tutor (Groq)
+        // 2. AI Integration (Multi-Provider BYOK + Gemini Decision 2 Bulk ToS)
+        let pending_key = self.settings.api_key_input.read(cx).value().trim().to_string();
+        let detected_provider = AiProvider::detect_from_key(&pending_key);
+        let needs_manual_picker = !pending_key.is_empty() && detected_provider.is_none();
+        let manual_provider = self.settings.manual_provider;
+
+        let ai_badge_text = if configured_providers.is_empty() {
+            "Not Set".to_string()
+        } else if let Some(active) = resolved_tutor {
+            format!(
+                "{} Key{} · Active: {}",
+                configured_providers.len(),
+                if configured_providers.len() == 1 { "" } else { "s" },
+                active.label()
+            )
+        } else {
+            format!("{} Configured", configured_providers.len())
+        };
+
         let mut groq_card = Self::settings_section(
-            "AI Tutor (Groq)",
+            "AI Integration (BYOK)",
             "brain",
-            Some((
-                if has_groq {
-                    "Key Configured".into()
-                } else {
-                    "Not Set".into()
-                },
-                has_groq,
-            )),
+            Some((ai_badge_text, !configured_providers.is_empty())),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(c(TEXT_MUTED))
+                .child(
+                    "Bring your own API key (Groq, Gemini, OpenAI, OpenRouter, or Anthropic) for AI Tutor explanations and Deck Summaries. Adding a Gemini key also unlocks Bulk ToS Classification via gemini-decision-2 (0 output tokens, calibrated confidence, multimodal image support).",
+                ),
         )
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .child(div().flex_1().child(Input::new(&self.settings.groq_key_input)))
+                .child(div().flex_1().child(Input::new(&self.settings.api_key_input)))
+                .when_some(detected_provider, |this, prov| {
+                    this.child(
+                        div()
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .rounded(px(6.0))
+                            .bg(c(ACCENT_TINT))
+                            .border_1()
+                            .border_color(c(BORDER_ACCENT))
+                            .text_xs()
+                            .font_family(FONT_MONO)
+                            .text_color(c(ACCENT))
+                            .child(format!("Detected: {}", prov.label())),
+                    )
+                })
                 .child(lab_button(
-                    "set-groq-save",
+                    "set-ai-key-save",
                     "Save Key",
                     Some("save"),
                     BtnVariant::Primary,
                     cx.listener(|this, _, window, cx| {
-                        let key = this.settings.groq_key_input.read(cx).value().trim().to_string();
+                        let key = this.settings.api_key_input.read(cx).value().trim().to_string();
                         if key.is_empty() {
-                            this.set_toast("Paste a Groq API key first.", true, cx);
+                            this.set_toast("Paste an API key first.", true, cx);
                             return;
                         }
-                        if this.services.config.set_api_key(&key).is_ok() {
+                        let target = AiProvider::detect_from_key(&key)
+                            .unwrap_or(this.settings.manual_provider);
+                        if this.services.config.set_provider_api_key(target, &key).is_ok() {
                             this.config = this.services.config.get_config();
+                            this.settings.refresh_config_cache(&this.services);
                             this.settings
-                                .groq_key_input
+                                .api_key_input
                                 .update(cx, |s, cx| s.set_value("", window, cx));
-                            this.set_toast("Groq API key saved", false, cx);
+                            this.set_toast(
+                                format!("{} API key saved", target.label()),
+                                false,
+                                cx,
+                            );
                         }
-                    }),
-                ))
-                .when(has_groq, |this| {
-                    this.child(lab_button(
-                        "set-groq-clear",
-                        "Clear",
-                        Some("trash"),
-                        BtnVariant::Danger,
-                        cx.listener(|this, _, _, cx| {
-                            let _ = this.services.config.set_api_key("");
-                            this.config = this.services.config.get_config();
-                            this.set_toast("Groq API key cleared", false, cx);
-                        }),
-                    ))
-                })
-                .child(lab_button(
-                    "set-groq-limits",
-                    "Check Rate Limits",
-                    Some("refresh"),
-                    BtnVariant::Secondary,
-                    cx.listener(|this, _, _, cx| {
-                        let groq = this.services.groq.clone();
-                        let rt = this.rt.clone();
-                        this.settings.rate_limit_status = Some("Checking Groq limits...".into());
-                        cx.notify();
-                        cx.spawn(async move |entity, cx| {
-                            let res = rt
-                                .spawn(async move { groq.refresh_usage_limits().await })
-                                .await;
-                            let _ = entity.update(cx, |app, cx| {
-                                match res {
-                                    Ok(resp) => {
-                                        if let Some(u) = resp.usage {
-                                            app.settings.rate_limit_status = Some(format!(
-                                                "Requests left: {}/{} · Tokens left: {}/{}",
-                                                u.remaining_requests,
-                                                u.limit_requests,
-                                                u.remaining_tokens,
-                                                u.limit_tokens,
-                                            ));
-                                        } else {
-                                            app.settings.rate_limit_status = Some(
-                                                resp.error
-                                                    .unwrap_or_else(|| "API key not configured".into()),
-                                            );
-                                        }
-                                    }
-                                    Err(e) => {
-                                        app.settings.rate_limit_status =
-                                            Some(format!("Task error: {e}"));
-                                    }
-                                }
-                                cx.notify();
-                            });
-                        })
-                        .detach();
                     }),
                 )),
         );
+
+        // Only show manual provider picker if pasted key has an unrecognized prefix
+        if needs_manual_picker {
+            let mut picker_row = div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .flex_wrap()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(c(TEXT_MUTED))
+                        .child("Unrecognized prefix — save as:"),
+                );
+            for (idx, prov) in AiProvider::ALL.into_iter().enumerate() {
+                let selected = manual_provider == prov;
+                picker_row = picker_row.child(lab_button(
+                    ("set-ai-manual-prov", idx),
+                    prov.label(),
+                    None,
+                    if selected {
+                        BtnVariant::ActiveFilter
+                    } else {
+                        BtnVariant::Secondary
+                    },
+                    cx.listener(move |this, _, _, cx| {
+                        this.settings.manual_provider = prov;
+                        cx.notify();
+                    }),
+                ));
+            }
+            groq_card = groq_card.child(picker_row);
+        }
+
+        // Configured providers list + Active Tutor selector
+        if !configured_providers.is_empty() {
+            let mut active_row = div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .flex_wrap()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(c(TEXT_SECONDARY))
+                        .child("Active Tutor:"),
+                )
+                .child(lab_button(
+                    "set-ai-active-auto",
+                    "Auto",
+                    None,
+                    if active_pref.is_none() {
+                        BtnVariant::ActiveFilter
+                    } else {
+                        BtnVariant::Secondary
+                    },
+                    cx.listener(|this, _, _, cx| {
+                        let _ = this.services.config.set_active_ai_provider(None);
+                        this.config = this.services.config.get_config();
+                        this.settings.refresh_config_cache(&this.services);
+                        this.set_toast("Active Tutor set to Auto", false, cx);
+                    }),
+                ));
+
+            for (idx, &prov) in configured_providers.iter().enumerate() {
+                let is_sel = active_pref == Some(prov);
+                active_row = active_row.child(lab_button(
+                    ("set-ai-active-prov", idx),
+                    prov.label(),
+                    None,
+                    if is_sel {
+                        BtnVariant::ActiveFilter
+                    } else {
+                        BtnVariant::Secondary
+                    },
+                    cx.listener(move |this, _, _, cx| {
+                        let _ = this.services.config.set_active_ai_provider(Some(prov));
+                        this.config = this.services.config.get_config();
+                        this.settings.refresh_config_cache(&this.services);
+                        this.set_toast(
+                            format!("Active Tutor switched to {}", prov.label()),
+                            false,
+                            cx,
+                        );
+                    }),
+                ));
+            }
+            groq_card = groq_card.child(active_row);
+
+            let mut list_box = div().flex().flex_col().gap(px(6.0));
+            for (idx, &prov) in configured_providers.iter().enumerate() {
+                let is_active = resolved_tutor == Some(prov);
+                let model_label = if prov == AiProvider::Gemini {
+                    format!("{} + gemini-decision-2", prov.default_tutor_model())
+                } else {
+                    prov.default_tutor_model().to_string()
+                };
+                list_box = list_box.child(
+                    div()
+                        .px(px(12.0))
+                        .py(px(8.0))
+                        .rounded(px(8.0))
+                        .bg(c(BG_SURFACE_ALT))
+                        .border_1()
+                        .border_color(if is_active {
+                            c(BORDER_ACCENT)
+                        } else {
+                            c(BORDER_SUBTLE)
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(if is_active {
+                                            c(ACCENT)
+                                        } else {
+                                            c(TEXT_PRIMARY)
+                                        })
+                                        .child(prov.label()),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_family(FONT_MONO)
+                                        .text_color(c(TEXT_MUTED))
+                                        .child(model_label),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(lab_button(
+                                    ("set-ai-test", idx),
+                                    if prov == AiProvider::Groq {
+                                        "Limits"
+                                    } else {
+                                        "Test"
+                                    },
+                                    Some("refresh"),
+                                    BtnVariant::Secondary,
+                                    cx.listener(move |this, _, _, cx| {
+                                        let ai = this.services.groq.clone();
+                                        let rt = this.rt.clone();
+                                        this.settings.rate_limit_status = Some(format!(
+                                            "Checking {}...",
+                                            prov.label()
+                                        ));
+                                        cx.notify();
+                                        cx.spawn(async move |entity, cx| {
+                                            if prov == AiProvider::Groq {
+                                                let res = rt
+                                                    .spawn(async move { ai.refresh_usage_limits().await })
+                                                    .await;
+                                                let _ = entity.update(cx, |app, cx| {
+                                                    match res {
+                                                        Ok(resp) => {
+                                                            if let Some(u) = resp.usage {
+                                                                app.settings.rate_limit_status = Some(format!(
+                                                                    "Groq — Requests left: {}/{} · Tokens left: {}/{}",
+                                                                    u.remaining_requests,
+                                                                    u.limit_requests,
+                                                                    u.remaining_tokens,
+                                                                    u.limit_tokens,
+                                                                ));
+                                                            } else {
+                                                                app.settings.rate_limit_status = Some(
+                                                                    resp.error.unwrap_or_else(|| "Groq check failed".into()),
+                                                                );
+                                                            }
+                                                        }
+                                                        Err(e) => {
+                                                            app.settings.rate_limit_status =
+                                                                Some(format!("Task error: {e}"));
+                                                        }
+                                                    }
+                                                    cx.notify();
+                                                });
+                                            } else {
+                                                let res = rt
+                                                    .spawn(async move { ai.test_provider(prov).await })
+                                                    .await;
+                                                let _ = entity.update(cx, |app, cx| {
+                                                    match res {
+                                                        Ok(resp) => {
+                                                            if resp.text.is_some() {
+                                                                app.settings.rate_limit_status = Some(format!(
+                                                                    "{} key verified ({})",
+                                                                    prov.label(),
+                                                                    prov.default_tutor_model()
+                                                                ));
+                                                            } else {
+                                                                app.settings.rate_limit_status = Some(format!(
+                                                                    "{} error: {} {}",
+                                                                    prov.label(),
+                                                                    resp.error.unwrap_or_else(|| "FAILED".into()),
+                                                                    resp.detail.unwrap_or_default()
+                                                                ));
+                                                            }
+                                                        }
+                                                        Err(e) => {
+                                                            app.settings.rate_limit_status =
+                                                                Some(format!("Task error: {e}"));
+                                                        }
+                                                    }
+                                                    cx.notify();
+                                                });
+                                            }
+                                        })
+                                        .detach();
+                                    }),
+                                ))
+                                .child(lab_button(
+                                    ("set-ai-remove", idx),
+                                    "Remove",
+                                    Some("trash"),
+                                    BtnVariant::Danger,
+                                    cx.listener(move |this, _, _, cx| {
+                                        if prov == AiProvider::Gemini {
+                                            if let Some(ref ctrl) = this.settings.bulk_tos_control {
+                                                ctrl.cancel();
+                                            }
+                                        }
+                                        let _ = this.services.config.set_provider_api_key(prov, "");
+                                        if this.services.config.active_ai_provider() == Some(prov) {
+                                            let _ = this.services.config.set_active_ai_provider(None);
+                                        }
+                                        this.config = this.services.config.get_config();
+                                        this.settings.refresh_config_cache(&this.services);
+                                        this.set_toast(
+                                            format!("{} API key removed", prov.label()),
+                                            false,
+                                            cx,
+                                        );
+                                    }),
+                                )),
+                        ),
+                );
+            }
+            groq_card = groq_card.child(list_box);
+        }
 
         if let Some(ref status) = self.settings.rate_limit_status {
             groq_card = groq_card.child(
@@ -537,14 +807,370 @@ impl EcEngineApp {
             );
         }
 
-        // 3. Reading Voice (Piper TTS)
+        // Bulk ToS Classification (gemini-decision-2) subsection
+        let bulk_running = self
+            .settings
+            .bulk_tos_progress
+            .as_ref()
+            .map(|p| p.running)
+            .unwrap_or(false);
+        let bulk_paused = self
+            .settings
+            .bulk_tos_progress
+            .as_ref()
+            .map(|p| p.paused)
+            .unwrap_or(false);
+        let bulk_mode = self.settings.bulk_tos_mode;
+        let free_tier_pacing = self.settings.bulk_tos_free_tier_pacing;
+
+        groq_card = groq_card
+            .child(div().w_full().h(px(1.0)).bg(c(BORDER_SUBTLE)))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child("Bulk ToS Classification (gemini-decision-2)"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(c(TEXT_MUTED))
+                                    .child(if has_gemini {
+                                        "Classifies text cards in subject batches of 25 and image cards multimodally. Checkpointed per batch to SQLite; flags <40% confidence for review."
+                                    } else {
+                                        "Add a Gemini API key (AIza...) above to unlock zero-output-token bulk PRC ToS classification."
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .px(px(8.0))
+                            .py(px(3.0))
+                            .rounded_full()
+                            .bg(if has_gemini {
+                                c(ACCENT_TINT)
+                            } else {
+                                c(BG_SURFACE_ALT)
+                            })
+                            .border_1()
+                            .border_color(if has_gemini {
+                                c(BORDER_ACCENT)
+                            } else {
+                                c(BORDER_SUBTLE)
+                            })
+                            .text_xs()
+                            .font_family(FONT_MONO)
+                            .text_color(if has_gemini {
+                                c(ACCENT)
+                            } else {
+                                c(TEXT_MUTED)
+                            })
+                            .child(if has_gemini {
+                                "Unlocked"
+                            } else {
+                                "Needs Gemini Key"
+                            }),
+                    ),
+            );
+
+        if has_gemini {
+            groq_card = groq_card.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .flex_wrap()
+                    .child(lab_button(
+                        "set-tos-mode-unclassified",
+                        "Unclassified Only",
+                        None,
+                        if bulk_mode == BulkTosMode::UnclassifiedOnly {
+                            BtnVariant::ActiveFilter
+                        } else {
+                            BtnVariant::Secondary
+                        },
+                        cx.listener(|this, _, _, cx| {
+                            if !this
+                                .settings
+                                .bulk_tos_progress
+                                .as_ref()
+                                .map(|p| p.running)
+                                .unwrap_or(false)
+                            {
+                                this.settings.bulk_tos_mode = BulkTosMode::UnclassifiedOnly;
+                                cx.notify();
+                            }
+                        }),
+                    ))
+                    .child(lab_button(
+                        "set-tos-mode-all",
+                        "Reclassify All",
+                        None,
+                        if bulk_mode == BulkTosMode::ReclassifyAll {
+                            BtnVariant::ActiveFilter
+                        } else {
+                            BtnVariant::Secondary
+                        },
+                        cx.listener(|this, _, _, cx| {
+                            if !this
+                                .settings
+                                .bulk_tos_progress
+                                .as_ref()
+                                .map(|p| p.running)
+                                .unwrap_or(false)
+                            {
+                                this.settings.bulk_tos_mode = BulkTosMode::ReclassifyAll;
+                                cx.notify();
+                            }
+                        }),
+                    ))
+                    .child(lab_button(
+                        "set-tos-free-tier-pacing",
+                        if free_tier_pacing {
+                            "Free Tier Pacing (50k TPM): On"
+                        } else {
+                            "Free Tier Pacing (50k TPM): Off"
+                        },
+                        None,
+                        if free_tier_pacing {
+                            BtnVariant::Primary
+                        } else {
+                            BtnVariant::Secondary
+                        },
+                        cx.listener(|this, _, _, cx| {
+                            if !this
+                                .settings
+                                .bulk_tos_progress
+                                .as_ref()
+                                .map(|p| p.running)
+                                .unwrap_or(false)
+                            {
+                                this.settings.bulk_tos_free_tier_pacing =
+                                    !this.settings.bulk_tos_free_tier_pacing;
+                                cx.notify();
+                            }
+                        }),
+                    ))
+                    .when(!bulk_running, |this| {
+                        this.child(lab_button(
+                            "set-tos-bulk-start",
+                            "Classify Database",
+                            Some("sparkles"),
+                            BtnVariant::Primary,
+                            cx.listener(|this, _, _, cx| {
+                                let ai = this.services.groq.clone();
+                                let db = this.services.db.clone();
+                                let images_dir = this.services.config.resolve_images_path();
+                                let images_index = this.services.images.clone();
+                                let rt = this.rt.clone();
+                                let control = BulkTosControl::default();
+                                let opts = BulkTosOptions {
+                                    mode: this.settings.bulk_tos_mode,
+                                    free_tier_pacing: this.settings.bulk_tos_free_tier_pacing,
+                                    confidence_threshold: TOS_CONFIDENCE_THRESHOLD,
+                                };
+                                this.settings.bulk_tos_control = Some(control.clone());
+                                this.settings.bulk_tos_progress = Some(BulkTosProgress {
+                                    running: true,
+                                    status_message: "Starting Gemini Decision 2...".into(),
+                                    ..Default::default()
+                                });
+                                cx.notify();
+
+                                let (tx, mut rx) =
+                                    tokio::sync::mpsc::unbounded_channel::<BulkTosProgress>();
+                                let handle = rt.spawn(async move {
+                                    ai.run_bulk_tos_classification(
+                                        &db,
+                                        &images_dir,
+                                        &images_index,
+                                        opts,
+                                        control,
+                                        move |p| {
+                                            let _ = tx.send(p);
+                                        },
+                                    )
+                                    .await
+                                });
+
+                                cx.spawn(async move |entity, cx| {
+                                    while let Some(prog) = rx.recv().await {
+                                        let _ = entity.update(cx, |app, cx| {
+                                            app.settings.bulk_tos_progress = Some(prog);
+                                            cx.notify();
+                                        });
+                                    }
+                                    match handle.await {
+                                        Ok(final_res) => {
+                                            let _ = entity.update(cx, |app, cx| {
+                                                match final_res {
+                                                    Ok(final_prog) => {
+                                                        let msg = final_prog.status_message.clone();
+                                                        app.settings.bulk_tos_progress =
+                                                            Some(final_prog);
+                                                        app.settings.bulk_tos_control = None;
+                                                        app.reload_library();
+                                                        app.set_toast(msg, false, cx);
+                                                    }
+                                                    Err(err) => {
+                                                        if let Some(ref mut p) =
+                                                            app.settings.bulk_tos_progress
+                                                        {
+                                                            p.running = false;
+                                                            p.paused = false;
+                                                            p.status_message = err.clone();
+                                                        }
+                                                        app.settings.bulk_tos_control = None;
+                                                        app.set_toast(err, true, cx);
+                                                    }
+                                                }
+                                                cx.notify();
+                                            });
+                                        }
+                                        Err(join_err) => {
+                                            let err = format!("Classification task crashed: {join_err}");
+                                            let _ = entity.update(cx, |app, cx| {
+                                                if let Some(ref mut p) =
+                                                    app.settings.bulk_tos_progress
+                                                {
+                                                    p.running = false;
+                                                    p.paused = false;
+                                                    p.status_message = err.clone();
+                                                }
+                                                app.settings.bulk_tos_control = None;
+                                                app.set_toast(err, true, cx);
+                                                cx.notify();
+                                            });
+                                        }
+                                    }
+                                })
+                                .detach();
+                            }),
+                        ))
+                    })
+                    .when(bulk_running, |this| {
+                        this.child(lab_button(
+                            "set-tos-bulk-pause",
+                            if bulk_paused { "Resume" } else { "Pause" },
+                            Some(if bulk_paused { "play" } else { "pause" }),
+                            BtnVariant::Secondary,
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(ref ctrl) = this.settings.bulk_tos_control {
+                                    let next = !ctrl.is_paused();
+                                    ctrl.set_paused(next);
+                                    if let Some(ref mut p) = this.settings.bulk_tos_progress {
+                                        p.paused = next;
+                                    }
+                                    cx.notify();
+                                }
+                            }),
+                        ))
+                        .child(lab_button(
+                            "set-tos-bulk-stop",
+                            "Stop",
+                            Some("trash"),
+                            BtnVariant::Danger,
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(ref ctrl) = this.settings.bulk_tos_control {
+                                    ctrl.cancel();
+                                    cx.notify();
+                                }
+                            }),
+                        ))
+                    }),
+            );
+
+            if let Some(ref prog) = self.settings.bulk_tos_progress {
+                let pct = if prog.total > 0 {
+                    (prog.processed as f32 / prog.total as f32).clamp(0.0, 1.0)
+                } else if prog.done {
+                    1.0
+                } else {
+                    0.0
+                };
+                groq_card = groq_card.child(
+                    div()
+                        .p(px(12.0))
+                        .rounded(px(8.0))
+                        .bg(c(BG_SURFACE_ALT))
+                        .border_1()
+                        .border_color(c(BORDER_SUBTLE))
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .text_xs()
+                                .font_family(FONT_MONO)
+                                .text_color(c(TEXT_SECONDARY))
+                                .child(prog.status_message.clone())
+                                .child(format!(
+                                    "{}/{} ({:.0}%)",
+                                    prog.processed,
+                                    prog.total,
+                                    pct * 100.0
+                                )),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(6.0))
+                                .rounded_full()
+                                .bg(c(BORDER_SUBTLE))
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(relative(pct))
+                                        .bg(c(ACCENT)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_family(FONT_MONO)
+                                .text_color(c(TEXT_MUTED))
+                                .child(format!(
+                                    "Applied: {} · Flagged (<40%): {} · Images: {} · Errors: {}",
+                                    prog.applied,
+                                    prog.flagged_low_conf,
+                                    prog.multimodal_processed,
+                                    prog.errors
+                                )),
+                        ),
+                );
+            }
+        }
+
+        // 3. Reading Voice (Auto-detected per OS: Linux Piper / macOS Native / Windows Native)
+        let tts_backend = TtsBackend::current();
+        let is_linux_piper = tts_backend == TtsBackend::PiperLinux;
         let mut voice_pills = div().flex().items_center().gap(px(8.0)).flex_wrap();
-        for (i, (v_name, v_path)) in self.settings.piper_voices.iter().enumerate() {
-            let active = current_voice.as_deref() == Some(v_path.as_str());
-            let path_owned = v_path.clone();
+        for (i, voice) in self.settings.available_voices.iter().enumerate() {
+            let active = current_voice.as_deref() == Some(voice.id.as_str());
+            let id_owned = voice.id.clone();
+            let pill_label = if voice.recommended {
+                format!("{} ★ Recommended", voice.label)
+            } else {
+                voice.label.clone()
+            };
             voice_pills = voice_pills.child(lab_button(
                 ("set-voice", i),
-                v_name.clone(),
+                pill_label,
                 None,
                 if active {
                     BtnVariant::ActiveFilter
@@ -552,21 +1178,33 @@ impl EcEngineApp {
                     BtnVariant::Secondary
                 },
                 cx.listener(move |this, _, _, cx| {
-                    let p = path_owned.clone();
+                    let v = id_owned.clone();
                     if let Ok(u) = this
                         .services
                         .ui_state
-                        .update(|s| s.tts_piper_model_path = Some(p))
+                        .update(|s| s.tts_piper_model_path = Some(v))
                     {
                         this.ui_state = u;
                     }
-                    this.set_toast("Voice model updated", false, cx);
+                    this.set_toast("Reading voice updated", false, cx);
                 }),
             ));
         }
 
+        let tts_subtitle = match tts_backend {
+            TtsBackend::PiperLinux => {
+                "Offline neural TTS via Piper on Linux. Recommended voice model: en_US-ryan-medium.onnx."
+            }
+            TtsBackend::MacOsNative => {
+                "Automatically detected macOS — using native system voices (Enhanced / Premium / Siri voices prioritized)."
+            }
+            TtsBackend::WindowsNative => {
+                "Automatically detected Windows — using native OneCore / Natural system voices."
+            }
+        };
+
         let tts_card = Self::settings_section(
-            "Reading Voice (Piper TTS)",
+            tts_backend.display_title(),
             "volume",
             Some((
                 if tts_on {
@@ -576,6 +1214,31 @@ impl EcEngineApp {
                 },
                 tts_on,
             )),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .flex_wrap()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(c(TEXT_MUTED))
+                        .child(tts_subtitle),
+                )
+                .when(is_linux_piper, |this| {
+                    this.child(lab_button(
+                        "set-piper-repo-link",
+                        "github.com/rhasspy/piper",
+                        Some("external-link"),
+                        BtnVariant::Ghost,
+                        cx.listener(|_this, _, _, cx| {
+                            cx.open_url("https://github.com/rhasspy/piper");
+                        }),
+                    ))
+                }),
         )
         .child(
             div()
@@ -616,43 +1279,53 @@ impl EcEngineApp {
                         );
                     }),
                 ))
-                .child(lab_button(
-                    "set-tts-browse",
-                    "Browse .onnx...",
-                    Some("folder"),
-                    BtnVariant::Secondary,
-                    cx.listener(|_this, _, _, cx| {
-                        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
-                            files: true,
-                            directories: false,
-                            multiple: false,
-                            prompt: Some("Select Piper ONNX Voice Model".into()),
-                        });
-                        cx.spawn(async move |this, cx| {
-                            let Some(p) = rx
-                                .await
-                                .ok()
-                                .and_then(|r| r.ok())
-                                .flatten()
-                                .and_then(|v| v.into_iter().next())
-                            else {
-                                return;
-                            };
-                            let _ = this.update(cx, |app, cx| {
-                                let s = p.to_string_lossy().to_string();
-                                if let Ok(u) = app
-                                    .services
-                                    .ui_state
-                                    .update(|st| st.tts_piper_model_path = Some(s))
-                                {
-                                    app.ui_state = u;
-                                }
-                                app.set_toast("Custom voice model selected", false, cx);
+                .when(is_linux_piper, |this| {
+                    this.child(lab_button(
+                        "set-tts-browse",
+                        "Browse .onnx...",
+                        Some("folder"),
+                        BtnVariant::Secondary,
+                        cx.listener(|_this, _, _, cx| {
+                            let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+                                files: true,
+                                directories: false,
+                                multiple: false,
+                                prompt: Some("Select Piper ONNX Voice Model".into()),
                             });
-                        })
-                        .detach();
-                    }),
-                )),
+                            cx.spawn(async move |this, cx| {
+                                let Some(p) = rx
+                                    .await
+                                    .ok()
+                                    .and_then(|r| r.ok())
+                                    .flatten()
+                                    .and_then(|v| v.into_iter().next())
+                                else {
+                                    return;
+                                };
+                                let _ = this.update(cx, |app, cx| {
+                                    let s = p.to_string_lossy().to_string();
+                                    if !check_voice_model_configured(&s) {
+                                        app.set_toast(
+                                            "Missing matching .onnx.json sidecar next to selected voice model",
+                                            true,
+                                            cx,
+                                        );
+                                        return;
+                                    }
+                                    if let Ok(u) = app
+                                        .services
+                                        .ui_state
+                                        .update(|st| st.tts_piper_model_path = Some(s))
+                                    {
+                                        app.ui_state = u;
+                                    }
+                                    app.set_toast("Custom voice model selected", false, cx);
+                                });
+                            })
+                            .detach();
+                        }),
+                    ))
+                }),
         )
         .when_some(current_voice, |this, vp| {
             this.child(
@@ -663,7 +1336,7 @@ impl EcEngineApp {
                     .child(vp),
             )
         })
-        .when(!self.settings.piper_voices.is_empty(), |this| {
+        .when(!self.settings.available_voices.is_empty(), |this| {
             this.child(voice_pills)
         });
 
@@ -717,16 +1390,37 @@ impl EcEngineApp {
                             .value()
                             .trim()
                             .to_string();
-                        let ex_opt = if ex.is_empty() { None } else { Some(ex) };
+                        if !ex.is_empty() && !is_valid_iso_date(&ex) {
+                            this.set_toast(
+                                "Invalid exam target date — use YYYY-MM-DD",
+                                true,
+                                cx,
+                            );
+                            return;
+                        }
+                        if !pb.is_empty() && !is_valid_iso_date(&pb) {
+                            this.set_toast(
+                                "Invalid preboard date — use YYYY-MM-DD",
+                                true,
+                                cx,
+                            );
+                            return;
+                        }
+                        let ex_opt = Some(if ex.is_empty() { None } else { Some(ex) });
                         let pb_opt = Some(if pb.is_empty() { None } else { Some(pb) });
                         let patch = SettingsPatch {
                             exam_date: ex_opt,
                             preboard_date: pb_opt,
                             ..Default::default()
                         };
-                        if this.services.config.update_settings(&patch).is_ok() {
-                            this.config = this.services.config.get_config();
-                            this.set_toast("Exam target dates saved", false, cx);
+                        match this.services.config.update_settings(&patch) {
+                            Ok(()) => {
+                                this.config = this.services.config.get_config();
+                                this.set_toast("Exam target dates saved", false, cx);
+                            }
+                            Err(e) => {
+                                this.set_toast(format!("Failed to save dates: {e}"), true, cx);
+                            }
                         }
                     }),
                 )),
@@ -786,6 +1480,7 @@ impl EcEngineApp {
                                 let _ = this.update(cx, |app, cx| {
                                     let _ = app.services.config.set_db_path(&p.to_string_lossy());
                                     app.config = app.services.config.get_config();
+                                    app.settings.refresh_config_cache(&app.services);
                                     app.set_toast(
                                         "Database path saved (restart app to switch DB)",
                                         false,
@@ -850,6 +1545,7 @@ impl EcEngineApp {
                                         app.services.config.set_images_path(&p.to_string_lossy());
                                     app.services.images.invalidate();
                                     app.config = app.services.config.get_config();
+                                    app.settings.refresh_config_cache(&app.services);
                                     app.set_toast("Images folder updated", false, cx);
                                 });
                             })
@@ -868,14 +1564,17 @@ impl EcEngineApp {
                         "Export Full Backup (SQLite + Images Folder)",
                         Some("download"),
                         BtnVariant::Primary,
-                        cx.listener(|_this, _, _, cx| {
+                        cx.listener(|this, _, _, cx| {
+                            let db = this.services.db.clone();
+                            let imgs = this.services.config.resolve_images_path();
+                            let rt = this.rt.clone();
                             let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
                                 files: false,
                                 directories: true,
                                 multiple: false,
                                 prompt: Some("Select Backup Destination Folder".into()),
                             });
-                            cx.spawn(async move |this, cx| {
+                            cx.spawn(async move |entity, cx| {
                                 let Some(dest_folder) = rx
                                     .await
                                     .ok()
@@ -885,20 +1584,28 @@ impl EcEngineApp {
                                 else {
                                     return;
                                 };
-                                let _ = this.update(cx, |app, cx| {
-                                    let imgs = app.services.config.resolve_images_path();
-                                    let res = app.services.db.call_blocking(move |conn| {
-                                        export_database_and_images(conn, &imgs, &dest_folder)
-                                    });
-                                    match res {
-                                        Ok(()) => app.set_toast(
-                                            "Exported ecengine.sqlite + ece-images.zip",
-                                            false,
-                                            cx,
-                                        ),
-                                        Err(e) => {
-                                            app.set_toast(format!("Backup failed: {e}"), true, cx)
-                                        }
+                                let _ = entity.update(cx, |app, cx| {
+                                    app.set_toast("Exporting full backup...", false, cx);
+                                });
+                                let res = rt
+                                    .spawn(async move {
+                                        db.call(move |conn| {
+                                            export_database_and_images(conn, &imgs, &dest_folder)
+                                        })
+                                        .await
+                                    })
+                                    .await;
+                                let _ = entity.update(cx, |app, cx| match res {
+                                    Ok(Ok(())) => app.set_toast(
+                                        "Exported ecengine.sqlite + ece-images.zip",
+                                        false,
+                                        cx,
+                                    ),
+                                    Ok(Err(e)) => {
+                                        app.set_toast(format!("Backup failed: {e}"), true, cx)
+                                    }
+                                    Err(e) => {
+                                        app.set_toast(format!("Backup task error: {e}"), true, cx)
                                     }
                                 });
                             })
@@ -921,25 +1628,38 @@ impl EcEngineApp {
                                 return;
                             }
                             this.settings.reset_armed = false;
+                            let db = this.services.db.clone();
                             let db_p = this.services.config.resolve_db_path();
-                            let res = this
-                                .services
-                                .db
-                                .call_blocking(move |conn| reset_progress(conn, Some(&db_p)));
-                            match res {
-                                Ok(()) => {
-                                    this.reload_library();
-                                    this.set_toast("Study progress reset", false, cx);
-                                }
-                                Err(e) => this.set_toast(format!("Reset failed: {e}"), true, cx),
-                            }
+                            let rt = this.rt.clone();
+                            this.set_toast("Backing up & resetting study progress...", false, cx);
+                            cx.spawn(async move |entity, cx| {
+                                let res = rt
+                                    .spawn(async move {
+                                        db.call(move |conn| reset_progress(conn, Some(&db_p))).await
+                                    })
+                                    .await;
+                                let _ = entity.update(cx, |app, cx| match res {
+                                    Ok(Ok(())) => {
+                                        app.reload_library();
+                                        app.set_toast("Study progress reset", false, cx);
+                                    }
+                                    Ok(Err(e)) => {
+                                        app.set_toast(format!("Reset failed: {e}"), true, cx)
+                                    }
+                                    Err(e) => {
+                                        app.set_toast(format!("Reset task error: {e}"), true, cx)
+                                    }
+                                });
+                            })
+                            .detach();
                         }),
                     )),
             );
 
-        // 6. Updates
+        // 6. About & Updates
         let version = env!("CARGO_PKG_VERSION");
         let checking = self.settings.checking_update;
+        let auto_check_updates = self.config.auto_check_updates.unwrap_or(true);
         let update_card = Self::settings_section(
             "About & Updates",
             "shield",
@@ -948,17 +1668,127 @@ impl EcEngineApp {
         .child(
             div()
                 .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_family(FONT_MONO)
+                        .text_color(c(TEXT_PRIMARY))
+                        .child(format!(
+                            "ECEngine v{version} © vtajaros · Pure-Rust GPUI + Typst + SQLite engine"
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .flex_wrap()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_family(FONT_MONO)
+                                .text_color(c(TEXT_MUTED))
+                                .child("Repo:"),
+                        )
+                        .child(lab_button(
+                            "set-about-repo",
+                            "github.com/vtajaros/ECEngine",
+                            Some("external-link"),
+                            BtnVariant::Ghost,
+                            cx.listener(|_this, _, _, cx| {
+                                cx.open_url("https://github.com/vtajaros/ECEngine");
+                            }),
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .flex_wrap()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_family(FONT_MONO)
+                                .text_color(c(TEXT_MUTED))
+                                .child("Companion Mobile App:"),
+                        )
+                        .child(lab_button(
+                            "set-about-companion",
+                            "github.com/vtajaros/ECEngine-companion-app",
+                            Some("external-link"),
+                            BtnVariant::Ghost,
+                            cx.listener(|_this, _, _, cx| {
+                                cx.open_url("https://github.com/vtajaros/ECEngine-companion-app");
+                            }),
+                        )),
+                ),
+        )
+        .child(div().w_full().h(px(1.0)).bg(c(BORDER_SUBTLE)))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(c(TEXT_PRIMARY))
+                                .child("Auto-Check Updates on Start"),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(c(TEXT_MUTED))
+                                .child("Automatically check GitHub for new ECEngine releases when the app launches"),
+                        ),
+                )
+                .child(lab_button(
+                    "set-auto-check-updates",
+                    if auto_check_updates { "On" } else { "Off" },
+                    Some("refresh"),
+                    if auto_check_updates {
+                        BtnVariant::Primary
+                    } else {
+                        BtnVariant::Secondary
+                    },
+                    cx.listener(|this, _, _, cx| {
+                        let next = !this.config.auto_check_updates.unwrap_or(true);
+                        let patch = SettingsPatch {
+                            auto_check_updates: Some(next),
+                            ..Default::default()
+                        };
+                        if this.services.config.update_settings(&patch).is_ok() {
+                            this.config = this.services.config.get_config();
+                            cx.notify();
+                        }
+                    }),
+                )),
+        )
+        .child(
+            div()
+                .flex()
                 .items_center()
                 .justify_between()
                 .child(
                     div()
-                        .text_sm()
+                        .text_xs()
+                        .font_family(FONT_MONO)
                         .text_color(c(TEXT_SECONDARY))
                         .child(
                             self.settings
                                 .update_status
                                 .clone()
-                                .unwrap_or_else(|| "Pure-Rust GPUI + Typst + SQLite engine".into()),
+                                .unwrap_or_else(|| "GitHub Releases updater ready".into()),
                         ),
                 )
                 .child(lab_button(
@@ -1017,6 +1847,228 @@ impl EcEngineApp {
                 )),
         );
 
+        // Workspace Customization (Custom Subject Titles & Sidebar Tab Toggles)
+        const OPTIONAL_TABS: &[(&str, &str)] = &[
+            ("looksfam", "LooksFam"),
+            ("flashcards", "Flashcards"),
+            ("formulas", "Formulas"),
+            ("gauntlet", "Gauntlet"),
+            ("analytics", "Analytics"),
+            ("tos", "EELE ToS"),
+            ("checklist", "Checklist"),
+            ("editor", "Add Decks"),
+        ];
+        let enabled_tab_count = OPTIONAL_TABS
+            .iter()
+            .filter(|&&(key, _)| !self.config.is_tab_disabled(key))
+            .count();
+        let mut tab_toggles = div().flex().flex_wrap().gap(px(7.0));
+        for (ti, &(tab_key, tab_label)) in OPTIONAL_TABS.iter().enumerate() {
+            let enabled = !self.config.is_tab_disabled(tab_key);
+            tab_toggles = tab_toggles.child(
+                div()
+                    .id(("settings-tab-toggle", ti))
+                    .px(px(11.0))
+                    .py(px(6.0))
+                    .rounded(px(7.0))
+                    .bg(if enabled {
+                        c(ACCENT_TINT)
+                    } else {
+                        c(BG_SURFACE_ALT)
+                    })
+                    .border_1()
+                    .border_color(if enabled {
+                        c(ACCENT)
+                    } else {
+                        c(BORDER_SUBTLE)
+                    })
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .text_xs()
+                    .font_family(FONT_MONO)
+                    .font_weight(if enabled {
+                        FontWeight::BOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(if enabled {
+                        c(ACCENT)
+                    } else {
+                        c(TEXT_MUTED)
+                    })
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let currently_disabled = this.config.is_tab_disabled(tab_key);
+                        if let Ok(updated) = this
+                            .services
+                            .config
+                            .set_tab_disabled(tab_key, !currently_disabled)
+                        {
+                            this.config = updated;
+                            this.sound.play(SoundCue::Flip);
+                            cx.notify();
+                        }
+                    }))
+                    .child(icon(
+                        if enabled { "check-circle" } else { "x" },
+                        12.0,
+                        if enabled { c(ACCENT) } else { c(TEXT_MUTED) },
+                    ))
+                    .child(tab_label),
+            );
+        }
+
+        let subj_field = |code: &'static str, input_entity: &Entity<InputState>| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_family(FONT_MONO)
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(c(TEXT_MUTED))
+                        .child(code),
+                )
+                .child(Input::new(input_entity).appearance(true))
+        };
+
+        let workspace_card = Self::settings_section(
+            "Workspace Customization",
+            "sliders",
+            Some((
+                format!("{enabled_tab_count}/{} tabs active", OPTIONAL_TABS.len()),
+                true,
+            )),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_family(FONT_MONO)
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(c(TEXT_SECONDARY))
+                        .child("CUSTOM SUBJECT TITLES"),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(c(TEXT_MUTED))
+                        .child("Override the display titles shown on subject filters and deck selectors (leave blank for defaults)."),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .grid()
+                        .grid_cols(4)
+                        .gap(px(8.0))
+                        .child(subj_field("MATH", &self.settings.subj_math_input))
+                        .child(subj_field("GEAS", &self.settings.subj_geas_input))
+                        .child(subj_field("ELECS", &self.settings.subj_elecs_input))
+                        .child(subj_field("EST", &self.settings.subj_est_input)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(lab_button(
+                            "settings-save-subj-labels",
+                            "Save Subject Titles",
+                            Some("check"),
+                            BtnVariant::Primary,
+                            cx.listener(|this, _, _, cx| {
+                                let mut map = std::collections::HashMap::new();
+                                map.insert(
+                                    "MATH".to_string(),
+                                    this.settings.subj_math_input.read(cx).value().to_string(),
+                                );
+                                map.insert(
+                                    "GEAS".to_string(),
+                                    this.settings.subj_geas_input.read(cx).value().to_string(),
+                                );
+                                map.insert(
+                                    "ELECS".to_string(),
+                                    this.settings.subj_elecs_input.read(cx).value().to_string(),
+                                );
+                                map.insert(
+                                    "EST".to_string(),
+                                    this.settings.subj_est_input.read(cx).value().to_string(),
+                                );
+                                match this.services.config.set_subject_labels(map) {
+                                    Ok(updated) => {
+                                        this.config = updated;
+                                        this.sound.play(SoundCue::Correct);
+                                        this.set_toast("Subject titles saved", false, cx);
+                                    }
+                                    Err(e) => {
+                                        this.set_toast(
+                                            format!("Failed to save subject titles: {e}"),
+                                            true,
+                                            cx,
+                                        );
+                                    }
+                                }
+                            }),
+                        ))
+                        .child(lab_button(
+                            "settings-reset-subj-labels",
+                            "Reset Defaults",
+                            Some("rotate-ccw"),
+                            BtnVariant::Secondary,
+                            cx.listener(|this, _, window, cx| {
+                                if let Ok(updated) = this
+                                    .services
+                                    .config
+                                    .set_subject_labels(std::collections::HashMap::new())
+                                {
+                                    this.config = updated;
+                                    for input in [
+                                        &this.settings.subj_math_input,
+                                        &this.settings.subj_geas_input,
+                                        &this.settings.subj_elecs_input,
+                                        &this.settings.subj_est_input,
+                                    ] {
+                                        input.update(cx, |st, cx| st.set_value("", window, cx));
+                                    }
+                                    this.sound.play(SoundCue::Flip);
+                                    this.set_toast("Subject titles reset to defaults", false, cx);
+                                }
+                            }),
+                        )),
+                ),
+        )
+        .child(
+            div()
+                .pt(px(8.0))
+                .border_t_1()
+                .border_color(c(BORDER_SUBTLE))
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_family(FONT_MONO)
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(c(TEXT_SECONDARY))
+                        .child("VISIBLE SIDEBAR TABS"),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(c(TEXT_MUTED))
+                        .child("Hide modules you don't use to keep navigation minimal. Dashboard and Settings always stay visible."),
+                )
+                .child(tab_toggles),
+        );
+
         div()
             .flex()
             .flex_col()
@@ -1038,13 +2090,13 @@ impl EcEngineApp {
                             .text_xl()
                             .font_weight(FontWeight::BOLD)
                             .text_color(c(TEXT_PRIMARY))
-                            .child("Settings"),
+                            .child("Settings & Configuration"),
                     )
                     .child(
                         div()
                             .text_sm()
                             .text_color(c(TEXT_SECONDARY))
-                            .child("Study environment, Groq AI tutor, Piper TTS voice, exam schedule, and SQLite backups"),
+                            .child("Study environment, workspace customization, BYOK AI & ToS classifier, reading voice, exam schedule, and SQLite backups"),
                     ),
             )
             .child(
@@ -1068,6 +2120,7 @@ impl EcEngineApp {
                                     .flex_col()
                                     .gap(px(16.0))
                                     .child(experience_card)
+                                    .child(workspace_card)
                                     .child(groq_card)
                                     .child(tts_card)
                                     .child(exam_card)

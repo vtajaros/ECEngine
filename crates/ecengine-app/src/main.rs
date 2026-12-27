@@ -1,3 +1,5 @@
+#![allow(clippy::unusual_byte_groupings)]
+
 mod app;
 mod assets;
 mod audio;

@@ -5,7 +5,6 @@ use ecengine_core::db::{get_flashcard_schedule, FlashcardSchedule};
 use ecengine_core::gauntlet::{
     get_gauntlet_eda_stats, get_ratings, GauntletEloTrajectoryPoint, GauntletRatingRow,
 };
-use ecengine_core::gauntlet_engine::rank_for_elo;
 use ecengine_core::progress::{
     delete_exam_session, get_activity_history, get_exam_sessions, ActivityHistoryRow,
     ExamSessionRow,
@@ -25,8 +24,8 @@ use serde_json::Value;
 
 use crate::app::{EcEngineApp, NavTab};
 use crate::components::{
-    accent_left_card, icon, lab_button, render_multi_line_chart, subject_badge,
-    subject_filter_pill, BtnVariant, ChartSeries,
+    icon, lab_button, render_multi_line_chart, subject_badge, subject_filter_pill, BtnVariant,
+    ChartSeries,
 };
 use crate::theme::{
     accent_glow_shadow, c, danger_glow_shadow, font_display, font_ui, subject_badge_colors,
@@ -219,11 +218,11 @@ fn render_subject_donut_chart(segments: Vec<(Hsla, f32)>, center_value: String) 
             }
         },
     )
-    .size(px(124.0));
+    .size(px(92.0));
 
     div()
         .relative()
-        .size(px(124.0))
+        .size(px(92.0))
         .flex_shrink_0()
         .flex()
         .items_center()
@@ -240,7 +239,7 @@ fn render_subject_donut_chart(segments: Vec<(Hsla, f32)>, center_value: String) 
                 .child(
                     div()
                         .font_family(font_display())
-                        .text_size(px(18.0))
+                        .text_size(px(15.5))
                         .font_weight(FontWeight::BOLD)
                         .text_color(c(TEXT_PRIMARY))
                         .child(center_value),
@@ -248,7 +247,7 @@ fn render_subject_donut_chart(segments: Vec<(Hsla, f32)>, center_value: String) 
                 .child(
                     div()
                         .font_family(font_ui())
-                        .text_size(px(9.5))
+                        .text_size(px(8.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(c(TEXT_MUTED))
                         .child("DECKS"),
@@ -492,10 +491,10 @@ fn aggregate_accuracy_trend(
 }
 
 /// Electron `ReviewHeatmap.tsx` exact study-time color scale (in minutes):
-/// 0m = empty, <=30m = #003311, <=60m = #006E21, <=90m = #00A630, >90m = #00FF41.
+/// 0m = subtle dark-zinc empty cell, <=30m = #003311, <=60m = #006E21, <=90m = #00A630, >90m = #00FF41.
 fn heatmap_cell_color(_count: i64, time_spent_mins: f64) -> Hsla {
     if time_spent_mins <= 0.0 {
-        return c(0x1E222A_FF);
+        return c(0x191B20_FF);
     }
     if time_spent_mins > 90.0 {
         c(ACCENT)
@@ -654,6 +653,7 @@ fn thin_x_labels(labels: &[String], max_labels: usize) -> Vec<String> {
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_line_chart(
     points: Vec<LineChartPoint>,
     y_min: f64,
@@ -1072,30 +1072,216 @@ impl EcEngineApp {
             rating_map.insert(normalize_subject_code(&row.subject), row);
         }
 
-        // ── 0. Compact Header ────────────────────────────────────────────────
+        // ── 0. Compact Header with Live 5-Unit Board Exam Countdown & Readiness ───
+        let now_dt = Local::now().naive_local();
+        let build_live_countdown = |target: NaiveDate, title: &'static str, sec_col: Hsla, border_col: Hsla| {
+            let target_dt = target
+                .and_hms_opt(0, 0, 0)
+                .unwrap_or(now_dt);
+            let diff_secs = (target_dt - now_dt).num_seconds().max(0);
+            let total_days = diff_secs / 86_400;
+            let weeks = total_days / 7;
+            let rem = diff_secs % 86_400;
+            let hours = rem / 3_600;
+            let mins = (rem % 3_600) / 60;
+            let secs = rem % 60;
+
+            let unit = |val: String, lbl: &'static str, col: Hsla| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .min_w(px(26.0))
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_sm()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(col)
+                            .child(val),
+                    )
+                    .child(
+                        div()
+                            .font_family(font_ui())
+                            .text_size(px(8.5))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(c(TEXT_MUTED))
+                            .child(lbl),
+                    )
+            };
+
+            div()
+                .px(px(11.0))
+                .py(px(5.0))
+                .rounded(px(8.0))
+                .bg(c(BG_SURFACE))
+                .border_1()
+                .border_color(border_col)
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.0))
+                        .child(
+                            div()
+                                .font_family(font_display())
+                                .text_size(px(9.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(sec_col)
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(9.5))
+                                .font_family(FONT_MONO)
+                                .text_color(c(TEXT_MUTED))
+                                .child(target.format("%b %d, %Y").to_string()),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(unit(format!("{weeks}"), "WKS", c(TEXT_PRIMARY)))
+                        .child(unit(format!("{total_days}"), "DAYS", c(TEXT_PRIMARY)))
+                        .child(unit(format!("{hours:02}"), "HRS", c(TEXT_PRIMARY)))
+                        .child(unit(format!("{mins:02}"), "MIN", c(TEXT_PRIMARY)))
+                        .child(unit(format!("{secs:02}"), "SEC", sec_col)),
+                )
+        };
+
+        let mut countdown_inline = div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap(px(8.0));
+
+        if let Some(target) = preboard_date {
+            countdown_inline = countdown_inline.child(build_live_countdown(
+                target,
+                "PREBOARD",
+                c(WARN),
+                c(BORDER_DEFAULT),
+            ));
+        }
+
+        if let Some(target) = exam_date {
+            countdown_inline = countdown_inline.child(build_live_countdown(
+                target,
+                "EXAM TARGET",
+                c(ACCENT),
+                c(BORDER_ACCENT),
+            ));
+        } else {
+            countdown_inline = countdown_inline.child(lab_button(
+                "dash-countdown-set",
+                "Set Exam Date",
+                Some("calendar"),
+                BtnVariant::Secondary,
+                cx.listener(|this, _, _, cx| this.switch_nav(NavTab::Settings, cx)),
+            ));
+        }
+
+        countdown_inline = countdown_inline
+            .child(
+                div()
+                    .px(px(8.0))
+                    .py(px(5.0))
+                    .rounded(px(6.0))
+                    .bg(c(BG_BUTTON_DARK))
+                    .border_1()
+                    .border_color(if streak > 0 {
+                        c(BORDER_ACCENT)
+                    } else {
+                        c(BORDER_SUBTLE)
+                    })
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(icon(
+                        "flame",
+                        11.5,
+                        if streak > 0 { c(ACCENT) } else { c(TEXT_MUTED) },
+                    ))
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .font_family(FONT_MONO)
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(if streak > 0 {
+                                c(ACCENT)
+                            } else {
+                                c(TEXT_SECONDARY)
+                            })
+                            .child(format!("{streak}d streak")),
+                    ),
+            )
+            .child(
+                div()
+                    .px(px(8.0))
+                    .py(px(5.0))
+                    .rounded(px(6.0))
+                    .bg(c(BG_BUTTON_DARK))
+                    .border_1()
+                    .border_color(c(BORDER_DEFAULT))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(icon("target", 11.5, c(ACCENT)))
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .font_family(FONT_MONO)
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(c(TEXT_PRIMARY))
+                            .child(format!("ToS {tos_pct:.0}%")),
+                    ),
+            )
+            .child(lab_button(
+                "dash-countdown-edit",
+                "",
+                Some("edit"),
+                BtnVariant::Ghost,
+                cx.listener(|this, _, _, cx| this.switch_nav(NavTab::Settings, cx)),
+            ))
+            .child(lab_button(
+                "dash-btn-refresh",
+                "",
+                Some("refresh"),
+                BtnVariant::Ghost,
+                cx.listener(|this, _, _, cx| {
+                    this.dashboard_refresh();
+                    cx.notify();
+                }),
+            ));
+
         let header = div()
             .w_full()
             .flex()
             .flex_wrap()
             .items_center()
             .justify_between()
-            .gap(px(12.0))
+            .gap(px(10.0))
             .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .gap(px(2.0))
+                    .items_baseline()
+                    .gap(px(12.0))
                     .min_w_0()
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(9.0))
-                            .child(icon("home", 19.0, c(ACCENT)))
+                            .gap(px(8.0))
+                            .child(icon("home", 18.0, c(ACCENT)))
                             .child(
                                 div()
                                     .font_family(font_display())
-                                    .text_xl()
+                                    .text_lg()
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(c(TEXT_PRIMARY))
                                     .child("Dashboard"),
@@ -1112,370 +1298,51 @@ impl EcEngineApp {
                             )),
                     ),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .flex_wrap()
-                    .gap(px(8.0))
-                    .child(lab_button(
-                        "dash-btn-looksfam",
-                        "Study LooksFam",
-                        Some("book-open"),
-                        BtnVariant::Secondary,
-                        cx.listener(|this, _, _, cx| this.switch_nav(NavTab::LooksFam, cx)),
-                    ))
-                    .child(lab_button(
-                        "dash-btn-flashcards",
-                        "Flashcards",
-                        Some("layers"),
-                        BtnVariant::Secondary,
-                        cx.listener(|this, _, _, cx| this.switch_nav(NavTab::Flashcards, cx)),
-                    ))
-                    .child(lab_button(
-                        "dash-btn-gauntlet",
-                        "Gauntlet",
-                        Some("zap"),
-                        BtnVariant::Primary,
-                        cx.listener(|this, _, _, cx| this.switch_nav(NavTab::Gauntlet, cx)),
-                    ))
-                    .child(lab_button(
-                        "dash-btn-refresh",
-                        "",
-                        Some("refresh"),
-                        BtnVariant::Ghost,
-                        cx.listener(|this, _, _, cx| {
-                            this.dashboard_refresh();
-                            cx.notify();
-                        }),
-                    )),
-            );
+            .child(countdown_inline);
 
-        // ── 0b. Prominent Board Exam Countdown Strip (Always Visible) ────────
-        let readiness_pills = div()
-            .flex()
-            .items_center()
-            .flex_wrap()
-            .gap(px(8.0))
-            .flex_shrink_0()
-            .child(
-                div()
-                    .px(px(9.0))
-                    .py(px(4.5))
-                    .rounded(px(6.0))
-                    .bg(c(BG_BUTTON_DARK))
-                    .border_1()
-                    .border_color(if streak > 0 {
-                        c(BORDER_ACCENT)
-                    } else {
-                        c(BORDER_SUBTLE)
-                    })
-                    .flex()
-                    .items_center()
-                    .gap(px(5.0))
-                    .child(icon(
-                        "flame",
-                        12.0,
-                        if streak > 0 { c(ACCENT) } else { c(TEXT_MUTED) },
-                    ))
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .font_family(FONT_MONO)
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(if streak > 0 {
-                                c(ACCENT)
-                            } else {
-                                c(TEXT_SECONDARY)
-                            })
-                            .child(format!("{streak}d streak")),
-                    ),
-            )
-            .child(
-                div()
-                    .px(px(9.0))
-                    .py(px(4.5))
-                    .rounded(px(6.0))
-                    .bg(c(BG_BUTTON_DARK))
-                    .border_1()
-                    .border_color(c(BORDER_DEFAULT))
-                    .flex()
-                    .items_center()
-                    .gap(px(5.0))
-                    .child(icon("target", 12.0, c(INFO)))
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .font_family(FONT_MONO)
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(c(TEXT_PRIMARY))
-                            .child(format!("ToS {tos_pct:.0}%")),
-                    ),
-            )
-            .child(lab_button(
-                "dash-countdown-edit",
-                "Edit",
-                Some("edit"),
-                BtnVariant::Ghost,
-                cx.listener(|this, _, _, cx| this.switch_nav(NavTab::Settings, cx)),
-            ));
-
-        let countdown_inner = if exam_date.is_some() || preboard_date.is_some() {
-            let mut left = div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(22.0))
-                .min_w_0();
-
-            if let Some(target) = exam_date {
-                let days_left = (target - today).num_days();
-                let weeks_left = (days_left.max(0)) / 7;
-                let (days_str, days_col) = if days_left > 30 {
-                    (format!("{days_left} DAYS"), c(ACCENT))
-                } else if days_left > 0 {
-                    (format!("{days_left} DAYS"), c(WARN))
-                } else if days_left == 0 {
-                    ("TODAY".to_string(), c(ACCENT))
-                } else {
-                    (format!("{}d ago", days_left.abs()), c(TEXT_MUTED))
-                };
-                left = left.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(12.0))
-                        .min_w_0()
-                        .child(
-                            div()
-                                .size(px(40.0))
-                                .rounded(px(9.0))
-                                .bg(c(ACCENT_TINT))
-                                .border_1()
-                                .border_color(c(BORDER_ACCENT))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .flex_shrink_0()
-                                .child(icon("calendar", 18.0, c(ACCENT))),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(1.0))
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .text_size(px(9.5))
-                                        .font_family(FONT_MONO)
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(c(TEXT_MUTED))
-                                        .child("BOARD EXAM COUNTDOWN"),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_wrap()
-                                        .items_baseline()
-                                        .gap(px(8.0))
-                                        .child(
-                                            div()
-                                                .font_family(font_display())
-                                                .text_2xl()
-                                                .font_weight(FontWeight::BOLD)
-                                                .text_color(days_col)
-                                                .child(days_str),
-                                        )
-                                        .when(days_left > 0, |this| {
-                                            this.child(
-                                                div()
-                                                    .text_xs()
-                                                    .font_family(FONT_MONO)
-                                                    .text_color(c(TEXT_SECONDARY))
-                                                    .child(format!("({weeks_left}w)")),
-                                            )
-                                        })
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .font_family(FONT_MONO)
-                                                .text_color(c(TEXT_MUTED))
-                                                .child(format!("· {}", target.format("%b %d, %Y"))),
-                                        ),
-                                ),
-                        ),
-                );
-            }
-
-            if let Some(target) = preboard_date {
-                let days_left = (target - today).num_days();
-                let (days_str, days_col) = if days_left > 14 {
-                    (format!("{days_left}d"), c(INFO))
-                } else if days_left > 0 {
-                    (format!("{days_left}d"), c(WARN))
-                } else if days_left == 0 {
-                    ("TODAY".to_string(), c(ACCENT))
-                } else {
-                    (format!("{}d ago", days_left.abs()), c(TEXT_MUTED))
-                };
-                if exam_date.is_some() {
-                    left = left.child(
-                        div()
-                            .w(px(1.0))
-                            .h(px(32.0))
-                            .bg(c(BORDER_SUBTLE))
-                            .flex_shrink_0(),
-                    );
-                }
-                left = left.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(1.0))
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_size(px(9.5))
-                                .font_family(FONT_MONO)
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(c(TEXT_MUTED))
-                                .child("PRE-BOARD"),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_baseline()
-                                .gap(px(6.0))
-                                .child(
-                                    div()
-                                        .text_lg()
-                                        .font_family(FONT_MONO)
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(days_col)
-                                        .child(days_str),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_family(FONT_MONO)
-                                        .text_color(c(TEXT_MUTED))
-                                        .child(format!("· {}", target.format("%b %d, %Y"))),
-                                ),
-                        ),
-                );
-            }
-
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(px(12.0))
-                .child(left)
-                .child(readiness_pills)
-        } else {
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.0))
-                        .min_w_0()
-                        .child(icon("calendar", 16.0, c(TEXT_MUTED)))
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(c(TEXT_SECONDARY))
-                                .child("Set your target Board Exam date to activate the countdown."),
-                        ),
-                )
-                .child(readiness_pills)
-        };
-
-        let countdown_banner = accent_left_card(c(ACCENT), c(BG_SURFACE), countdown_inner);
-
-        // ── ROW 1 (Subject Distribution Donut + 7-Day Schedule) ──────────────
-        // 1A. Subject Distribution (Circular Donut + Legend & Elo Ranks)
+        // ── ROW 1 (Left 320px: Compact Donut + 7-Day Schedule | Right: Activity Heatmap) ──
+        // 1A. Subject Distribution (Compact 92px Donut + Clean 2x2 Subject Counts)
+        let _ = &rating_map;
         let mut donut_segments: Vec<(Hsla, f32)> = Vec::new();
-        let mut subject_rows = div().flex().flex_col().gap(px(7.0)).flex_1().min_w_0();
+        let mut subject_grid = div().flex_1().min_w_0().grid().grid_cols(2).gap(px(6.0));
         for &code in SUBJECTS {
             let (fg, _bg, _border) = subject_badge_colors(code);
             let deck_count = breakdown_map.get(code).copied().unwrap_or(0);
             donut_segments.push((fg, deck_count as f32));
-            let elo_pill = if let Some(r) = rating_map.get(code).copied() {
-                let rank = rank_for_elo(r.rating);
+            subject_grid = subject_grid.child(
                 div()
-                    .px(px(6.0))
-                    .py(px(1.5))
-                    .rounded(px(4.0))
-                    .bg(c(BG_BUTTON_DARK))
-                    .border_1()
-                    .border_color(c(BORDER_DEFAULT))
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .flex_shrink_0()
-                    .child(div().size(px(5.0)).rounded_full().bg(c(rank.color_hex)))
-                    .child(
-                        div()
-                            .text_size(px(9.5))
-                            .font_family(FONT_MONO)
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(c(rank.color_hex))
-                            .child(format!("{:.0}", r.rating)),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(8.5))
-                            .font_family(FONT_MONO)
-                            .text_color(c(TEXT_MUTED))
-                            .child(rank.name),
-                    )
-            } else {
-                div()
-                    .px(px(6.0))
-                    .py(px(1.5))
-                    .rounded(px(4.0))
+                    .px(px(7.0))
+                    .py(px(5.0))
+                    .rounded(px(6.0))
                     .bg(c(BG_BUTTON_DARK))
                     .border_1()
                     .border_color(c(BORDER_SUBTLE))
-                    .text_size(px(9.0))
-                    .font_family(FONT_MONO)
-                    .text_color(c(TEXT_MUTED))
-                    .flex_shrink_0()
-                    .child("Unrated")
-            };
-
-            subject_rows = subject_rows.child(
-                div()
-                    .w_full()
-                    .min_w_0()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(6.0))
+                    .gap(px(4.0))
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(6.0))
-                            .min_w_0()
-                            .child(subject_badge(code))
+                            .gap(px(5.0))
+                            .child(div().size(px(6.0)).rounded_full().bg(fg))
                             .child(
                                 div()
-                                    .text_size(px(10.5))
+                                    .text_size(px(10.0))
                                     .font_family(FONT_MONO)
-                                    .text_color(c(TEXT_SECONDARY))
-                                    .child(format!("{deck_count}d")),
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(fg)
+                                    .child(code),
                             ),
                     )
-                    .child(elo_pill),
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .font_family(FONT_MONO)
+                            .text_color(c(TEXT_PRIMARY))
+                            .child(format!("{deck_count}")),
+                    ),
             );
         }
 
@@ -1486,29 +1353,15 @@ impl EcEngineApp {
                     .w_full()
                     .flex()
                     .items_center()
-                    .gap(px(16.0))
+                    .gap(px(12.0))
                     .child(render_subject_donut_chart(
                         donut_segments,
                         d.global.total_decks.to_string(),
                     ))
-                    .child(subject_rows),
-            )
-            .child(
-                div()
-                    .pt(px(6.0))
-                    .border_t_1()
-                    .border_color(c(BORDER_SUBTLE))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .text_size(px(10.0))
-                    .font_family(FONT_MONO)
-                    .text_color(c(TEXT_MUTED))
-                    .child(format!("{} decks", d.global.total_decks))
-                    .child(format!("{} cards", d.global.total_cards)),
+                    .child(subject_grid),
             );
 
-        // 1B. 7-Day SM-2 Flashcard Schedule
+        // 1B. Compact 7-Day SM-2 Flashcard Schedule
         let max_sched = d
             .schedule
             .days
@@ -1519,11 +1372,11 @@ impl EcEngineApp {
             .max(1);
         let mut sched_bars = div()
             .w_full()
-            .h(px(130.0))
+            .h(px(62.0))
             .flex()
             .items_end()
-            .gap(px(6.0))
-            .pt(px(6.0));
+            .gap(px(5.0))
+            .pt(px(2.0));
 
         if d.schedule.days.is_empty() {
             sched_bars = sched_bars.child(
@@ -1542,9 +1395,9 @@ impl EcEngineApp {
             for (i, day) in d.schedule.days.iter().enumerate() {
                 let is_today = i == 0;
                 let bar_px = if day.count == 0 {
-                    4.0
+                    3.0
                 } else {
-                    (day.count as f32 / max_sched as f32 * 82.0).max(8.0)
+                    (day.count as f32 / max_sched as f32 * 34.0).max(6.0)
                 };
                 let bar_col = if is_today && day.count > 0 {
                     c(ACCENT)
@@ -1562,10 +1415,10 @@ impl EcEngineApp {
                         .flex_col()
                         .items_center()
                         .justify_end()
-                        .gap(px(4.0))
+                        .gap(px(2.0))
                         .child(
                             div()
-                                .text_size(px(9.5))
+                                .text_size(px(9.0))
                                 .font_family(FONT_MONO)
                                 .font_weight(if is_today {
                                     FontWeight::BOLD
@@ -1584,10 +1437,10 @@ impl EcEngineApp {
                         .child(
                             div()
                                 .w_full()
-                                .max_w(px(34.0))
+                                .max_w(px(26.0))
                                 .h(px(bar_px))
-                                .rounded_t(px(4.0))
-                                .rounded_b(px(2.0))
+                                .rounded_t(px(3.0))
+                                .rounded_b(px(1.5))
                                 .bg(bar_col)
                                 .when(is_today && day.count > 0, |this| {
                                     this.shadow(accent_glow_shadow())
@@ -1595,7 +1448,7 @@ impl EcEngineApp {
                         )
                         .child(
                             div()
-                                .text_size(px(9.0))
+                                .text_size(px(8.5))
                                 .font_family(FONT_MONO)
                                 .font_weight(if is_today {
                                     FontWeight::BOLD
@@ -1608,7 +1461,7 @@ impl EcEngineApp {
                                     c(TEXT_MUTED)
                                 })
                                 .child(if is_today {
-                                    "Today".to_string()
+                                    "Now".to_string()
                                 } else {
                                     short_weekday(&day.date)
                                 }),
@@ -1637,9 +1490,9 @@ impl EcEngineApp {
                 div()
                     .flex()
                     .flex_row()
-                    .gap(px(6.0))
+                    .gap(px(5.0))
                     .child(mini_stat_pill("DUE", d.schedule.due, c(WARN)))
-                    .child(mini_stat_pill("NEW", d.schedule.new, c(INFO)))
+                    .child(mini_stat_pill("NEW", d.schedule.new, c(ACCENT)))
                     .child(mini_stat_pill("LATER", d.schedule.later, c(TEXT_SECONDARY))),
             )
             .child(sched_bars);
@@ -1786,15 +1639,16 @@ impl EcEngineApp {
             "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
         ];
 
-        let cell_px = if num_weeks <= 36 { 15.0 } else { 13.0 };
+        let (cell_px, cell_gap) = (20.0_f32, 6.0_f32);
+        let dow_w = 28.0_f32;
+        let dow_mr = 6.0_f32;
 
-        // Month header row aligned with week columns (minimum 3-column spacing prevents label collision)
+        // Month header row aligned tightly with compact week columns
         let mut month_row = div()
-            .w_full()
-            .pl(px(30.0))
+            .pl(px(dow_w + dow_mr))
             .flex()
             .flex_row()
-            .justify_between()
+            .gap(px(cell_gap))
             .items_center();
         let mut last_month = 0u32;
         let mut last_label_col: Option<usize> = None;
@@ -1816,8 +1670,9 @@ impl EcEngineApp {
             month_row = month_row.child(
                 div()
                     .w(px(cell_px))
+                    .flex_shrink_0()
                     .font_family(font_display())
-                    .text_size(px(8.5))
+                    .text_size(px(9.5))
                     .text_color(c(TEXT_MUTED))
                     .whitespace_nowrap()
                     .child(label),
@@ -1826,12 +1681,12 @@ impl EcEngineApp {
 
         // Day-of-week left labels (Sun..Sat, showing Mon / Wed / Fri like GitHub)
         let mut dow_col = div()
-            .w(px(26.0))
+            .w(px(dow_w))
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .gap(px(4.0))
-            .mr(px(4.0));
+            .gap(px(cell_gap))
+            .mr(px(dow_mr));
         for d_idx in 0..7 {
             let lbl = match d_idx {
                 1 => "Mon",
@@ -1845,21 +1700,19 @@ impl EcEngineApp {
                     .flex()
                     .items_center()
                     .font_family(font_ui())
-                    .text_size(px(10.0))
+                    .text_size(px(10.5))
                     .text_color(c(TEXT_MUTED))
                     .child(lbl),
             );
         }
 
         let mut weeks_grid = div()
-            .flex_1()
-            .min_w_0()
             .flex()
             .flex_row()
-            .justify_between()
+            .gap(px(cell_gap))
             .items_start();
         for w in 0..num_weeks {
-            let mut col = div().flex().flex_col().gap(px(4.0));
+            let mut col = div().flex().flex_col().gap(px(cell_gap));
             for day_idx in 0..7 {
                 let cell_idx = w * 7 + day_idx;
                 let date = grid_start_sun + Duration::days(cell_idx as i64);
@@ -1878,16 +1731,16 @@ impl EcEngineApp {
                 } else if is_preboard {
                     (c(WARN), c(WARN))
                 } else if in_future {
-                    (c(0x161920_FF), c(0x2A303C_FF))
+                    (c(0x13151A_FF), c(0x1D2028_FF))
                 } else {
                     (
                         heatmap_cell_color(cnt, ts),
                         if is_today {
                             c(ACCENT)
                         } else if ts <= 0.0 {
-                            c(0x363D4A_FF)
+                            c(0x232730_FF)
                         } else {
-                            c(BORDER_SUBTLE)
+                            c(0x004D1A_FF)
                         },
                     )
                 };
@@ -1919,7 +1772,7 @@ impl EcEngineApp {
                     div()
                         .id(("hm-cell", cell_idx))
                         .size(px(cell_px))
-                        .rounded(px(2.5))
+                        .rounded(px(3.5))
                         .bg(cell_bg)
                         .border_1()
                         .border_color(cell_border)
@@ -1984,15 +1837,31 @@ impl EcEngineApp {
                     )
                     .child(year_pills),
             )
-            .child(month_row)
             .child(
                 div()
+                    .id("dash-hm-scroll")
                     .w_full()
+                    .flex_1()
+                    .overflow_x_scroll()
                     .flex()
-                    .flex_row()
-                    .items_start()
-                    .child(dow_col)
-                    .child(weeks_grid),
+                    .flex_col()
+                    .justify_center()
+                    .py(px(4.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .child(month_row)
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_start()
+                                    .child(dow_col)
+                                    .child(weeks_grid),
+                            ),
+                    ),
             )
             .child(
                 div()
@@ -2016,7 +1885,7 @@ impl EcEngineApp {
                             .gap(px(4.0))
                             .text_color(c(TEXT_MUTED))
                             .child("0H")
-                            .child(legend_sq(c(BG_SURFACE_ALT)))
+                            .child(legend_sq(c(0x191B20_FF)))
                             .child(legend_sq(c(0x003311_FF)))
                             .child(legend_sq(c(0x006E21_FF)))
                             .child(legend_sq(c(0x00A630_FF)))
@@ -2030,9 +1899,18 @@ impl EcEngineApp {
             .flex()
             .flex_row()
             .items_stretch()
-            .gap(px(14.0))
-            .child(div().flex_1().min_w_0().flex().child(subject_dist_card))
-            .child(div().flex_1().min_w_0().flex().child(schedule_card));
+            .gap(px(12.0))
+            .child(
+                div()
+                    .w(px(330.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(subject_dist_card)
+                    .child(schedule_card),
+            )
+            .child(div().flex_1().min_w_0().flex().child(heatmap_card));
 
         // ── ROW 2 (Dual-Tab Chart ~62% + Study Progress ~38%) ────────────────
         let mode_switcher = div()
@@ -2070,10 +1948,16 @@ impl EcEngineApp {
                 (Some(a), Some(b)) => a == b,
                 _ => false,
             };
+            let display_label = if filter_val.is_none() {
+                label.to_string()
+            } else {
+                self.config.subject_label(label)
+            };
             let next_val = filter_val.map(|s| s.to_string());
             subject_pills = subject_pills.child(subject_filter_pill(
                 ("dash-trend", idx),
                 label,
+                display_label,
                 is_active,
                 cx.listener(move |this, _, _, cx| {
                     this.dashboard.trend_subject = next_val.clone();
@@ -3103,14 +2987,12 @@ impl EcEngineApp {
             .w_full()
             .h_full()
             .overflow_y_scroll()
-            .p(px(22.0))
+            .p(px(18.0))
             .flex()
             .flex_col()
-            .gap(px(14.0))
+            .gap(px(12.0))
             .child(header)
-            .child(countdown_banner)
             .child(row_1)
-            .child(heatmap_card)
             .child(row_2)
             .child(sessions_card)
     }

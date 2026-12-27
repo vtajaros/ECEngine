@@ -239,6 +239,7 @@ pub struct EditorState {
     pub card_tos_dropdown_idx: Option<usize>,
     pub show_formatting_guide: bool,
     pub math_palette_open: bool,
+    pub math_palette_tab: usize,
     pub ai_desc_loading: bool,
 
     pub title_input: Entity<InputState>,
@@ -327,6 +328,7 @@ impl EditorState {
             card_tos_dropdown_idx: None,
             show_formatting_guide: false,
             math_palette_open: false,
+            math_palette_tab: 0,
             ai_desc_loading: false,
             title_input,
             desc_input,
@@ -1097,6 +1099,8 @@ impl EcEngineApp {
             multiple: false,
             prompt: Some("Import ECEngine Deck JSON".into()),
         });
+        let db = self.services.db.clone();
+        let rt = self.rt.clone();
         cx.spawn(async move |this, cx| {
             let picked = rx
                 .await
@@ -1105,37 +1109,36 @@ impl EcEngineApp {
                 .flatten()
                 .and_then(|v| v.into_iter().next());
             let Some(path) = picked else { return };
-            let _ = this.update(cx, |app, cx| {
-                let Ok(raw) = std::fs::read_to_string(&path) else {
-                    app.set_toast("Could not read JSON file.", true, cx);
-                    return;
-                };
-                let Ok(bundle) = serde_json::from_str::<DeckPayload>(&raw) else {
-                    app.set_toast("Invalid ECEngine deck bundle JSON.", true, cx);
-                    return;
-                };
-                let mut resolutions = HashMap::new();
-                for t in &bundle.topics {
-                    resolutions.insert(t.id.clone(), Resolution::Overwrite);
-                }
-                let res = app
-                    .services
-                    .db
-                    .call_blocking(move |conn| import_decks(conn, &bundle, None, Some(&resolutions)));
-                match res {
-                    Ok((_, summary)) => {
-                        app.reload_library();
-                        app.set_toast(
-                            format!(
-                                "Imported {} new, {} updated",
-                                summary.imported, summary.overwritten
-                            ),
-                            false,
-                            cx,
-                        );
+            let res = rt
+                .spawn(async move {
+                    let raw = tokio::fs::read_to_string(&path)
+                        .await
+                        .map_err(|_| "Could not read JSON file.".to_string())?;
+                    let bundle = serde_json::from_str::<DeckPayload>(&raw)
+                        .map_err(|_| "Invalid ECEngine deck bundle JSON.".to_string())?;
+                    let mut resolutions = HashMap::new();
+                    for t in &bundle.topics {
+                        resolutions.insert(t.id.clone(), Resolution::Overwrite);
                     }
-                    Err(e) => app.set_toast(format!("Import failed: {e}"), true, cx),
+                    db.call(move |conn| import_decks(conn, &bundle, None, Some(&resolutions)))
+                        .await
+                        .map_err(|e| format!("Import failed: {e}"))
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(Ok((_, summary))) => {
+                    app.reload_library();
+                    app.set_toast(
+                        format!(
+                            "Imported {} new, {} updated",
+                            summary.imported, summary.overwritten
+                        ),
+                        false,
+                        cx,
+                    );
                 }
+                Ok(Err(msg)) => app.set_toast(msg, true, cx),
+                Err(e) => app.set_toast(format!("Import task error: {e}"), true, cx),
             });
         })
         .detach();
@@ -1149,26 +1152,30 @@ impl EcEngineApp {
         let title = self.editor.title_input.read(cx).value().to_string();
         let suggested = format!("{}.json", title.trim().replace(' ', "_"));
         let start_dir = crate::app::default_save_dir();
+        let db = self.services.db.clone();
+        let rt = self.rt.clone();
         let rx = cx.prompt_for_new_path(&start_dir, Some(&suggested));
         cx.spawn(async move |this, cx| {
             let Some(dest) = rx.await.ok().and_then(|r| r.ok()).flatten() else {
                 return;
             };
-            let _ = this.update(cx, |app, cx| {
-                let res = app
-                    .services
-                    .db
-                    .call_blocking(move |conn| build_deck_export(conn, Some(&[deck_id]), None));
-                match res {
-                    Ok(bundle) => match serde_json::to_string_pretty(&bundle)
-                        .ok()
-                        .and_then(|s| std::fs::write(&dest, s).ok())
-                    {
-                        Some(()) => app.set_toast("Exported deck JSON", false, cx),
-                        None => app.set_toast("Failed writing export file", true, cx),
-                    },
-                    Err(e) => app.set_toast(format!("Export failed: {e}"), true, cx),
-                }
+            let res = rt
+                .spawn(async move {
+                    let bundle = db
+                        .call(move |conn| build_deck_export(conn, Some(&[deck_id]), None))
+                        .await
+                        .map_err(|e| format!("Export failed: {e}"))?;
+                    let json = serde_json::to_string_pretty(&bundle)
+                        .map_err(|_| "Failed serializing export JSON".to_string())?;
+                    tokio::fs::write(&dest, json)
+                        .await
+                        .map_err(|_| "Failed writing export file".to_string())
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(Ok(())) => app.set_toast("Exported deck JSON", false, cx),
+                Ok(Err(msg)) => app.set_toast(msg, true, cx),
+                Err(e) => app.set_toast(format!("Export task error: {e}"), true, cx),
             });
         })
         .detach();
@@ -1182,40 +1189,267 @@ impl EcEngineApp {
         let title = self.editor.title_input.read(cx).value().to_string();
         let suggested = format!("{}.txt", title.trim().replace(' ', "_"));
         let start_dir = crate::app::default_save_dir();
+        let db = self.services.db.clone();
+        let rt = self.rt.clone();
         let rx = cx.prompt_for_new_path(&start_dir, Some(&suggested));
         cx.spawn(async move |this, cx| {
             let Some(dest) = rx.await.ok().and_then(|r| r.ok()).flatten() else {
                 return;
             };
-            let _ = this.update(cx, |app, cx| {
-                let res = app
-                    .services
-                    .db
-                    .call_blocking(move |conn| export_deck_to_text_content(conn, &deck_id));
-                match res {
-                    Ok(text) => {
-                        if std::fs::write(&dest, text).is_ok() {
-                            app.set_toast("Exported MCQ text file", false, cx);
-                        } else {
-                            app.set_toast("Failed writing .txt file", true, cx);
-                        }
-                    }
-                    Err(e) => app.set_toast(format!("Export failed: {e}"), true, cx),
-                }
+            let res = rt
+                .spawn(async move {
+                    let text = db
+                        .call(move |conn| export_deck_to_text_content(conn, &deck_id))
+                        .await
+                        .map_err(|e| format!("Export failed: {e}"))?;
+                    tokio::fs::write(&dest, text)
+                        .await
+                        .map_err(|_| "Failed writing .txt file".to_string())
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(Ok(())) => app.set_toast("Exported MCQ text file", false, cx),
+                Ok(Err(msg)) => app.set_toast(msg, true, cx),
+                Err(e) => app.set_toast(format!("Export task error: {e}"), true, cx),
             });
         })
         .detach();
     }
 
     fn render_math_toolbar(&self, card_type: String, cx: &mut Context<Self>) -> impl IntoElement {
+        const CATEGORIES: &[(&str, &[(&str, &str)])] = &[
+            (
+                "Basic",
+                &[
+                    ("a/b", r"\frac{a}{b}"),
+                    ("√x", r"\sqrt{x}"),
+                    ("ⁿ√x", r"\sqrt[n]{x}"),
+                    ("x²", "^{2}"),
+                    ("xⁿ", "^{n}"),
+                    ("xᵢ", "_{i}"),
+                    ("xᵢⁿ", "_{i}^{n}"),
+                    ("±", r"\pm "),
+                    ("∓", r"\mp "),
+                    ("·", r"\cdot "),
+                    ("×", r"\times "),
+                    ("÷", r"\div "),
+                    ("( )", r"\left( x \right)"),
+                    ("[ ]", r"\left[ x \right]"),
+                    ("{ }", r"\left\{ x \right\}"),
+                    ("|x|", r"\left| x \right|"),
+                    ("‖x‖", r"\left\| x \right\|"),
+                    ("⌊x⌋", r"\lfloor x \rfloor"),
+                    ("⌈x⌉", r"\lceil x \rceil"),
+                    ("°", r"^{\circ}"),
+                ],
+            ),
+            (
+                "Relations & Sets",
+                &[
+                    ("=", "="),
+                    ("≠", r"\neq "),
+                    ("≈", r"\approx "),
+                    ("≡", r"\equiv "),
+                    ("∝", r"\propto "),
+                    ("≤", r"\leq "),
+                    ("≥", r"\geq "),
+                    ("≪", r"\ll "),
+                    ("≫", r"\gg "),
+                    ("∈", r"\in "),
+                    ("∉", r"\notin "),
+                    ("⊂", r"\subset "),
+                    ("⊆", r"\subseteq "),
+                    ("∪", r"\cup "),
+                    ("∩", r"\cap "),
+                    ("∅", r"\emptyset "),
+                    ("∀", r"\forall "),
+                    ("∃", r"\exists "),
+                    ("∴", r"\therefore "),
+                    ("∵", r"\because "),
+                    ("⇒", r"\Rightarrow "),
+                    ("⇔", r"\Leftrightarrow "),
+                    ("ℝ", r"\mathbb{R}"),
+                    ("ℂ", r"\mathbb{C}"),
+                ],
+            ),
+            (
+                "Calculus",
+                &[
+                    ("∫", r"\int f(x)\,dx"),
+                    ("∫ₐᵇ", r"\int_{a}^{b} f(x)\,dx"),
+                    ("∬", r"\iint_{D} f(x,y)\,dA"),
+                    ("∭", r"\iiint_{V} f\,dV"),
+                    ("∮", r"\oint_{C} \vec{F}\cdot d\vec{r}"),
+                    ("d/dx", r"\frac{d}{dx}"),
+                    ("d²/dx²", r"\frac{d^{2}}{dx^{2}}"),
+                    ("∂/∂x", r"\frac{\partial}{\partial x}"),
+                    ("∑", r"\sum_{i=1}^{n} "),
+                    ("∏", r"\prod_{i=1}^{n} "),
+                    ("lim₀", r"\lim_{x \to 0} "),
+                    ("lim∞", r"\lim_{x \to \infty} "),
+                    ("∇", r"\nabla "),
+                    ("∞", r"\infty "),
+                    ("→", r"\to "),
+                    ("ℒ{f}", r"\mathcal{L}\{f(t)\}"),
+                    ("ℱ{f}", r"\mathcal{F}\{f(t)\}"),
+                ],
+            ),
+            (
+                "Trig & Log",
+                &[
+                    ("sin", r"\sin(x)"),
+                    ("cos", r"\cos(x)"),
+                    ("tan", r"\tan(x)"),
+                    ("cot", r"\cot(x)"),
+                    ("sec", r"\sec(x)"),
+                    ("csc", r"\csc(x)"),
+                    ("arcsin", r"\arcsin(x)"),
+                    ("arccos", r"\arccos(x)"),
+                    ("arctan", r"\arctan(x)"),
+                    ("sinh", r"\sinh(x)"),
+                    ("cosh", r"\cosh(x)"),
+                    ("tanh", r"\tanh(x)"),
+                    ("log", r"\log(x)"),
+                    ("log₁₀", r"\log_{10}(x)"),
+                    ("log₂", r"\log_{2}(x)"),
+                    ("ln", r"\ln(x)"),
+                    ("exp", r"\exp(x)"),
+                    ("eˣ", "e^{x}"),
+                    ("10ˣ", "10^{x}"),
+                ],
+            ),
+            (
+                "Matrices & Cases",
+                &[
+                    ("2×2 ( )", r"\begin{pmatrix} a & b \\ c & d \end{pmatrix}"),
+                    ("2×2 [ ]", r"\begin{bmatrix} a & b \\ c & d \end{bmatrix}"),
+                    ("2×2 | |", r"\begin{vmatrix} a & b \\ c & d \end{vmatrix}"),
+                    ("3×3 ( )", r"\begin{pmatrix} a & b & c \\ d & e & f \\ g & h & i \end{pmatrix}"),
+                    ("Cases", r"\begin{cases} x, & x \ge 0 \\ -x, & x < 0 \end{cases}"),
+                    ("Aligned", r"\begin{aligned} y &= mx + b \\ m &= \frac{\Delta y}{\Delta x} \end{aligned}"),
+                    ("nCr", r"\binom{n}{k}"),
+                    ("v⃗", r"\vec{v}"),
+                    ("â", r"\hat{a}"),
+                    ("x̄", r"\overline{x}"),
+                    ("ẋ", r"\dot{x}"),
+                    ("ẍ", r"\ddot{x}"),
+                    ("Text", r"\text{ text }"),
+                ],
+            ),
+            (
+                "ECE & Units",
+                &[
+                    ("Ω", r"\Omega"),
+                    ("∠", r"\angle "),
+                    ("Z₀", "Z_{0}"),
+                    ("f_c", "f_{c}"),
+                    ("jω", r"j\omega "),
+                    ("1/2π√LC", r"\frac{1}{2\pi\sqrt{LC}}"),
+                    ("V_rms", r"V_{\text{rms}}"),
+                    ("I_rms", r"I_{\text{rms}}"),
+                    ("ε₀", r"\varepsilon_{0}"),
+                    ("μ₀", r"\mu_{0}"),
+                    ("ρ", r"\rho"),
+                    ("Φ", r"\Phi"),
+                    ("Γ", r"\Gamma"),
+                    ("∥", r"\parallel "),
+                    ("⊥", r"\perp "),
+                    ("dB", r"\text{ dB}"),
+                    ("Hz", r"\text{ Hz}"),
+                    ("kHz", r"\text{ kHz}"),
+                    ("MHz", r"\text{ MHz}"),
+                    ("mA", r"\text{ mA}"),
+                    ("μF", r"\text{ }\mu\text{F}"),
+                ],
+            ),
+            (
+                "Greek",
+                &[
+                    ("α", r"\alpha"),
+                    ("β", r"\beta"),
+                    ("γ", r"\gamma"),
+                    ("δ", r"\delta"),
+                    ("ε", r"\varepsilon"),
+                    ("ζ", r"\zeta"),
+                    ("η", r"\eta"),
+                    ("θ", r"\theta"),
+                    ("ι", r"\iota"),
+                    ("κ", r"\kappa"),
+                    ("λ", r"\lambda"),
+                    ("μ", r"\mu"),
+                    ("ν", r"\nu"),
+                    ("ξ", r"\xi"),
+                    ("π", r"\pi"),
+                    ("ρ", r"\rho"),
+                    ("σ", r"\sigma"),
+                    ("τ", r"\tau"),
+                    ("υ", r"\upsilon"),
+                    ("φ", r"\phi"),
+                    ("χ", r"\chi"),
+                    ("ψ", r"\psi"),
+                    ("ω", r"\omega"),
+                    ("Γ", r"\Gamma"),
+                    ("Δ", r"\Delta"),
+                    ("Θ", r"\Theta"),
+                    ("Λ", r"\Lambda"),
+                    ("Ξ", r"\Xi"),
+                    ("Π", r"\Pi"),
+                    ("Σ", r"\Sigma"),
+                    ("Φ", r"\Phi"),
+                    ("Ψ", r"\Psi"),
+                    ("Ω", r"\Omega"),
+                ],
+            ),
+        ];
+        let _ = MATH_PALETTE;
+
+        let active_tab = self.editor.math_palette_tab.min(CATEGORIES.len() - 1);
+        let mut tab_bar = div().flex().items_center().flex_wrap().gap(px(4.0));
+        for (ti, &(cat_name, _)) in CATEGORIES.iter().enumerate() {
+            let is_on = ti == active_tab;
+            tab_bar = tab_bar.child(
+                div()
+                    .id(("math-cat-tab", ti))
+                    .px(px(9.0))
+                    .py(px(3.5))
+                    .rounded(px(6.0))
+                    .bg(if is_on {
+                        c(ACCENT_TINT)
+                    } else {
+                        c(BG_BUTTON_DARK)
+                    })
+                    .border_1()
+                    .border_color(if is_on {
+                        c(ACCENT)
+                    } else {
+                        c(BORDER_SUBTLE)
+                    })
+                    .text_size(px(10.5))
+                    .font_family(FONT_MONO)
+                    .font_weight(if is_on {
+                        FontWeight::BOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(if is_on { c(ACCENT) } else { c(TEXT_SECONDARY) })
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.editor.math_palette_tab = ti;
+                        cx.notify();
+                    }))
+                    .child(cat_name),
+            );
+        }
+
+        let symbols = CATEGORIES[active_tab].1;
         let mut pills = div().flex().flex_wrap().gap(px(5.0));
-        for (i, &(label, snippet)) in MATH_PALETTE.iter().enumerate() {
+        for (i, &(label, snippet)) in symbols.iter().enumerate() {
             let ct = card_type.clone();
             pills = pills.child(
                 div()
-                    .id(("math-sym", i))
-                    .px(px(8.5))
-                    .py(px(4.0))
+                    .id(("math-sym", active_tab * 64 + i))
+                    .px(px(9.5))
+                    .py(px(5.0))
                     .rounded(px(6.0))
                     .bg(c(BG_BUTTON_DARK))
                     .border_1()
@@ -1237,21 +1471,60 @@ impl EcEngineApp {
             );
         }
 
+        // Live Typst SVG Preview strip directly inside the equation editor
+        let preview_raw = match card_type.as_str() {
+            "formula" => self.editor.latex_input.read(cx).value().to_string(),
+            "mcq" => self.editor.question_input.read(cx).value().to_string(),
+            _ => self.editor.front_input.read(cx).value().to_string(),
+        };
+        let preview_block = if !preview_raw.trim().is_empty() {
+            let rendered: AnyElement = if card_type == "formula" {
+                typst_math_view(&preview_raw, 17.0, 560.0, "#00FF41")
+            } else {
+                crate::components::rich_text_block(&preview_raw, 13.5, c(TEXT_PRIMARY))
+            };
+            Some(
+                div()
+                    .w_full()
+                    .p(px(10.0))
+                    .rounded(px(7.0))
+                    .bg(c(BG_BUTTON_DARK))
+                    .border_1()
+                    .border_color(c(BORDER_ACCENT))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .text_size(px(9.5))
+                            .font_family(FONT_MONO)
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(c(ACCENT))
+                            .child("LIVE EQUATION PREVIEW"),
+                    )
+                    .child(rendered),
+            )
+        } else {
+            None
+        };
+
         div()
             .w_full()
-            .p(px(10.0))
-            .rounded(px(8.0))
+            .p(px(12.0))
+            .rounded(px(9.0))
             .bg(c(BG_SURFACE_ALT))
             .border_1()
             .border_color(c(BORDER_DEFAULT))
             .flex()
             .flex_col()
-            .gap(px(8.0))
+            .gap(px(9.0))
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
+                    .gap(px(8.0))
                     .child(
                         div()
                             .flex()
@@ -1262,16 +1535,12 @@ impl EcEngineApp {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(ACCENT))
                             .child(icon("sigma", 13.0, c(ACCENT)))
-                            .child("Math Palette (25 symbols)"),
+                            .child("Equation Editor"),
                     )
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(c(TEXT_MUTED))
-                            .child("Click symbol to insert LaTeX"),
-                    ),
+                    .child(tab_bar),
             )
             .child(pills)
+            .when_some(preview_block, |d, p| d.child(p))
     }
 
     fn render_formatting_guide_modal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1755,6 +2024,7 @@ impl EcEngineApp {
                                                 .child(
                                                     div()
                                                         .flex_1()
+                                                        .min_w_0()
                                                         .text_xs()
                                                         .font_family(FONT_MONO)
                                                         .text_color(c(TEXT_PRIMARY))
@@ -2574,10 +2844,12 @@ impl EcEngineApp {
         let mut subject_pills = div().w_full().flex().items_center().gap(px(5.0));
         for code in ["MATH", "GEAS", "ELECS", "EST"] {
             let active = self.editor.subject == code;
+            let display_label = self.config.subject_label(code);
             let owned = code.to_string();
             subject_pills = subject_pills.child(div().flex_1().child(subject_filter_pill(
                 format!("ed-subj-{code}"),
                 code,
+                display_label,
                 active,
                 cx.listener(move |this, _, _, cx| {
                     this.editor.subject = owned.clone();
@@ -2820,6 +3092,16 @@ impl EcEngineApp {
             );
         }
 
+        let total_draft_cards = self.editor.cards.len();
+        let tos_mapped_cards = self
+            .editor
+            .cards
+            .iter()
+            .filter(|c_item| {
+                c_item.tos_topic_id.is_some() || self.editor.default_tos_topic_id.is_some()
+            })
+            .count();
+
         let left_metadata = div()
             .w(px(344.0))
             .h_full()
@@ -2829,14 +3111,12 @@ impl EcEngineApp {
             .bg(c(BG_SIDEBAR))
             .overflow_y_scrollbar()
             .p(px(18.0))
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
             .child(
                 div()
                     .w_full()
-                    .p(px(18.0))
-                    .rounded(px(12.0))
-                    .bg(c(BG_SURFACE_ALT))
-                    .border_1()
-                    .border_color(c(BORDER_DEFAULT))
                     .flex()
                     .flex_col()
                     .gap(px(14.0))
@@ -2984,6 +3264,82 @@ impl EcEngineApp {
                                             }
                                         }),
                                     )),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .mt(px(4.0))
+                    .p(px(12.0))
+                    .rounded(px(10.0))
+                    .bg(c(BG_SURFACE_ALT))
+                    .border_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .font_family(FONT_MONO)
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(c(TEXT_MUTED))
+                            .child("DECK SUMMARY"),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .grid()
+                            .grid_cols(2)
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .p(px(8.0))
+                                    .rounded(px(7.0))
+                                    .bg(c(BG_BUTTON_DARK))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(9.5))
+                                            .font_family(FONT_MONO)
+                                            .text_color(c(TEXT_MUTED))
+                                            .child("CARDS"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .font_family(FONT_MONO)
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(c(ACCENT))
+                                            .child(format!("{total_draft_cards}")),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .p(px(8.0))
+                                    .rounded(px(7.0))
+                                    .bg(c(BG_BUTTON_DARK))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(9.5))
+                                            .font_family(FONT_MONO)
+                                            .text_color(c(TEXT_MUTED))
+                                            .child("TOS MAPPED"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .font_family(FONT_MONO)
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(c(TEXT_PRIMARY))
+                                            .child(format!("{tos_mapped_cards}/{total_draft_cards}")),
+                                    ),
                             ),
                     ),
             );

@@ -184,6 +184,7 @@ pub struct ScoreDelta {
     pub elo_delta: f64,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn score_gauntlet_answer(
     outcome: GauntletOutcome,
     time_ms: i64,

@@ -427,6 +427,7 @@ pub struct GetQuestionsInput {
     pub scope: Option<String>,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn sample_questions(
     conn: &Connection,
     subject: &str,

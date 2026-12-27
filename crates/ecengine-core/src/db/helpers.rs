@@ -149,6 +149,8 @@ pub struct ImportedTopicRow {
     pub tags: Option<String>,
     pub order_index: Option<i64>,
     pub is_favorite: Option<serde_json::Value>,
+    #[serde(default)]
+    pub default_tos_topic_id: Option<String>,
 }
 
 fn json_truthy(val: Option<&serde_json::Value>) -> i32 {
@@ -167,8 +169,8 @@ pub fn upsert_imported_topic(
 ) -> Result<()> {
     let now_sec = chrono::Utc::now().timestamp() as f64;
     conn.execute(
-        "INSERT OR REPLACE INTO topics (id, name, subject, created_at, description, folder_name, folder_id, tags, order_index, is_favorite)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT OR REPLACE INTO topics (id, name, subject, created_at, description, folder_name, folder_id, tags, order_index, is_favorite, default_tos_topic_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         params![
             t.id,
             t.name,
@@ -180,6 +182,7 @@ pub fn upsert_imported_topic(
             t.tags.as_deref().unwrap_or("[]"),
             t.order_index,
             json_truthy(t.is_favorite.as_ref()),
+            t.default_tos_topic_id.as_deref(),
         ],
     )?;
     Ok(())

@@ -2,9 +2,9 @@ use crate::error::{CoreError, Result};
 use crate::gauntlet::clear_gauntlet_data;
 use crate::mcq_serializer::serialize_mcq_card;
 use rusqlite::{backup::Backup, params, Connection};
-use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
+use tempfile::NamedTempFile;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
@@ -62,22 +62,25 @@ pub fn backup_sqlite_connection(conn: &Connection, dest_path: &Path) -> Result<(
     Ok(())
 }
 
-fn create_timestamped_backup(active_db_path: Option<&Path>) {
-    let Some(src) = active_db_path else { return };
+fn create_timestamped_backup(conn: &Connection, active_db_path: Option<&Path>) -> Result<()> {
+    let Some(src) = active_db_path else {
+        return Ok(());
+    };
     if !src.exists() {
-        return;
+        return Ok(());
     }
     if let Some(parent) = src.parent() {
         let ts = chrono::Utc::now()
             .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
             .replace([':', '.'], "-");
         let dest = parent.join(format!("ecengine_backup_{ts}.sqlite"));
-        let _ = std::fs::copy(src, dest);
+        backup_sqlite_connection(conn, &dest)?;
     }
+    Ok(())
 }
 
 pub fn reset_progress(conn: &mut Connection, active_db_path: Option<&Path>) -> Result<()> {
-    create_timestamped_backup(active_db_path);
+    create_timestamped_backup(conn, active_db_path)?;
     let tx = conn.transaction()?;
     tx.execute("DELETE FROM progress", [])?;
     tx.execute("DELETE FROM study_activity", [])?;
@@ -88,11 +91,12 @@ pub fn reset_progress(conn: &mut Connection, active_db_path: Option<&Path>) -> R
 }
 
 pub fn clear_all_data(conn: &mut Connection, active_db_path: Option<&Path>) -> Result<()> {
-    create_timestamped_backup(active_db_path);
+    create_timestamped_backup(conn, active_db_path)?;
     let tx = conn.transaction()?;
     tx.execute("DELETE FROM progress", [])?;
     tx.execute("DELETE FROM study_activity", [])?;
     tx.execute("DELETE FROM exam_sessions", [])?;
+    tx.execute("DELETE FROM attempt_log", [])?;
     tx.execute("DELETE FROM cards", [])?;
     tx.execute("DELETE FROM topics", [])?;
     clear_gauntlet_data(&tx)?;
@@ -114,8 +118,8 @@ pub fn export_database_and_images(
 
     backup_sqlite_connection(conn, &dest_db)?;
 
-    let zip_file = std::fs::File::create(&dest_zip)?;
-    let mut zip = ZipWriter::new(zip_file);
+    let tmp_zip = NamedTempFile::new_in(target_folder)?;
+    let mut zip = ZipWriter::new(tmp_zip);
 
     if images_dir.is_dir() {
         for entry in std::fs::read_dir(images_dir)? {
@@ -138,11 +142,14 @@ pub fn export_database_and_images(
             };
             let options = SimpleFileOptions::default().compression_method(method);
             zip.start_file(&name, options)?;
-            let bytes = std::fs::read(&path)?;
-            zip.write_all(&bytes)?;
+            let mut src_file = std::fs::File::open(&path)?;
+            std::io::copy(&mut src_file, &mut zip)?;
         }
     }
 
-    zip.finish()?;
+    let tmp_zip = zip.finish()?;
+    tmp_zip
+        .persist(&dest_zip)
+        .map_err(|e| CoreError::Io(e.error))?;
     Ok(())
 }

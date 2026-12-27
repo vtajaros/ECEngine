@@ -36,11 +36,11 @@ use crate::components::{
 use crate::folder_panel::{deck_matches_folder, DragDeck};
 use crate::models::{DeckItem, ParsedMcq};
 use crate::theme::{
-    accent_glow_shadow, c, card_shadows, mcq_correct_glow_shadow, mcq_wrong_glow_shadow, ACCENT,
+    accent_glow_shadow, c, card_shadows, font_display, mcq_correct_glow_shadow,
+    mcq_wrong_glow_shadow, ACCENT,
     ACCENT_TINT, BG_BUTTON_DARK, BG_SIDEBAR, BG_SURFACE, BG_SURFACE_ALT, BORDER_ACCENT,
     BORDER_DEFAULT, BORDER_STRONG, BORDER_SUBTLE, DANGER, DANGER_BORDER, DANGER_TINT, FONT_MONO,
-    INFO, MCQ_CORRECT_BG, MCQ_WRONG_BG, TEXT_MUTED, TEXT_ON_LIGHT, TEXT_PRIMARY, TEXT_SECONDARY,
-    WARN,
+    MCQ_CORRECT_BG, MCQ_WRONG_BG, TEXT_MUTED, TEXT_ON_LIGHT, TEXT_PRIMARY, TEXT_SECONDARY, WARN,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +81,7 @@ impl Default for LearnModalSettings {
 }
 
 #[derive(Debug, Clone)]
+#[derive(Default)]
 pub struct TestModalSettings {
     pub instant_checking: bool,
     pub shuffle_questions: bool,
@@ -90,18 +91,6 @@ pub struct TestModalSettings {
     pub item_count: Option<usize>, // None = All
 }
 
-impl Default for TestModalSettings {
-    fn default() -> Self {
-        Self {
-            instant_checking: false,
-            shuffle_questions: false,
-            shuffle_choices: false,
-            bookmarked_only: false,
-            random_sample: false,
-            item_count: None,
-        }
-    }
-}
 
 #[derive(Debug, Clone)]
 pub struct LearnCardStat {
@@ -114,6 +103,7 @@ pub struct LearnCardStat {
 pub enum LearnViewState {
     Question,
     Feedback,
+    RetryIntro,
     RoundComplete,
 }
 
@@ -126,6 +116,7 @@ pub struct LearnSession {
     pub partition_index: usize,
     pub active_queue: Vec<ParsedMcq>,
     pub queue_index: usize,
+    pub in_retry_pass: bool,
     pub choice_order: Vec<usize>,
     pub shuffle_choices: bool,
     pub tts_enabled: bool,
@@ -139,6 +130,7 @@ pub struct LearnSession {
     pub card_started_at: Instant,
     pub ai_text: Option<String>,
     pub ai_loading: bool,
+    pub confirm_exit_open: bool,
     pub review_ai_idx: Option<usize>,
     pub review_ai_text: Option<String>,
     pub review_ai_loading: bool,
@@ -156,6 +148,10 @@ pub struct TestSession {
     pub answers: HashMap<usize, usize>, // card_idx -> display_choice_idx
     pub instant_checking: bool,
     pub submitted: bool,
+    pub review_mode: bool,
+    pub confirm_submit_open: bool,
+    pub confirm_exit_open: bool,
+    pub elapsed_secs_final: Option<u64>,
     pub started_at: Instant,
     pub nav_rail_open: bool,
     pub active_nav_idx: usize,
@@ -445,6 +441,7 @@ impl EcEngineApp {
             partition_index: 0,
             active_queue,
             queue_index: 0,
+            in_retry_pass: false,
             choice_order,
             shuffle_choices: settings.shuffle_choices,
             tts_enabled: settings.tts_enabled,
@@ -458,6 +455,7 @@ impl EcEngineApp {
             card_started_at: Instant::now(),
             ai_text: None,
             ai_loading: false,
+            confirm_exit_open: false,
             review_ai_idx: None,
             review_ai_text: None,
             review_ai_loading: false,
@@ -470,6 +468,61 @@ impl EcEngineApp {
                 self.speak_text(q, cx);
             }
         }
+        cx.notify();
+    }
+
+    /// Launches Learn Mode directly on a supplied list of MCQ cards (used by Test Mode
+    /// "Retry Wrong Items" and Gauntlet Summary "Learn Missed" / "Learn All").
+    pub fn looksfam_start_learn_cards(
+        &mut self,
+        deck_id: String,
+        deck_name: String,
+        cards: Vec<ParsedMcq>,
+        shuffle_choices: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if cards.is_empty() {
+            self.set_toast("No questions available to study.", true, cx);
+            return;
+        }
+        let partitions = partition_cards(&cards, 5, 3);
+        let active_queue = partitions.first().cloned().unwrap_or_default();
+        let first_choice_len = active_queue.first().map(|c| c.choices.len()).unwrap_or(0);
+        let choice_order = make_choice_order(first_choice_len, shuffle_choices);
+        self.nav = NavTab::LooksFam;
+        self.looksfam.learn_modal_deck = None;
+        self.looksfam.test_modal_deck = None;
+        self.looksfam.bookmark_modal = None;
+        self.looksfam.mode = LooksFamMode::Learn(LearnSession {
+            deck_id,
+            deck_name,
+            all_cards: cards,
+            partitions,
+            partition_index: 0,
+            active_queue,
+            queue_index: 0,
+            in_retry_pass: false,
+            choice_order,
+            shuffle_choices,
+            tts_enabled: false,
+            view_state: LearnViewState::Question,
+            selected: None,
+            used_idk: false,
+            last_correct: false,
+            partition_wrong_ids: HashSet::new(),
+            partition_correct_ids: HashSet::new(),
+            card_stats: HashMap::new(),
+            card_started_at: Instant::now(),
+            ai_text: None,
+            ai_loading: false,
+            confirm_exit_open: false,
+            review_ai_idx: None,
+            review_ai_text: None,
+            review_ai_loading: false,
+            slide_nonce: 1,
+            slide_dir: 0,
+            answer_anim_nonce: 0,
+        });
         cx.notify();
     }
 
@@ -535,6 +588,10 @@ impl EcEngineApp {
             answers: HashMap::new(),
             instant_checking: settings.instant_checking,
             submitted: false,
+            review_mode: false,
+            confirm_submit_open: false,
+            confirm_exit_open: false,
+            elapsed_secs_final: None,
             started_at: Instant::now(),
             nav_rail_open: true,
             active_nav_idx: 0,
@@ -543,6 +600,27 @@ impl EcEngineApp {
             review_ai_text: None,
             review_ai_loading: false,
         });
+        // Lightweight 1-second timer tick for the live Test Mode elapsed clock
+        cx.spawn(async move |entity, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(1))
+                    .await;
+                let keep_going = entity
+                    .update(cx, |app, cx| match &app.looksfam.mode {
+                        LooksFamMode::Test(s) if !s.submitted => {
+                            cx.notify();
+                            true
+                        }
+                        _ => false,
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
         cx.notify();
     }
 
@@ -596,8 +674,6 @@ impl EcEngineApp {
                 sess.partition_wrong_ids.remove(&card.id);
             } else {
                 sess.partition_wrong_ids.insert(card.id.clone());
-                // Re-queue wrong / IDK item at end of current round!
-                sess.active_queue.push(card.clone());
             }
 
             is_correct_hit = Some(is_correct);
@@ -656,6 +732,13 @@ impl EcEngineApp {
                         speak_next = Some(format_rich_text(&card.question));
                     }
                 }
+            } else if !sess.partition_wrong_ids.is_empty() {
+                sess.view_state = LearnViewState::RetryIntro;
+                sess.selected = None;
+                sess.used_idk = false;
+                sess.ai_text = None;
+                sess.ai_loading = false;
+                sound_cue = Some(SoundCue::Tick);
             } else {
                 sess.view_state = LearnViewState::RoundComplete;
                 sess.review_ai_idx = None;
@@ -709,6 +792,50 @@ impl EcEngineApp {
         cx.notify();
     }
 
+    pub fn looksfam_learn_start_retry(&mut self, cx: &mut Context<Self>) {
+        self.services.tts.kill_all();
+        let mut speak_next = None;
+
+        if let LooksFamMode::Learn(ref mut sess) = self.looksfam.mode {
+            let retry_cards: Vec<ParsedMcq> = sess
+                .partitions
+                .get(sess.partition_index)
+                .map(|part| {
+                    part.iter()
+                        .filter(|c| sess.partition_wrong_ids.contains(&c.id))
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            if retry_cards.is_empty() {
+                sess.view_state = LearnViewState::RoundComplete;
+            } else {
+                sess.active_queue = retry_cards;
+                sess.queue_index = 0;
+                sess.in_retry_pass = true;
+                sess.view_state = LearnViewState::Question;
+                sess.selected = None;
+                sess.used_idk = false;
+                sess.ai_text = None;
+                sess.ai_loading = false;
+                sess.card_started_at = Instant::now();
+                sess.slide_nonce += 1;
+                sess.slide_dir = 1;
+                if let Some(card) = sess.active_queue.first() {
+                    sess.choice_order =
+                        make_choice_order(card.choices.len(), sess.shuffle_choices);
+                    if sess.tts_enabled {
+                        speak_next = Some(format_rich_text(&card.question));
+                    }
+                }
+            }
+        }
+        if let Some(q) = speak_next {
+            self.speak_text(q, cx);
+        }
+        cx.notify();
+    }
+
     pub fn looksfam_learn_continue_round(&mut self, restart_current: bool, cx: &mut Context<Self>) {
         self.services.tts.kill_all();
         let mut speak_next = None;
@@ -732,6 +859,7 @@ impl EcEngineApp {
                 .cloned()
                 .unwrap_or_default();
             sess.queue_index = 0;
+            sess.in_retry_pass = false;
             sess.view_state = LearnViewState::Question;
             sess.selected = None;
             sess.used_idk = false;
@@ -916,6 +1044,9 @@ impl EcEngineApp {
                 return;
             }
             sess.submitted = true;
+            sess.confirm_submit_open = false;
+            sess.review_mode = false;
+            sess.elapsed_secs_final = Some(sess.started_at.elapsed().as_secs());
             let mut correct = 0i64;
             for (i, card) in sess.cards.iter().enumerate() {
                 if let Some(&disp_picked) = sess.answers.get(&i) {
@@ -968,10 +1099,10 @@ impl EcEngineApp {
     }
 
     pub fn looksfam_handle_key(&mut self, key: &str, cx: &mut Context<Self>) {
-        if key == "escape" {
-            if self.looksfam.learn_modal_deck.is_some()
+        if key == "escape"
+            && (self.looksfam.learn_modal_deck.is_some()
                 || self.looksfam.test_modal_deck.is_some()
-                || self.looksfam.bookmark_modal.is_some()
+                || self.looksfam.bookmark_modal.is_some())
             {
                 self.looksfam.learn_modal_deck = None;
                 self.looksfam.test_modal_deck = None;
@@ -979,53 +1110,87 @@ impl EcEngineApp {
                 cx.notify();
                 return;
             }
-        }
         match &self.looksfam.mode {
             LooksFamMode::Browser => {}
-            LooksFamMode::Learn(sess) => match sess.view_state {
-                LearnViewState::Question => match key {
-                    "1" | "a" => self.looksfam_submit_learn(Some(0), cx),
-                    "2" | "b" => self.looksfam_submit_learn(Some(1), cx),
-                    "3" | "c" => self.looksfam_submit_learn(Some(2), cx),
-                    "4" | "d" => self.looksfam_submit_learn(Some(3), cx),
-                    "escape" => {
-                        self.services.tts.kill_all();
-                        self.looksfam.mode = LooksFamMode::Browser;
-                        self.reload_library();
-                        cx.notify();
-                    }
-                    _ => {}
-                },
-                LearnViewState::Feedback => match key {
-                    "space" | "enter" | "right" => self.looksfam_learn_next(cx),
-                    "e" => self.looksfam_request_ai(cx),
-                    "b" => {
-                        if let Some(card) = sess.active_queue.get(sess.queue_index).cloned() {
-                            self.toggle_bookmark(&card.id, cx);
+            LooksFamMode::Learn(sess) => {
+                if sess.confirm_exit_open {
+                    if key == "escape" {
+                        if let LooksFamMode::Learn(ref mut s) = self.looksfam.mode {
+                            s.confirm_exit_open = false;
                         }
-                    }
-                    "escape" => {
-                        self.services.tts.kill_all();
-                        self.looksfam.mode = LooksFamMode::Browser;
-                        self.reload_library();
                         cx.notify();
                     }
-                    _ => {}
-                },
-                LearnViewState::RoundComplete => match key {
-                    "space" | "enter" => self.looksfam_learn_continue_round(false, cx),
-                    "escape" => {
-                        self.looksfam.mode = LooksFamMode::Browser;
-                        self.reload_library();
-                        cx.notify();
-                    }
-                    _ => {}
-                },
-            },
+                    return;
+                }
+                match sess.view_state {
+                    LearnViewState::Question => match key {
+                        "1" | "a" => self.looksfam_submit_learn(Some(0), cx),
+                        "2" | "b" => self.looksfam_submit_learn(Some(1), cx),
+                        "3" | "c" => self.looksfam_submit_learn(Some(2), cx),
+                        "4" | "d" => self.looksfam_submit_learn(Some(3), cx),
+                        "escape" => {
+                            if let LooksFamMode::Learn(ref mut s) = self.looksfam.mode {
+                                s.confirm_exit_open = true;
+                            }
+                            cx.notify();
+                        }
+                        _ => {}
+                    },
+                    LearnViewState::RetryIntro => match key {
+                        "space" | "enter" | "right" => self.looksfam_learn_start_retry(cx),
+                        "escape" => {
+                            if let LooksFamMode::Learn(ref mut s) = self.looksfam.mode {
+                                s.confirm_exit_open = true;
+                            }
+                            cx.notify();
+                        }
+                        _ => {}
+                    },
+                    LearnViewState::Feedback => match key {
+                        "space" | "enter" | "right" => self.looksfam_learn_next(cx),
+                        "e" => self.looksfam_request_ai(cx),
+                        "b" => {
+                            if let Some(card) = sess.active_queue.get(sess.queue_index).cloned() {
+                                self.toggle_bookmark(&card.id, cx);
+                            }
+                        }
+                        "escape" => {
+                            if let LooksFamMode::Learn(ref mut s) = self.looksfam.mode {
+                                s.confirm_exit_open = true;
+                            }
+                            cx.notify();
+                        }
+                        _ => {}
+                    },
+                    LearnViewState::RoundComplete => match key {
+                        "space" | "enter" => self.looksfam_learn_continue_round(false, cx),
+                        "escape" => {
+                            self.looksfam.mode = LooksFamMode::Browser;
+                            self.reload_library();
+                            cx.notify();
+                        }
+                        _ => {}
+                    },
+                }
+            }
             LooksFamMode::Test(sess) => {
+                if sess.confirm_exit_open {
+                    if key == "escape" {
+                        if let LooksFamMode::Test(ref mut s) = self.looksfam.mode {
+                            s.confirm_exit_open = false;
+                        }
+                        cx.notify();
+                    }
+                    return;
+                }
                 if key == "escape" {
-                    self.looksfam.mode = LooksFamMode::Browser;
-                    cx.notify();
+                    if sess.submitted {
+                        self.looksfam.mode = LooksFamMode::Browser;
+                        cx.notify();
+                    } else if let LooksFamMode::Test(ref mut s) = self.looksfam.mode {
+                        s.confirm_exit_open = true;
+                        cx.notify();
+                    }
                 } else if !sess.submitted {
                     let cur = sess.active_nav_idx;
                     match key {
@@ -1974,10 +2139,16 @@ impl EcEngineApp {
                 "All" => subj_filter.is_none(),
                 other => subj_filter.as_deref() == Some(other),
             };
+            let display_label = if code == "All" {
+                "All".to_string()
+            } else {
+                self.config.subject_label(code)
+            };
             let code_owned = code.to_string();
             subject_pills = subject_pills.child(subject_filter_pill(
                 format!("lf-subj-{code}"),
                 code,
+                display_label,
                 is_active,
                 cx.listener(move |this, _, _, cx| {
                     this.looksfam.subject_filter = if code_owned == "All" {
@@ -2396,7 +2567,13 @@ impl EcEngineApp {
                                     this.looksfam.favorites_only = !this.looksfam.favorites_only;
                                     cx.notify();
                                 }),
-                            ))
+                            )),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .justify_center()
                             .child(subject_pills),
                     ),
             );
@@ -3216,8 +3393,10 @@ impl EcEngineApp {
                                         Some("play"),
                                         BtnVariant::SolidAccent,
                                         cx.listener(move |this, _, _, cx| {
-                                            let mut cfg = LearnModalSettings::default();
-                                            cfg.bookmarked_only = true;
+                                            let cfg = LearnModalSettings {
+                                                bookmarked_only: true,
+                                                ..LearnModalSettings::default()
+                                            };
                                             this.looksfam_start_learn_with_settings(
                                                 &deck_id,
                                                 deck_name.clone(),
@@ -3239,7 +3418,177 @@ impl EcEngineApp {
             _ => return div().into_any_element(),
         };
 
-        // Round Complete review screen (exact Electron LearnMode.tsx partition-complete!)
+        // Retry Interstitial screen between initial pass and retry pass
+        if sess.view_state == LearnViewState::RetryIntro {
+            let missed_cards: Vec<ParsedMcq> = sess
+                .partitions
+                .get(sess.partition_index)
+                .map(|part| {
+                    part.iter()
+                        .filter(|c| sess.partition_wrong_ids.contains(&c.id))
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            let missed_count = missed_cards.len();
+            let mut preview = div().flex().flex_col().gap(px(6.0)).w_full();
+            for (idx, c_item) in missed_cards.iter().take(4).enumerate() {
+                let overall_q = sess
+                    .all_cards
+                    .iter()
+                    .position(|x| x.id == c_item.id)
+                    .map(|p| p + 1)
+                    .unwrap_or(idx + 1);
+                preview = preview.child(
+                    div()
+                        .w_full()
+                        .px(px(12.0))
+                        .py(px(8.0))
+                        .rounded(px(7.0))
+                        .bg(c(BG_BUTTON_DARK))
+                        .border_1()
+                        .border_color(c(BORDER_SUBTLE))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_family(FONT_MONO)
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(c(WARN))
+                                .child(format!("Q{overall_q}")),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(c(TEXT_SECONDARY))
+                                .child(format_rich_text(&c_item.question)),
+                        ),
+                );
+            }
+            if missed_count > 4 {
+                preview = preview.child(
+                    div()
+                        .text_xs()
+                        .font_family(FONT_MONO)
+                        .text_color(c(TEXT_MUTED))
+                        .child(format!("+{} more missed items", missed_count - 4)),
+                );
+            }
+
+            return div()
+                .size_full()
+                .p(px(28.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(px(620.0))
+                        .p(px(28.0))
+                        .rounded(px(16.0))
+                        .bg(c(BG_SURFACE))
+                        .border_1()
+                        .border_color(c(WARN))
+                        .shadow(card_shadows())
+                        .flex()
+                        .flex_col()
+                        .gap(px(18.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .px(px(9.0))
+                                        .py(px(3.0))
+                                        .rounded(px(5.0))
+                                        .bg(rgba(0xFFB800_22))
+                                        .border_1()
+                                        .border_color(c(WARN))
+                                        .text_size(px(10.5))
+                                        .font_family(FONT_MONO)
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(c(WARN))
+                                        .child(format!(
+                                            "RETRY ROUND · ROUND {}/{}",
+                                            sess.partition_index + 1,
+                                            sess.partitions.len()
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_family(FONT_MONO)
+                                        .text_color(c(TEXT_MUTED))
+                                        .child(sess.deck_name.to_uppercase()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .font_family(font_display())
+                                        .text_xl()
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(c(TEXT_PRIMARY))
+                                        .child(format!(
+                                            "{missed_count} missed {} to master",
+                                            if missed_count == 1 { "item" } else { "items" }
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(c(TEXT_SECONDARY))
+                                        .child("Answer every missed question correctly to complete this round."),
+                                ),
+                        )
+                        .child(preview)
+                        .child(
+                            div()
+                                .pt(px(6.0))
+                                .border_t_1()
+                                .border_color(c(BORDER_SUBTLE))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(lab_button(
+                                    "lr-retry-exit",
+                                    "Exit Learn",
+                                    Some("arrow-left"),
+                                    BtnVariant::Secondary,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.services.tts.kill_all();
+                                        this.looksfam.mode = LooksFamMode::Browser;
+                                        this.reload_library();
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(lab_button(
+                                    "lr-retry-start",
+                                    "Start Retry (Space)",
+                                    Some("arrow-right"),
+                                    BtnVariant::SolidAccent,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.looksfam_learn_start_retry(cx);
+                                    }),
+                                )),
+                        ),
+                )
+                .into_any_element();
+        }
+
+        // Round Complete framed modal screen (exact Electron LearnMode.tsx layout!)
         if sess.view_state == LearnViewState::RoundComplete {
             let round_cards = sess
                 .partitions
@@ -3247,9 +3596,24 @@ impl EcEngineApp {
                 .cloned()
                 .unwrap_or_default();
             let is_last = sess.partition_index + 1 >= sess.partitions.len();
+            let flawless_count = round_cards
+                .iter()
+                .filter(|c_item| {
+                    sess.card_stats
+                        .get(&c_item.id)
+                        .is_some_and(|st| st.was_correct_first_try)
+                })
+                .count();
+            let ai_badge = crate::components::active_ai_badge(&self.services.config);
 
             let mut review_rows = div().flex().flex_col().gap(px(10.0)).w_full();
             for (idx, card) in round_cards.iter().enumerate() {
+                let overall_q = sess
+                    .all_cards
+                    .iter()
+                    .position(|x| x.id == card.id)
+                    .map(|p| p + 1)
+                    .unwrap_or(idx + 1);
                 let stat = sess.card_stats.get(&card.id);
                 let is_bm = self.ui_state.bookmarked_ids.contains(&card.id);
                 let cid_bm = card.id.clone();
@@ -3283,7 +3647,7 @@ impl EcEngineApp {
                                     .font_family(FONT_MONO)
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(c(TEXT_MUTED))
-                                    .child(format!("Q{}", idx + 1)),
+                                    .child(format!("Q{overall_q}")),
                             )
                             .child(
                                 div()
@@ -3381,38 +3745,19 @@ impl EcEngineApp {
                     );
 
                 if ai_open {
-                    item = item.child(accent_left_card(
-                        c(ACCENT),
-                        c(BG_BUTTON_DARK),
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .text_xs()
-                                    .font_family(FONT_MONO)
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(c(ACCENT))
-                                    .child(icon("sparkles", 13.0, c(ACCENT)))
-                                    .child("AI EXPLANATION"),
-                            )
-                            .child(if sess.review_ai_loading {
-                                div()
-                                    .text_xs()
-                                    .text_color(c(TEXT_SECONDARY))
-                                    .child("Analyzing with Groq...")
-                                    .into_any_element()
-                            } else {
-                                rich_text_block(
-                                    sess.review_ai_text.as_deref().unwrap_or(""),
-                                    13.5,
-                                    c(TEXT_PRIMARY),
-                                )
-                            }),
+                    let lr_ai_copy = sess.review_ai_text.clone().unwrap_or_default();
+                    item = item.child(ai_explanation_panel(
+                        format!("lr-ai-panel-{idx}"),
+                        ai_badge.clone(),
+                        sess.review_ai_loading,
+                        sess.review_ai_text.as_deref(),
+                        cx.listener(move |this, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(lr_ai_copy.clone()));
+                            this.set_toast("Copied AI explanation", false, cx);
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            this.switch_nav(NavTab::Settings, cx);
+                        }),
                     ));
                 }
 
@@ -3420,32 +3765,44 @@ impl EcEngineApp {
             }
 
             return div()
-                .flex()
-                .flex_col()
                 .size_full()
+                .p(px(24.0))
+                .flex()
+                .items_center()
+                .justify_center()
                 .child(
                     div()
                         .w_full()
-                        .px(px(28.0))
-                        .py(px(16.0))
-                        .bg(c(BG_SIDEBAR))
-                        .border_b_1()
-                        .border_color(c(BORDER_SUBTLE))
+                        .max_w(px(820.0))
+                        .h(relative(0.86))
+                        .rounded(px(16.0))
+                        .bg(c(BG_SURFACE))
+                        .border_1()
+                        .border_color(c(BORDER_DEFAULT))
+                        .shadow(card_shadows())
+                        .overflow_hidden()
                         .flex()
-                        .items_center()
-                        .justify_between()
+                        .flex_col()
                         .child(
                             div()
+                                .w_full()
+                                .px(px(24.0))
+                                .py(px(16.0))
+                                .bg(c(BG_SURFACE_ALT))
+                                .border_b_1()
+                                .border_color(c(BORDER_SUBTLE))
                                 .flex()
                                 .flex_col()
-                                .gap(px(2.0))
+                                .items_center()
+                                .gap(px(6.0))
                                 .child(
                                     div()
-                                        .text_lg()
+                                        .font_family(font_display())
+                                        .text_xl()
                                         .font_weight(FontWeight::BOLD)
                                         .text_color(c(ACCENT))
                                         .child(if is_last {
-                                            format!("Deck Complete — {}", sess.deck_name.to_uppercase())
+                                            "Set Complete!".to_string()
                                         } else {
                                             format!(
                                                 "Round {} of {} Complete",
@@ -3459,61 +3816,83 @@ impl EcEngineApp {
                                         .text_xs()
                                         .font_family(FONT_MONO)
                                         .text_color(c(TEXT_MUTED))
+                                        .child(sess.deck_name.to_uppercase()),
+                                )
+                                .child(
+                                    div()
+                                        .px(px(12.0))
+                                        .py(px(4.0))
+                                        .rounded_full()
+                                        .bg(c(ACCENT_TINT))
+                                        .border_1()
+                                        .border_color(c(BORDER_ACCENT))
+                                        .text_xs()
+                                        .font_family(FONT_MONO)
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(c(ACCENT))
                                         .child(format!(
-                                            "{} items reviewed in this round",
+                                            "{flawless_count} / {} flawless answers",
                                             round_cards.len()
                                         )),
                                 ),
                         )
                         .child(
                             div()
+                                .id("lr-complete-scroll")
+                                .flex_1()
+                                .w_full()
+                                .overflow_y_scrollbar()
+                                .px(px(24.0))
+                                .py(px(20.0))
+                                .child(review_rows),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .px(px(20.0))
+                                .py(px(12.0))
+                                .bg(c(BG_SURFACE_ALT))
+                                .border_t_1()
+                                .border_color(c(BORDER_SUBTLE))
                                 .flex()
                                 .items_center()
-                                .gap(px(10.0))
+                                .justify_between()
                                 .child(lab_button(
                                     "lr-restart",
                                     "Restart Round",
                                     Some("rotate"),
-                                    BtnVariant::DeckAction,
+                                    BtnVariant::Secondary,
                                     cx.listener(|this, _, _, cx| {
                                         this.looksfam_learn_continue_round(true, cx);
                                     }),
                                 ))
-                                .when(is_last, |this| {
-                                    this.child(lab_button(
-                                        "lr-exit",
-                                        "Exit",
-                                        Some("arrow-left"),
-                                        BtnVariant::Secondary,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.looksfam.mode = LooksFamMode::Browser;
-                                            this.reload_library();
-                                            cx.notify();
-                                        }),
-                                    ))
-                                })
-                                .child(lab_button(
-                                    "lr-continue",
-                                    if is_last { "Study Again" } else { "Continue" },
-                                    Some("arrow-right"),
-                                    BtnVariant::SolidAccent,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.looksfam_learn_continue_round(false, cx);
-                                    }),
-                                )),
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .child(lab_button(
+                                            "lr-exit",
+                                            "Exit",
+                                            Some("arrow-left"),
+                                            BtnVariant::Secondary,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.looksfam.mode = LooksFamMode::Browser;
+                                                this.reload_library();
+                                                cx.notify();
+                                            }),
+                                        ))
+                                        .child(lab_button(
+                                            "lr-continue",
+                                            if is_last { "Study Again" } else { "Continue" },
+                                            Some("arrow-right"),
+                                            BtnVariant::SolidAccent,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.looksfam_learn_continue_round(false, cx);
+                                            }),
+                                        )),
+                                ),
                         ),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .w_full()
-                        .overflow_y_scrollbar()
-                        .px(px(28.0))
-                        .py(px(22.0))
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .child(div().w_full().max_w(px(820.0)).child(review_rows)),
                 )
                 .into_any_element();
         }
@@ -3546,116 +3925,152 @@ impl EcEngineApp {
         let speak_q = format_rich_text(&card.question);
         let copy_ctx_str = build_mcq_context_string(&card, &sess.deck_name);
 
-        // HUD Header
-        let header = div()
+        // Card-aligned HUD directly above the question card (Electron LearnMode.tsx placement)
+        let card_hud = div()
             .w_full()
+            .max_w(px(780.0))
+            .rounded(px(12.0))
+            .bg(c(BG_SURFACE))
+            .border_1()
+            .border_color(if sess.in_retry_pass {
+                c(WARN)
+            } else {
+                c(BORDER_DEFAULT)
+            })
+            .overflow_hidden()
             .flex()
             .flex_col()
             .child(
                 div()
                     .w_full()
-                    .px(px(24.0))
-                    .py(px(13.0))
-                    .bg(c(BG_SIDEBAR))
-                    .border_b_1()
-                    .border_color(c(BORDER_SUBTLE))
+                    .px(px(16.0))
+                    .py(px(11.0))
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
+                    .gap(px(10.0))
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(14.0))
-                            .child(lab_button(
-                                "learn-back",
-                                "Exit Learn",
-                                Some("arrow-left"),
-                                BtnVariant::Secondary,
-                                cx.listener(|this, _, _, cx| {
-                                    this.services.tts.kill_all();
-                                    this.looksfam.mode = LooksFamMode::Browser;
-                                    this.reload_library();
-                                    cx.notify();
-                                }),
-                            ))
+                            .flex_wrap()
+                            .gap(px(8.0))
+                            .min_w_0()
                             .child(
                                 div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(1.0))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(8.0))
-                                            .child(
-                                                div()
-                                                    .text_sm()
-                                                    .font_weight(FontWeight::BOLD)
-                                                    .text_color(c(ACCENT))
-                                                    .child(sess.deck_name.to_uppercase()),
-                                            )
-                                            .when(sess.partitions.len() > 1, |this| {
-                                                this.child(
-                                                    div()
-                                                        .px(px(6.5))
-                                                        .py(px(1.5))
-                                                        .rounded(px(4.0))
-                                                        .bg(c(BG_BUTTON_DARK))
-                                                        .border_1()
-                                                        .border_color(c(BORDER_DEFAULT))
-                                                        .text_size(px(10.0))
-                                                        .font_family(FONT_MONO)
-                                                        .text_color(c(TEXT_MUTED))
-                                                        .child(format!(
-                                                            "Round {}/{}",
-                                                            sess.partition_index + 1,
-                                                            sess.partitions.len()
-                                                        )),
-                                                )
-                                            }),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_family(FONT_MONO)
-                                            .text_color(c(TEXT_MUTED))
-                                            .child(format!(
-                                                "Question {} of {}  ·  {} correct  ·  {} to retry",
-                                                overall_pos,
-                                                total,
-                                                sess.partition_correct_ids.len(),
-                                                sess.partition_wrong_ids.len()
-                                            )),
-                                    ),
-                            ),
+                                    .font_family(font_display())
+                                    .text_xs()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(c(ACCENT))
+                                    .child(sess.deck_name.to_uppercase()),
+                            )
+                            .child(
+                                div()
+                                    .px(px(7.0))
+                                    .py(px(2.0))
+                                    .rounded(px(4.0))
+                                    .bg(c(BG_BUTTON_DARK))
+                                    .border_1()
+                                    .border_color(c(BORDER_SUBTLE))
+                                    .text_size(px(10.0))
+                                    .font_family(FONT_MONO)
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child(format!("Question {overall_pos} of {total}")),
+                            )
+                            .when(sess.partitions.len() > 1, |this| {
+                                this.child(
+                                    div()
+                                        .px(px(7.0))
+                                        .py(px(2.0))
+                                        .rounded(px(4.0))
+                                        .bg(c(BG_BUTTON_DARK))
+                                        .border_1()
+                                        .border_color(c(BORDER_SUBTLE))
+                                        .text_size(px(10.0))
+                                        .font_family(FONT_MONO)
+                                        .text_color(c(TEXT_MUTED))
+                                        .child(format!(
+                                            "Round {}/{}",
+                                            sess.partition_index + 1,
+                                            sess.partitions.len()
+                                        )),
+                                )
+                            })
+                            .when(sess.in_retry_pass, |this| {
+                                this.child(
+                                    div()
+                                        .px(px(7.0))
+                                        .py(px(2.0))
+                                        .rounded(px(4.0))
+                                        .bg(rgba(0xFFB800_22))
+                                        .border_1()
+                                        .border_color(c(WARN))
+                                        .text_size(px(10.0))
+                                        .font_family(FONT_MONO)
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(c(WARN))
+                                        .child("RETRY PASS"),
+                                )
+                            }),
                     )
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(8.0))
+                            .gap(px(10.0))
+                            .flex_shrink_0()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .text_xs()
+                                    .font_family(FONT_MONO)
+                                    .text_color(c(ACCENT))
+                                    .child(div().size(px(6.0)).rounded_full().bg(c(ACCENT)))
+                                    .child(format!("{} correct", sess.partition_correct_ids.len())),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .text_xs()
+                                    .font_family(FONT_MONO)
+                                    .text_color(if sess.partition_wrong_ids.is_empty() {
+                                        c(TEXT_MUTED)
+                                    } else {
+                                        c(DANGER)
+                                    })
+                                    .child(div().size(px(6.0)).rounded_full().bg(
+                                        if sess.partition_wrong_ids.is_empty() {
+                                            c(TEXT_MUTED)
+                                        } else {
+                                            c(DANGER)
+                                        },
+                                    ))
+                                    .child(format!("{} to retry", sess.partition_wrong_ids.len())),
+                            )
                             .child(lab_button(
                                 "learn-tts",
-                                "Read aloud",
+                                "Read",
                                 Some("volume"),
                                 BtnVariant::Secondary,
                                 cx.listener(move |this, _, _, cx| {
                                     this.speak_text(speak_q.clone(), cx);
                                 }),
                             ))
-                            .child(icon_button(
-                                "learn-bookmark",
-                                if is_bookmarked {
-                                    "bookmark-filled"
-                                } else {
-                                    "bookmark"
-                                },
-                                is_bookmarked,
-                                c(ACCENT),
-                                cx.listener(move |this, _, _, cx| {
-                                    this.toggle_bookmark(&card_id_bm, cx);
+                            .child(lab_button(
+                                "learn-back",
+                                "Exit",
+                                Some("arrow-left"),
+                                BtnVariant::Ghost,
+                                cx.listener(|this, _, _, cx| {
+                                    if let LooksFamMode::Learn(ref mut s) = this.looksfam.mode {
+                                        s.confirm_exit_open = true;
+                                        cx.notify();
+                                    }
                                 }),
                             )),
                     ),
@@ -3882,37 +4297,56 @@ impl EcEngineApp {
                             .text_color(c(ACCENT))
                             .child(format!("QUESTION {overall_pos}")),
                     )
-                    .when(is_feedback, |this| {
-                        let ok = sess.last_correct;
-                        this.child(animate_badge_pop(
-                            div()
-                                .px(px(10.0))
-                                .py(px(3.5))
-                                .rounded_full()
-                                .bg(if ok { c(ACCENT_TINT) } else { c(DANGER_TINT) })
-                                .border_1()
-                                .border_color(if ok { c(ACCENT) } else { c(DANGER) })
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .text_xs()
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(if ok { c(ACCENT) } else { c(DANGER) })
-                                .child(icon(
-                                    if ok { "check" } else { "x" },
-                                    13.0,
-                                    if ok { c(ACCENT) } else { c(DANGER) },
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .when(is_feedback, |this| {
+                                let ok = sess.last_correct;
+                                this.child(animate_badge_pop(
+                                    div()
+                                        .px(px(10.0))
+                                        .py(px(3.5))
+                                        .rounded_full()
+                                        .bg(if ok { c(ACCENT_TINT) } else { c(DANGER_TINT) })
+                                        .border_1()
+                                        .border_color(if ok { c(ACCENT) } else { c(DANGER) })
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .text_xs()
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(if ok { c(ACCENT) } else { c(DANGER) })
+                                        .child(icon(
+                                            if ok { "check" } else { "x" },
+                                            13.0,
+                                            if ok { c(ACCENT) } else { c(DANGER) },
+                                        ))
+                                        .child(if ok {
+                                            "Correct"
+                                        } else if sess.used_idk {
+                                            "Skipped (IDK)"
+                                        } else {
+                                            "Incorrect — will retry"
+                                        }),
+                                    ("learn-status-pop", sess.answer_anim_nonce),
                                 ))
-                                .child(if ok {
-                                    "Correct"
-                                } else if sess.used_idk {
-                                    "Skipped (IDK)"
+                            })
+                            .child(icon_button(
+                                "learn-bookmark",
+                                if is_bookmarked {
+                                    "bookmark-filled"
                                 } else {
-                                    "Incorrect — will retry"
+                                    "bookmark"
+                                },
+                                is_bookmarked,
+                                c(ACCENT),
+                                cx.listener(move |this, _, _, cx| {
+                                    this.toggle_bookmark(&card_id_bm, cx);
                                 }),
-                            ("learn-status-pop", sess.answer_anim_nonce),
-                        ))
-                    }),
+                            )),
+                    ),
             )
             .child(
                 div()
@@ -3941,7 +4375,7 @@ impl EcEngineApp {
 
         study_card = study_card.child(choices_block);
 
-        // Solution notes panel — fixed 4px left #00BFFF bar + neutral 3-side border!
+        // Solution notes panel — fixed 4px left neon green bar + neutral 3-side border!
         if is_feedback && (!card.explanation.trim().is_empty() || sol_img.is_some()) {
             let mut inner = div()
                 .flex()
@@ -3952,7 +4386,7 @@ impl EcEngineApp {
                         .text_xs()
                         .font_family(FONT_MONO)
                         .font_weight(FontWeight::BOLD)
-                        .text_color(c(INFO))
+                        .text_color(c(ACCENT))
                         .child("SOLUTION"),
                 );
             if !card.explanation.trim().is_empty() {
@@ -3971,14 +4405,16 @@ impl EcEngineApp {
                     }),
                 ));
             }
-            study_card = study_card.child(accent_left_card(c(INFO), c(BG_BUTTON_DARK), inner));
+            study_card = study_card.child(accent_left_card(c(ACCENT), c(BG_BUTTON_DARK), inner));
         }
 
         // Hybrid AI Explanation panel (ONLY post-answer) — JetBrains Mono + Typst/MiTeX formulas + Copy + Settings shortcut
         if is_feedback && (sess.ai_loading || sess.ai_text.is_some()) {
             let ai_copy = sess.ai_text.clone().unwrap_or_default();
+            let ai_badge = crate::components::active_ai_badge(&self.services.config);
             study_card = study_card.child(ai_explanation_panel(
                 "learn-ai-panel",
+                ai_badge,
                 sess.ai_loading,
                 sess.ai_text.as_deref(),
                 cx.listener(move |this, _, _, cx| {
@@ -4127,11 +4563,13 @@ impl EcEngineApp {
                     .w_full()
                     .min_h_full()
                     .px(px(28.0))
-                    .py(px(28.0))
+                    .py(px(24.0))
                     .flex()
                     .flex_col()
                     .items_center()
                     .justify_center()
+                    .gap(px(14.0))
+                    .child(card_hud)
                     .child(animate_slide_in(
                         study_card,
                         ("learn-card-anim", sess.slide_nonce),
@@ -4139,13 +4577,90 @@ impl EcEngineApp {
                     )),
             );
 
-        div()
+        let mut root = div()
+            .relative()
             .flex()
             .flex_col()
             .size_full()
-            .child(header)
-            .child(stage)
-            .into_any_element()
+            .child(stage);
+
+        if sess.confirm_exit_open {
+            root = root.child(
+                div()
+                    .id("learn-exit-confirm-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .bg(rgba(0x000000_B8))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p(px(24.0))
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(420.0))
+                            .p(px(24.0))
+                            .rounded(px(14.0))
+                            .bg(c(BG_SURFACE))
+                            .border_1()
+                            .border_color(c(BORDER_ACCENT))
+                            .shadow(card_shadows())
+                            .flex()
+                            .flex_col()
+                            .gap(px(14.0))
+                            .child(
+                                div()
+                                    .font_family(font_display())
+                                    .text_lg()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child("Exit Learn Session?"),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child("Your answered items so far are saved, but the current round queue will end."),
+                            )
+                            .child(
+                                div()
+                                    .pt(px(6.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_end()
+                                    .gap(px(8.0))
+                                    .child(lab_button(
+                                        "learn-exit-cancel",
+                                        "Keep Studying",
+                                        None,
+                                        BtnVariant::Secondary,
+                                        cx.listener(|this, _, _, cx| {
+                                            if let LooksFamMode::Learn(ref mut s) =
+                                                this.looksfam.mode
+                                            {
+                                                s.confirm_exit_open = false;
+                                                cx.notify();
+                                            }
+                                        }),
+                                    ))
+                                    .child(lab_button(
+                                        "learn-exit-confirm",
+                                        "Exit Session",
+                                        Some("arrow-left"),
+                                        BtnVariant::Danger,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.services.tts.kill_all();
+                                            this.looksfam.mode = LooksFamMode::Browser;
+                                            this.reload_library();
+                                            cx.notify();
+                                        }),
+                                    )),
+                            ),
+                    ),
+            );
+        }
+
+        root.into_any_element()
     }
 
     fn render_looksfam_test(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -4176,11 +4691,272 @@ impl EcEngineApp {
             } else {
                 0.0
             };
-            let passed = pct >= 70.0;
+            let passed = pct >= 75.0;
+            let elapsed_secs = sess
+                .elapsed_secs_final
+                .unwrap_or_else(|| sess.started_at.elapsed().as_secs());
+            let time_str = format!("{:02}:{:02}", elapsed_secs / 60, elapsed_secs % 60);
             let deck_id = sess.deck_id.clone();
             let deck_name = sess.deck_name.clone();
             let retake_settings = self.looksfam.test_settings.clone();
 
+            let wrong_cards: Vec<ParsedMcq> = sess
+                .cards
+                .iter()
+                .enumerate()
+                .filter(|(i, card)| {
+                    sess.answers
+                        .get(i)
+                        .and_then(|&d| sess.choice_orders.get(*i).and_then(|o| o.get(d)).copied())
+                        != Some(card.answer_index)
+                })
+                .map(|(_, c)| c.clone())
+                .collect();
+            let wrong_count = wrong_cards.len();
+
+            // Stage 1: Electron-style centered Summary Card
+            if !sess.review_mode {
+                let wrong_for_retry = wrong_cards.clone();
+                let retry_deck_id = deck_id.clone();
+                let retry_deck_name = format!("{} (Missed)", deck_name);
+                return div()
+                    .size_full()
+                    .p(px(28.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(660.0))
+                            .p(px(32.0))
+                            .rounded(px(16.0))
+                            .bg(c(BG_SURFACE))
+                            .border_1()
+                            .border_color(if passed { c(BORDER_ACCENT) } else { c(DANGER_BORDER) })
+                            .shadow(card_shadows())
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(20.0))
+                            .child(
+                                div()
+                                    .size(px(56.0))
+                                    .rounded_full()
+                                    .bg(if passed { c(ACCENT_TINT) } else { c(DANGER_TINT) })
+                                    .border_1()
+                                    .border_color(if passed { c(ACCENT) } else { c(DANGER) })
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(icon(
+                                        if passed { "check" } else { "x" },
+                                        26.0,
+                                        if passed { c(ACCENT) } else { c(DANGER) },
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .child(
+                                        div()
+                                            .font_family(font_display())
+                                            .text_2xl()
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(c(TEXT_PRIMARY))
+                                            .child("Test Completed"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_family(FONT_MONO)
+                                            .text_color(c(TEXT_MUTED))
+                                            .child(deck_name.to_uppercase()),
+                                    )
+                                    .child(
+                                        div()
+                                            .mt(px(4.0))
+                                            .px(px(12.0))
+                                            .py(px(3.5))
+                                            .rounded_full()
+                                            .bg(if passed { c(ACCENT_TINT) } else { c(DANGER_TINT) })
+                                            .border_1()
+                                            .border_color(if passed { c(ACCENT) } else { c(DANGER) })
+                                            .text_xs()
+                                            .font_family(FONT_MONO)
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(if passed { c(ACCENT) } else { c(DANGER) })
+                                            .child(if passed {
+                                                "PASSED (≥ 75%)"
+                                            } else {
+                                                "FAILED (< 75%)"
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .grid()
+                                    .grid_cols(3)
+                                    .gap(px(12.0))
+                                    .child(
+                                        div()
+                                            .p(px(14.0))
+                                            .rounded(px(10.0))
+                                            .bg(c(BG_SURFACE_ALT))
+                                            .border_1()
+                                            .border_color(c(BORDER_SUBTLE))
+                                            .flex()
+                                            .flex_col()
+                                            .items_center()
+                                            .gap(px(4.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(10.0))
+                                                    .font_family(FONT_MONO)
+                                                    .text_color(c(TEXT_MUTED))
+                                                    .child("SCORE"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(30.0))
+                                                    .font_family(FONT_MONO)
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(if passed {
+                                                        c(ACCENT)
+                                                    } else {
+                                                        c(DANGER)
+                                                    })
+                                                    .child(format!("{pct:.0}%")),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .p(px(14.0))
+                                            .rounded(px(10.0))
+                                            .bg(c(BG_SURFACE_ALT))
+                                            .border_1()
+                                            .border_color(c(BORDER_SUBTLE))
+                                            .flex()
+                                            .flex_col()
+                                            .items_center()
+                                            .gap(px(4.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(10.0))
+                                                    .font_family(FONT_MONO)
+                                                    .text_color(c(TEXT_MUTED))
+                                                    .child("CORRECT"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(26.0))
+                                                    .font_family(FONT_MONO)
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(c(TEXT_PRIMARY))
+                                                    .child(format!("{correct}/{total}")),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .p(px(14.0))
+                                            .rounded(px(10.0))
+                                            .bg(c(BG_SURFACE_ALT))
+                                            .border_1()
+                                            .border_color(c(BORDER_SUBTLE))
+                                            .flex()
+                                            .flex_col()
+                                            .items_center()
+                                            .gap(px(4.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(10.0))
+                                                    .font_family(FONT_MONO)
+                                                    .text_color(c(TEXT_MUTED))
+                                                    .child("TIME"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(26.0))
+                                                    .font_family(FONT_MONO)
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(c(TEXT_PRIMARY))
+                                                    .child(time_str),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .pt(px(6.0))
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap(px(10.0))
+                                    .when(wrong_count > 0, |this| {
+                                        this.child(lab_button(
+                                            "test-retry-wrong",
+                                            format!("Retry Wrong Items ({wrong_count})"),
+                                            Some("rotate"),
+                                            BtnVariant::SolidAccent,
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.looksfam_start_learn_cards(
+                                                    retry_deck_id.clone(),
+                                                    retry_deck_name.clone(),
+                                                    wrong_for_retry.clone(),
+                                                    true,
+                                                    cx,
+                                                );
+                                            }),
+                                        ))
+                                    })
+                                    .child(lab_button(
+                                        "test-open-review",
+                                        "Review Answers",
+                                        Some("book-open"),
+                                        BtnVariant::Primary,
+                                        cx.listener(|this, _, _, cx| {
+                                            if let LooksFamMode::Test(ref mut s) = this.looksfam.mode
+                                            {
+                                                s.review_mode = true;
+                                                cx.notify();
+                                            }
+                                        }),
+                                    ))
+                                    .child(lab_button(
+                                        "test-retake",
+                                        "Retake Exam",
+                                        Some("rotate"),
+                                        BtnVariant::Secondary,
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.looksfam_start_test_with_settings(
+                                                &deck_id,
+                                                deck_name.clone(),
+                                                retake_settings.clone(),
+                                                cx,
+                                            );
+                                        }),
+                                    ))
+                                    .child(lab_button(
+                                        "test-done",
+                                        "Back to Decks",
+                                        Some("arrow-left"),
+                                        BtnVariant::Ghost,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.looksfam.mode = LooksFamMode::Browser;
+                                            cx.notify();
+                                        }),
+                                    )),
+                            ),
+                    )
+                    .into_any_element();
+            }
+
+            // Stage 2: Full Answer Review (with 4-choice breakdown + solutions + AI Explain)
             let mut review_list = div()
                 .flex()
                 .flex_col()
@@ -4192,17 +4968,45 @@ impl EcEngineApp {
                 let orig_picked = disp_picked
                     .and_then(|d| sess.choice_orders.get(i).and_then(|o| o.get(d)).copied());
                 let is_ok = orig_picked == Some(card.answer_index);
-                let correct_raw = card
-                    .choices
-                    .get(card.answer_index)
-                    .cloned()
-                    .unwrap_or_default();
-                let picked_raw = orig_picked
-                    .and_then(|p| card.choices.get(p).cloned())
-                    .unwrap_or_else(|| "Unanswered".into());
                 let card_for_ai = card.clone();
                 let copy_ctx = build_mcq_context_string(card, &sess.deck_name);
                 let ai_open = sess.review_ai_idx == Some(i);
+
+                let mut choices_review = div().w_full().grid().grid_cols(2).gap(px(8.0));
+                for (c_idx, c_txt) in card.choices.iter().enumerate() {
+                    let is_right = c_idx == card.answer_index;
+                    let is_user_wrong = orig_picked == Some(c_idx) && !is_right;
+                    let (bg, border, fg, hex) = if is_right {
+                        (c(ACCENT_TINT), c(BORDER_ACCENT), c(ACCENT), "#00FF41")
+                    } else if is_user_wrong {
+                        (c(DANGER_TINT), c(DANGER_BORDER), c(DANGER), "#FF4757")
+                    } else {
+                        (c(BG_BUTTON_DARK), c(BORDER_SUBTLE), c(TEXT_SECONDARY), "#A0A8B8")
+                    };
+                    choices_review = choices_review.child(
+                        div()
+                            .px(px(10.0))
+                            .py(px(8.0))
+                            .rounded(px(7.0))
+                            .bg(bg)
+                            .border_1()
+                            .border_color(border)
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_family(FONT_MONO)
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(fg)
+                                    .child(letters.get(c_idx).copied().unwrap_or("?")),
+                            )
+                            .child(div().flex_1().min_w_0().child(math_or_text_view(
+                                c_txt, 13.0, 320.0, fg, hex,
+                            ))),
+                    );
+                }
 
                 let mut item = div()
                     .p(px(18.0))
@@ -4216,7 +5020,7 @@ impl EcEngineApp {
                     })
                     .flex()
                     .flex_col()
-                    .gap(px(8.0))
+                    .gap(px(10.0))
                     .child(
                         div()
                             .flex()
@@ -4227,7 +5031,17 @@ impl EcEngineApp {
                                     .text_xs()
                                     .font_family(FONT_MONO)
                                     .text_color(c(TEXT_MUTED))
-                                    .child(format!("QUESTION {}", i + 1)),
+                                    .child(format!(
+                                        "QUESTION {} · {}",
+                                        i + 1,
+                                        if is_ok {
+                                            "CORRECT"
+                                        } else if orig_picked.is_none() {
+                                            "UNANSWERED"
+                                        } else {
+                                            "INCORRECT"
+                                        }
+                                    )),
                             )
                             .child(icon(
                                 if is_ok { "check" } else { "x" },
@@ -4242,47 +5056,17 @@ impl EcEngineApp {
                             .text_color(c(TEXT_PRIMARY))
                             .child(format_rich_text(&card.question)),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_family(FONT_MONO)
-                                    .text_color(if is_ok { c(ACCENT) } else { c(DANGER) })
-                                    .child("Your answer:"),
-                            )
-                            .child(math_or_text_view(
-                                &picked_raw,
+                    .child(choices_review)
+                    .when(!card.explanation.trim().is_empty(), |this| {
+                        this.child(accent_left_card(
+                            c(ACCENT),
+                            c(BG_BUTTON_DARK),
+                            div().child(rich_text_block(
+                                &card.explanation,
                                 13.0,
-                                560.0,
-                                if is_ok { c(ACCENT) } else { c(DANGER) },
-                                if is_ok { "#00FF41" } else { "#FF3333" },
+                                c(TEXT_SECONDARY),
                             )),
-                    )
-                    .when(!is_ok, |this| {
-                        this.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_family(FONT_MONO)
-                                        .text_color(c(ACCENT))
-                                        .child("Correct:"),
-                                )
-                                .child(math_or_text_view(
-                                    &correct_raw,
-                                    13.0,
-                                    560.0,
-                                    c(ACCENT),
-                                    "#00FF41",
-                                )),
-                        )
+                        ))
                     });
 
                     let tr_ctx_data = ContextPromptData {
@@ -4375,8 +5159,10 @@ impl EcEngineApp {
 
                 if ai_open {
                     let rev_ai_copy = sess.review_ai_text.clone().unwrap_or_default();
+                    let ai_badge = crate::components::active_ai_badge(&self.services.config);
                     item = item.child(ai_explanation_panel(
                         format!("tr-ai-panel-{i}"),
+                        ai_badge,
                         sess.review_ai_loading,
                         sess.review_ai_text.as_deref(),
                         cx.listener(move |this, _, _, cx| {
@@ -4448,6 +5234,20 @@ impl EcEngineApp {
                                         .items_center()
                                         .gap(px(10.0))
                                         .child(lab_button(
+                                            "test-back-summary",
+                                            "Summary",
+                                            Some("arrow-left"),
+                                            BtnVariant::Secondary,
+                                            cx.listener(|this, _, _, cx| {
+                                                if let LooksFamMode::Test(ref mut s) =
+                                                    this.looksfam.mode
+                                                {
+                                                    s.review_mode = false;
+                                                    cx.notify();
+                                                }
+                                            }),
+                                        ))
+                                        .child(lab_button(
                                             "test-retake",
                                             "Retake exam",
                                             Some("rotate"),
@@ -4505,8 +5305,10 @@ impl EcEngineApp {
                                 Some("arrow-left"),
                                 BtnVariant::Secondary,
                                 cx.listener(|this, _, _, cx| {
-                                    this.looksfam.mode = LooksFamMode::Browser;
-                                    cx.notify();
+                                    if let LooksFamMode::Test(ref mut s) = this.looksfam.mode {
+                                        s.confirm_exit_open = true;
+                                        cx.notify();
+                                    }
                                 }),
                             ))
                             .child(
@@ -4558,6 +5360,32 @@ impl EcEngineApp {
                             .flex()
                             .items_center()
                             .gap(px(8.0))
+                            .child({
+                                let elapsed = sess.started_at.elapsed().as_secs();
+                                div()
+                                    .px(px(10.0))
+                                    .py(px(5.0))
+                                    .rounded(px(6.0))
+                                    .bg(c(BG_BUTTON_DARK))
+                                    .border_1()
+                                    .border_color(c(BORDER_DEFAULT))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(icon("clock", 13.0, c(ACCENT)))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_family(FONT_MONO)
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(c(TEXT_PRIMARY))
+                                            .child(format!(
+                                                "{:02}:{:02}",
+                                                elapsed / 60,
+                                                elapsed % 60
+                                            )),
+                                    )
+                            })
                             .child(lab_button(
                                 "test-rail-toggle",
                                 if sess.nav_rail_open {
@@ -4579,7 +5407,12 @@ impl EcEngineApp {
                                 "Submit exam",
                                 Some("check"),
                                 BtnVariant::SolidAccent,
-                                cx.listener(|this, _, _, cx| this.looksfam_test_submit(cx)),
+                                cx.listener(|this, _, _, cx| {
+                                    if let LooksFamMode::Test(ref mut s) = this.looksfam.mode {
+                                        s.confirm_submit_open = true;
+                                        cx.notify();
+                                    }
+                                }),
                             )),
                     ),
             )
@@ -5032,7 +5865,7 @@ impl EcEngineApp {
                         .text_xs()
                         .font_family(FONT_MONO)
                         .font_weight(FontWeight::BOLD)
-                        .text_color(c(INFO))
+                        .text_color(c(ACCENT))
                         .child("SOLUTION"),
                 );
                 if !card.explanation.trim().is_empty() {
@@ -5051,7 +5884,7 @@ impl EcEngineApp {
                         }),
                     ));
                 }
-                q_card = q_card.child(accent_left_card(c(INFO), c(BG_BUTTON_DARK), inner));
+                q_card = q_card.child(accent_left_card(c(ACCENT), c(BG_BUTTON_DARK), inner));
             }
 
             questions_col = questions_col.child(q_card);
@@ -5070,22 +5903,204 @@ impl EcEngineApp {
                     format!("Submit Exam ({answered}/{total} answered)"),
                     Some("check"),
                     BtnVariant::SolidAccent,
-                    cx.listener(|this, _, _, cx| this.looksfam_test_submit(cx)),
+                    cx.listener(|this, _, _, cx| {
+                        if let LooksFamMode::Test(ref mut s) = this.looksfam.mode {
+                            s.confirm_submit_open = true;
+                            cx.notify();
+                        }
+                    }),
                 )),
         );
 
         let mut body = div().flex_1().w_full().overflow_hidden().flex();
         if let Some(rail) = nav_rail {
-            body = body.child(rail);
+            body = body.child(
+                div()
+                    .p(px(12.0))
+                    .h_full()
+                    .flex()
+                    .child(
+                        div()
+                            .h_full()
+                            .rounded(px(12.0))
+                            .border_1()
+                            .border_color(c(BORDER_DEFAULT))
+                            .overflow_hidden()
+                            .flex()
+                            .child(rail),
+                    ),
+            );
         }
         body = body.child(questions_col);
 
-        div()
+        let unanswered = total.saturating_sub(answered);
+        let mut root = div()
+            .relative()
             .flex()
             .flex_col()
             .size_full()
             .child(header)
-            .child(body)
-            .into_any_element()
+            .child(body);
+
+        if sess.confirm_submit_open {
+            root = root.child(
+                div()
+                    .id("test-submit-confirm-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .bg(rgba(0x000000_B8))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p(px(24.0))
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(440.0))
+                            .p(px(24.0))
+                            .rounded(px(14.0))
+                            .bg(c(BG_SURFACE))
+                            .border_1()
+                            .border_color(if unanswered > 0 {
+                                c(WARN)
+                            } else {
+                                c(BORDER_ACCENT)
+                            })
+                            .shadow(card_shadows())
+                            .flex()
+                            .flex_col()
+                            .gap(px(14.0))
+                            .child(
+                                div()
+                                    .font_family(font_display())
+                                    .text_lg()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child("Submit Exam?"),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child(if unanswered > 0 {
+                                        format!(
+                                            "You have answered {answered} of {total} questions ({unanswered} unanswered). Unanswered questions will be marked incorrect."
+                                        )
+                                    } else {
+                                        format!(
+                                            "All {total} questions answered. Ready to grade your exam?"
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .pt(px(6.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_end()
+                                    .gap(px(8.0))
+                                    .child(lab_button(
+                                        "test-confirm-cancel",
+                                        "Keep Working",
+                                        None,
+                                        BtnVariant::Secondary,
+                                        cx.listener(|this, _, _, cx| {
+                                            if let LooksFamMode::Test(ref mut s) =
+                                                this.looksfam.mode
+                                            {
+                                                s.confirm_submit_open = false;
+                                                cx.notify();
+                                            }
+                                        }),
+                                    ))
+                                    .child(lab_button(
+                                        "test-confirm-yes",
+                                        "Submit Now",
+                                        Some("check"),
+                                        BtnVariant::SolidAccent,
+                                        cx.listener(|this, _, _, cx| this.looksfam_test_submit(cx)),
+                                    )),
+                            ),
+                    ),
+            );
+        }
+
+        if sess.confirm_exit_open {
+            root = root.child(
+                div()
+                    .id("test-exit-confirm-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .bg(rgba(0x000000_B8))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p(px(24.0))
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(420.0))
+                            .p(px(24.0))
+                            .rounded(px(14.0))
+                            .bg(c(BG_SURFACE))
+                            .border_1()
+                            .border_color(c(DANGER_BORDER))
+                            .shadow(card_shadows())
+                            .flex()
+                            .flex_col()
+                            .gap(px(14.0))
+                            .child(
+                                div()
+                                    .font_family(font_display())
+                                    .text_lg()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child("Exit Test Session?"),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child(format!(
+                                        "You have answered {answered} of {total} questions. Leaving now discards this unsubmitted test."
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .pt(px(6.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_end()
+                                    .gap(px(8.0))
+                                    .child(lab_button(
+                                        "test-exit-cancel",
+                                        "Keep Working",
+                                        None,
+                                        BtnVariant::Secondary,
+                                        cx.listener(|this, _, _, cx| {
+                                            if let LooksFamMode::Test(ref mut s) =
+                                                this.looksfam.mode
+                                            {
+                                                s.confirm_exit_open = false;
+                                                cx.notify();
+                                            }
+                                        }),
+                                    ))
+                                    .child(lab_button(
+                                        "test-exit-confirm",
+                                        "Exit Test",
+                                        Some("arrow-left"),
+                                        BtnVariant::Danger,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.looksfam.mode = LooksFamMode::Browser;
+                                            cx.notify();
+                                        }),
+                                    )),
+                            ),
+                    ),
+            );
+        }
+
+        root.into_any_element()
     }
 }

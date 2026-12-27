@@ -15,7 +15,7 @@ fn decode_chromium_string(bytes: &[u8]) -> Option<String> {
                 return None;
             }
             let units: Vec<u16> = rest
-                .chunks_exact(2)
+                .as_chunks::<2>().0.iter()
                 .map(|c| u16::from_le_bytes([c[0], c[1]]))
                 .collect();
             String::from_utf16(&units).ok()
@@ -80,8 +80,10 @@ pub fn read_electron_local_storage(user_data_dir: &Path) -> Result<HashMap<Strin
         let _ = std::fs::copy(&path, copy_dir.join(&name));
     }
 
-    let mut opts = Options::default();
-    opts.create_if_missing = false;
+    let opts = Options {
+        create_if_missing: false,
+        ..Options::default()
+    };
     let mut db = match DB::open(&copy_dir, opts) {
         Ok(d) => d,
         Err(_) => return Ok(HashMap::new()),

@@ -297,20 +297,32 @@ pub fn run_migrations(conn: &Connection) -> Result<()> {
         conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
 
     for migration in MIGRATIONS.iter().filter(|m| m.version > current_version) {
-        for sql in migration.sqls {
-            if let Err(err) = conn.execute_batch(sql) {
-                let msg = err.to_string();
-                if msg.contains("duplicate column name") {
-                    continue;
+        conn.execute_batch("BEGIN IMMEDIATE")?;
+        let step_res: Result<()> = (|| {
+            for sql in migration.sqls {
+                if let Err(err) = conn.execute_batch(sql) {
+                    let msg = err.to_string();
+                    if msg.contains("duplicate column name") {
+                        continue;
+                    }
+                    return Err(CoreError::Migration {
+                        version: migration.version,
+                        sql: (*sql).to_string(),
+                        message: msg,
+                    });
                 }
-                return Err(CoreError::Migration {
-                    version: migration.version,
-                    sql: (*sql).to_string(),
-                    message: msg,
-                });
+            }
+            conn.pragma_update(None, "user_version", migration.version)?;
+            Ok(())
+        })();
+
+        match step_res {
+            Ok(()) => conn.execute_batch("COMMIT")?,
+            Err(err) => {
+                let _ = conn.execute_batch("ROLLBACK");
+                return Err(err);
             }
         }
-        conn.pragma_update(None, "user_version", migration.version)?;
     }
     Ok(())
 }

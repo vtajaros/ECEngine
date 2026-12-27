@@ -221,8 +221,8 @@ pub fn build_deck_export(
     })
 }
 
-fn card_sig(card_type: &str, data: &str) -> String {
-    format!("{card_type}\0{data}")
+fn card_sig(card_type: &str, data: &str, tos_topic_id: Option<&str>) -> String {
+    format!("{card_type}\0{data}\0{}", tos_topic_id.unwrap_or(""))
 }
 
 fn find_existing_topic(conn: &Connection, id: &str, name: &str) -> Result<Option<String>> {
@@ -256,15 +256,27 @@ pub fn analyze_import(conn: &Connection, payload: &DeckPayload) -> Result<Vec<De
         }
         let existing = find_existing_topic(conn, &t.id, &t.name)?;
         let status = if let Some(ref existing_id) = existing {
-            let mut stmt = conn.prepare("SELECT type, data FROM cards WHERE topic_id = ?")?;
+            let local_default_tos: Option<String> = conn
+                .query_row(
+                    "SELECT default_tos_topic_id FROM topics WHERE id = ?",
+                    params![existing_id],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .flatten();
+            let mut stmt = conn.prepare("SELECT type, data, tos_topic_id FROM cards WHERE topic_id = ?")?;
             let local_sigs: HashSet<String> = stmt
                 .query_map(params![existing_id], |r| {
-                    Ok(card_sig(&r.get::<_, String>(0)?, &r.get::<_, String>(1)?))
+                    let tos: Option<String> = r.get(2)?;
+                    Ok(card_sig(&r.get::<_, String>(0)?, &r.get::<_, String>(1)?, tos.as_deref()))
                 })?
                 .collect::<std::result::Result<HashSet<_>, _>>()?;
-            let incoming_sigs: HashSet<String> =
-                cards.iter().map(|c| card_sig(&c.card_type, &c.data)).collect();
-            if incoming_sigs.len() == local_sigs.len()
+            let incoming_sigs: HashSet<String> = cards
+                .iter()
+                .map(|c| card_sig(&c.card_type, &c.data, c.tos_topic_id.as_deref()))
+                .collect();
+            if local_default_tos == t.default_tos_topic_id
+                && incoming_sigs.len() == local_sigs.len()
                 && incoming_sigs.iter().all(|s| local_sigs.contains(s))
             {
                 ImportStatus::Identical
@@ -327,11 +339,11 @@ pub fn import_decks(
 
     {
         let mut upsert_card = tx.prepare(
-            "INSERT INTO cards (id, topic_id, type, data, difficulty, tags, is_custom, created_at, order_index)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            "INSERT INTO cards (id, topic_id, type, data, difficulty, tags, is_custom, created_at, order_index, tos_topic_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(id) DO UPDATE SET topic_id=excluded.topic_id, type=excluded.type, data=excluded.data,
                difficulty=excluded.difficulty, tags=excluded.tags, is_custom=excluded.is_custom,
-               order_index=excluded.order_index",
+               order_index=excluded.order_index, tos_topic_id=excluded.tos_topic_id",
         )?;
 
         let insert_topic = |conn: &Connection, t: &TransferTopicRow, new_id: String, new_name: String| -> Result<()> {
@@ -356,6 +368,7 @@ pub fn import_decks(
                 tags: t.tags.clone(),
                 order_index: t.order_index,
                 is_favorite: t.is_favorite.clone(),
+                default_tos_topic_id: t.default_tos_topic_id.clone(),
             };
             upsert_imported_topic(conn, &row, target_folder_id.as_deref())
         };
@@ -397,6 +410,7 @@ pub fn import_decks(
                         json_truthy(c.is_custom.as_ref()),
                         c.created_at.unwrap_or(now_sec),
                         c.order_index,
+                        c.tos_topic_id.as_deref(),
                     ])?;
                 }
                 summary.copied += 1;
@@ -417,6 +431,7 @@ pub fn import_decks(
                         json_truthy(c.is_custom.as_ref()),
                         c.created_at.unwrap_or(now_sec),
                         c.order_index,
+                        c.tos_topic_id.as_deref(),
                     ])?;
                 }
                 summary.overwritten += 1;
@@ -435,6 +450,7 @@ pub fn import_decks(
                     json_truthy(c.is_custom.as_ref()),
                     c.created_at.unwrap_or(now_sec),
                     c.order_index,
+                    c.tos_topic_id.as_deref(),
                 ])?;
             }
             summary.imported += 1;

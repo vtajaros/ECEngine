@@ -2,6 +2,7 @@ use crate::error::{CoreError, Result};
 use crate::window_controls::{detect_should_hide_window_controls, WindowControlsEnvResult};
 use directories::BaseDirs;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -10,11 +11,90 @@ use tempfile::NamedTempFile;
 pub const ZOOM_STEPS: [f64; 6] = [0.8, 0.9, 1.0, 1.1, 1.2, 1.3];
 pub const DEFAULT_ZOOM_INDEX: usize = 2;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AiProvider {
+    Groq,
+    Gemini,
+    OpenAi,
+    OpenRouter,
+    Anthropic,
+}
+
+impl AiProvider {
+    pub const ALL: [AiProvider; 5] = [
+        AiProvider::Groq,
+        AiProvider::Gemini,
+        AiProvider::OpenAi,
+        AiProvider::OpenRouter,
+        AiProvider::Anthropic,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AiProvider::Groq => "Groq",
+            AiProvider::Gemini => "Gemini",
+            AiProvider::OpenAi => "OpenAI",
+            AiProvider::OpenRouter => "OpenRouter",
+            AiProvider::Anthropic => "Anthropic",
+        }
+    }
+
+    pub fn default_tutor_model(self) -> &'static str {
+        match self {
+            AiProvider::Groq => "openai/gpt-oss-120b",
+            AiProvider::Gemini => "gemini-3.5-flash-lite",
+            AiProvider::OpenAi => "gpt-4o-mini",
+            AiProvider::OpenRouter => "google/gemini-3.5-flash-lite",
+            AiProvider::Anthropic => "claude-haiku-4-5",
+        }
+    }
+
+    pub fn env_var(self) -> &'static str {
+        match self {
+            AiProvider::Groq => "GROQ_API_KEY",
+            AiProvider::Gemini => "GEMINI_API_KEY",
+            AiProvider::OpenAi => "OPENAI_API_KEY",
+            AiProvider::OpenRouter => "OPENROUTER_API_KEY",
+            AiProvider::Anthropic => "ANTHROPIC_API_KEY",
+        }
+    }
+
+    /// Detects the AI provider from common API key prefixes.
+    /// Order matters: `sk-or-` and `sk-ant-` must be checked before generic `sk-`.
+    pub fn detect_from_key(raw_key: &str) -> Option<Self> {
+        let k = raw_key.trim();
+        if k.starts_with("gsk_") {
+            Some(AiProvider::Groq)
+        } else if k.starts_with("AIza") {
+            Some(AiProvider::Gemini)
+        } else if k.starts_with("sk-or-") {
+            Some(AiProvider::OpenRouter)
+        } else if k.starts_with("sk-ant-") {
+            Some(AiProvider::Anthropic)
+        } else if k.starts_with("sk-") {
+            Some(AiProvider::OpenAi)
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub groq_api_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gemini_api_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub openai_api_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub openrouter_api_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub anthropic_api_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_ai_provider: Option<AiProvider>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exam_date: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -35,12 +115,43 @@ pub struct AppConfig {
     pub window_controls_mode: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_check_updates: Option<bool>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub subject_labels: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disabled_tabs: Vec<String>,
+}
+
+impl AppConfig {
+    /// Returns the user-configured display title for a subject code (`MATH`, `GEAS`,
+    /// `ELECS`, `EST`), falling back to `code` when unset or blank.
+    pub fn subject_label(&self, code: &str) -> String {
+        let key = code.trim().to_ascii_uppercase();
+        if let Some(custom) = self.subject_labels.get(&key) {
+            let trimmed = custom.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+        code.to_string()
+    }
+
+    /// Returns `true` when an optional sidebar tab key is disabled in config.
+    /// `dashboard` and `settings` are always enabled so the user cannot lock themselves out.
+    pub fn is_tab_disabled(&self, tab_key: &str) -> bool {
+        let key = tab_key.trim().to_ascii_lowercase();
+        if key == "dashboard" || key == "settings" {
+            return false;
+        }
+        self.disabled_tabs.iter().any(|t| t.eq_ignore_ascii_case(&key))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsPatch {
-    pub exam_date: Option<String>,
+    /// Double Option distinguishes omitted vs explicit null
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub exam_date: Option<Option<String>>,
     /// Double Option distinguishes omitted vs explicit null
     #[serde(default, deserialize_with = "deserialize_double_option")]
     pub preboard_date: Option<Option<String>>,
@@ -49,6 +160,20 @@ pub struct SettingsPatch {
     pub sidebar_collapsed: Option<bool>,
     pub window_controls_mode: Option<String>,
     pub auto_check_updates: Option<bool>,
+}
+
+/// Validates a `YYYY-MM-DD` calendar date string.
+pub fn is_valid_iso_date(raw: &str) -> bool {
+    chrono::NaiveDate::parse_from_str(raw.trim(), "%Y-%m-%d").is_ok()
+}
+
+/// Single-lock snapshot of AI provider configuration for UI rendering.
+#[derive(Debug, Clone, Default)]
+pub struct AiConfigSummary {
+    pub configured_providers: Vec<AiProvider>,
+    pub active_provider: Option<AiProvider>,
+    pub resolved_tutor: Option<AiProvider>,
+    pub has_gemini: bool,
 }
 
 fn deserialize_double_option<'de, T, D>(deserializer: D) -> std::result::Result<Option<Option<T>>, D::Error>
@@ -100,10 +225,21 @@ impl ConfigStore {
     pub fn new(user_data_dir: PathBuf) -> Self {
         let _ = std::fs::create_dir_all(&user_data_dir);
         let config_path = user_data_dir.join("config.json");
-        let loaded = std::fs::read_to_string(&config_path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<AppConfig>(&raw).ok())
-            .unwrap_or_default();
+        let loaded = match std::fs::read_to_string(&config_path) {
+            Ok(raw) => match serde_json::from_str::<AppConfig>(&raw) {
+                Ok(cfg) => cfg,
+                Err(_) => {
+                    // Preserve corrupt config.json before defaulting so user keys/paths aren't silently lost
+                    let ts = chrono::Utc::now()
+                        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+                        .replace(':', "-");
+                    let backup = user_data_dir.join(format!("config.json.corrupt.{ts}"));
+                    let _ = std::fs::copy(&config_path, &backup);
+                    AppConfig::default()
+                }
+            },
+            Err(_) => AppConfig::default(),
+        };
         let window_controls_env = detect_should_hide_window_controls();
         Self {
             user_data_dir,
@@ -124,6 +260,13 @@ impl ConfigStore {
         std::fs::create_dir_all(&self.user_data_dir)?;
         let json = serde_json::to_string_pretty(cfg)?;
         let mut tmp = NamedTempFile::new_in(&self.user_data_dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = tmp
+                .as_file()
+                .set_permissions(std::fs::Permissions::from_mode(0o600));
+        }
         tmp.write_all(json.as_bytes())?;
         tmp.flush()?;
         tmp.persist(self.config_path())
@@ -150,29 +293,122 @@ impl ConfigStore {
         Ok(clamped)
     }
 
-    pub fn resolve_groq_api_key(&self) -> Option<String> {
+    pub fn resolve_provider_api_key(&self, provider: AiProvider) -> Option<String> {
         let cfg = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(ref k) = cfg.groq_api_key {
+        let stored = match provider {
+            AiProvider::Groq => cfg.groq_api_key.as_deref(),
+            AiProvider::Gemini => cfg.gemini_api_key.as_deref(),
+            AiProvider::OpenAi => cfg.openai_api_key.as_deref(),
+            AiProvider::OpenRouter => cfg.openrouter_api_key.as_deref(),
+            AiProvider::Anthropic => cfg.anthropic_api_key.as_deref(),
+        };
+        if let Some(k) = stored {
             let trimmed = k.trim();
             if !trimmed.is_empty() {
                 return Some(trimmed.to_string());
             }
         }
-        std::env::var("GROQ_API_KEY")
+        std::env::var(provider.env_var())
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
     }
 
-    pub fn set_api_key(&self, key: &str) -> Result<()> {
+    pub fn set_provider_api_key(&self, provider: AiProvider, key: &str) -> Result<()> {
         let trimmed = key.trim();
-        let mut cfg = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        cfg.groq_api_key = if trimmed.is_empty() {
+        let val = if trimmed.is_empty() {
             None
         } else {
             Some(trimmed.to_string())
         };
+        let mut cfg = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        match provider {
+            AiProvider::Groq => cfg.groq_api_key = val,
+            AiProvider::Gemini => cfg.gemini_api_key = val,
+            AiProvider::OpenAi => cfg.openai_api_key = val,
+            AiProvider::OpenRouter => cfg.openrouter_api_key = val,
+            AiProvider::Anthropic => cfg.anthropic_api_key = val,
+        }
         self.write_atomic(&cfg)
+    }
+
+    /// Computes all AI provider UI status in a single lock acquisition.
+    pub fn ai_summary(&self) -> AiConfigSummary {
+        let cfg = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let has_key = |provider: AiProvider| -> bool {
+            let stored = match provider {
+                AiProvider::Groq => cfg.groq_api_key.as_deref(),
+                AiProvider::Gemini => cfg.gemini_api_key.as_deref(),
+                AiProvider::OpenAi => cfg.openai_api_key.as_deref(),
+                AiProvider::OpenRouter => cfg.openrouter_api_key.as_deref(),
+                AiProvider::Anthropic => cfg.anthropic_api_key.as_deref(),
+            };
+            if stored.map(str::trim).is_some_and(|s| !s.is_empty()) {
+                return true;
+            }
+            std::env::var(provider.env_var())
+                .ok()
+                .is_some_and(|s| !s.trim().is_empty())
+        };
+        let configured_providers: Vec<AiProvider> = AiProvider::ALL
+            .into_iter()
+            .filter(|&p| has_key(p))
+            .collect();
+        let active_provider = cfg.active_ai_provider;
+        let resolved_tutor = active_provider
+            .filter(|p| configured_providers.contains(p))
+            .or_else(|| configured_providers.first().copied());
+        let has_gemini = configured_providers.contains(&AiProvider::Gemini);
+        AiConfigSummary {
+            configured_providers,
+            active_provider,
+            resolved_tutor,
+            has_gemini,
+        }
+    }
+
+    pub fn configured_providers(&self) -> Vec<AiProvider> {
+        AiProvider::ALL
+            .into_iter()
+            .filter(|&p| self.resolve_provider_api_key(p).is_some())
+            .collect()
+    }
+
+    pub fn active_ai_provider(&self) -> Option<AiProvider> {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active_ai_provider
+    }
+
+    pub fn set_active_ai_provider(&self, provider: Option<AiProvider>) -> Result<()> {
+        let mut cfg = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        cfg.active_ai_provider = provider;
+        self.write_atomic(&cfg)
+    }
+
+    /// Resolves the active `(AiProvider, api_key)` for Tutor/Explanation/Summary calls.
+    /// Honors explicit `active_ai_provider` if configured, else falls back to Auto priority.
+    pub fn resolve_tutor_provider(&self) -> Option<(AiProvider, String)> {
+        if let Some(pref) = self.active_ai_provider() {
+            if let Some(key) = self.resolve_provider_api_key(pref) {
+                return Some((pref, key));
+            }
+        }
+        for provider in AiProvider::ALL {
+            if let Some(key) = self.resolve_provider_api_key(provider) {
+                return Some((provider, key));
+            }
+        }
+        None
+    }
+
+    pub fn resolve_groq_api_key(&self) -> Option<String> {
+        self.resolve_provider_api_key(AiProvider::Groq)
+    }
+
+    pub fn set_api_key(&self, key: &str) -> Result<()> {
+        self.set_provider_api_key(AiProvider::Groq, key)
     }
 
     pub fn get_public_settings(&self) -> PublicSettings {
@@ -194,9 +430,23 @@ impl ConfigStore {
     }
 
     pub fn update_settings(&self, patch: &SettingsPatch) -> Result<()> {
+        if let Some(Some(ref date)) = patch.exam_date {
+            if !is_valid_iso_date(date) {
+                return Err(CoreError::Validation(format!(
+                    "Invalid exam_date '{date}' — expected YYYY-MM-DD"
+                )));
+            }
+        }
+        if let Some(Some(ref date)) = patch.preboard_date {
+            if !is_valid_iso_date(date) {
+                return Err(CoreError::Validation(format!(
+                    "Invalid preboard_date '{date}' — expected YYYY-MM-DD"
+                )));
+            }
+        }
         let mut cfg = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ref v) = patch.exam_date {
-            cfg.exam_date = Some(v.clone());
+            cfg.exam_date = v.clone();
         }
         if let Some(ref v) = patch.preboard_date {
             cfg.preboard_date = v.clone();
@@ -269,5 +519,36 @@ impl ConfigStore {
         };
         self.write_atomic(&cfg)?;
         Ok(cfg.db_path.clone())
+    }
+
+    /// Replaces custom subject display labels (keys normalized to uppercase; blank values removed).
+    pub fn set_subject_labels(&self, labels: HashMap<String, String>) -> Result<AppConfig> {
+        let mut cleaned = HashMap::new();
+        for (k, v) in labels {
+            let key = k.trim().to_ascii_uppercase();
+            let val = v.trim();
+            if !key.is_empty() && !val.is_empty() && val != key {
+                cleaned.insert(key, val.to_string());
+            }
+        }
+        let mut cfg = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        cfg.subject_labels = cleaned;
+        self.write_atomic(&cfg)?;
+        Ok(cfg.clone())
+    }
+
+    /// Enables or disables an optional sidebar navigation tab (`dashboard` and `settings` cannot be disabled).
+    pub fn set_tab_disabled(&self, tab_key: &str, disabled: bool) -> Result<AppConfig> {
+        let key = tab_key.trim().to_ascii_lowercase();
+        if key.is_empty() || key == "dashboard" || key == "settings" {
+            return Ok(self.get_config());
+        }
+        let mut cfg = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        cfg.disabled_tabs.retain(|t| !t.eq_ignore_ascii_case(&key));
+        if disabled {
+            cfg.disabled_tabs.push(key);
+        }
+        self.write_atomic(&cfg)?;
+        Ok(cfg.clone())
     }
 }

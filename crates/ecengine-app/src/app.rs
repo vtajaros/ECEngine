@@ -191,6 +191,41 @@ impl EcEngineApp {
         app.reload_library();
         app.dashboard_refresh();
         app.editor_mark_clean(cx);
+        // Load available OS TTS voices off the UI thread so startup never blocks
+        {
+            let rt = app.rt.clone();
+            cx.spawn(async move |entity, cx| {
+                if let Ok(voices) = rt
+                    .spawn_blocking(ecengine_core::tts::list_available_voices)
+                    .await
+                {
+                    let _ = entity.update(cx, |app, cx| {
+                        app.settings.available_voices = voices;
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+        }
+        // Lightweight 1-second tick for the live Dashboard Exam Countdown (only repaints when on Dashboard)
+        cx.spawn(async move |entity, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(1))
+                    .await;
+                let alive = entity.update(cx, |app, cx| {
+                    if app.nav == NavTab::Dashboard
+                        && (app.config.exam_date.is_some() || app.config.preboard_date.is_some())
+                    {
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         if let Ok(tab) = std::env::var("ECENGINE_START_TAB") {
             match tab.to_ascii_lowercase().as_str() {
                 "looksfam" => app.perform_switch_nav(NavTab::LooksFam, cx),
@@ -200,6 +235,8 @@ impl EcEngineApp {
                 "analytics" => app.perform_switch_nav(NavTab::Analytics, cx),
                 "tos" => app.perform_switch_nav(NavTab::Tos, cx),
                 "checklist" => app.perform_switch_nav(NavTab::Checklist, cx),
+                "editor" => app.perform_switch_nav(NavTab::Editor, cx),
+                "settings" => app.perform_switch_nav(NavTab::Settings, cx),
                 "printview" => {
                     app.perform_switch_nav(NavTab::LooksFam, cx);
                     if let Some(d) = app.decks.first().cloned() {
@@ -413,7 +450,7 @@ impl EcEngineApp {
         let did = deck_id.to_string();
         let dname = deck_name.to_string();
         let win_title = format!("Test Paper View — {deck_name}");
-        let bounds = Bounds::centered(None, size(px(900.0), px(800.0)), cx);
+        let bounds = Bounds::centered(None, size(px(1160.0), px(860.0)), cx);
 
         let open_task = cx.open_window(
             WindowOptions {
@@ -467,7 +504,7 @@ impl EcEngineApp {
             &self.editor.choice_inputs[2],
             &self.editor.choice_inputs[3],
             &self.editor.latex_input,
-            &self.settings.groq_key_input,
+            &self.settings.api_key_input,
             &self.settings.exam_date_input,
             &self.settings.preboard_date_input,
         ];
@@ -928,70 +965,86 @@ impl EcEngineApp {
                                 None,
                                 cx,
                             ))
-                            .child(nav_item(
-                                "nav-looksfam",
-                                NavTab::LooksFam,
-                                "LooksFam",
-                                "brain",
-                                Some(mcq_count),
-                                cx,
-                            ))
-                            .child(nav_item(
-                                "nav-flashcards",
-                                NavTab::Flashcards,
-                                "Flashcards",
-                                "layers",
-                                Some(fc_count),
-                                cx,
-                            ))
-                            .child(nav_item(
-                                "nav-formulas",
-                                NavTab::Formulas,
-                                "Formulas",
-                                "sigma",
-                                Some(formula_count),
-                                cx,
-                            ))
-                            .child(nav_item(
-                                "nav-gauntlet",
-                                NavTab::Gauntlet,
-                                "Gauntlet",
-                                "flame",
-                                None,
-                                cx,
-                            ))
-                            .child(nav_item(
-                                "nav-analytics",
-                                NavTab::Analytics,
-                                "Analytics",
-                                "bar-chart",
-                                None,
-                                cx,
-                            ))
-                            .child(nav_item(
-                                "nav-tos",
-                                NavTab::Tos,
-                                "EELE ToS",
-                                "book-open",
-                                None,
-                                cx,
-                            ))
-                            .child(nav_item(
-                                "nav-checklist",
-                                NavTab::Checklist,
-                                "Checklist",
-                                "check-square",
-                                None,
-                                cx,
-                            ))
-                            .child(nav_item(
-                                "nav-editor",
-                                NavTab::Editor,
-                                "Add Decks",
-                                "edit",
-                                None,
-                                cx,
-                            )),
+                            .when(!self.config.is_tab_disabled("looksfam"), |d| {
+                                d.child(nav_item(
+                                    "nav-looksfam",
+                                    NavTab::LooksFam,
+                                    "LooksFam",
+                                    "brain",
+                                    Some(mcq_count),
+                                    cx,
+                                ))
+                            })
+                            .when(!self.config.is_tab_disabled("flashcards"), |d| {
+                                d.child(nav_item(
+                                    "nav-flashcards",
+                                    NavTab::Flashcards,
+                                    "Flashcards",
+                                    "layers",
+                                    Some(fc_count),
+                                    cx,
+                                ))
+                            })
+                            .when(!self.config.is_tab_disabled("formulas"), |d| {
+                                d.child(nav_item(
+                                    "nav-formulas",
+                                    NavTab::Formulas,
+                                    "Formulas",
+                                    "sigma",
+                                    Some(formula_count),
+                                    cx,
+                                ))
+                            })
+                            .when(!self.config.is_tab_disabled("gauntlet"), |d| {
+                                d.child(nav_item(
+                                    "nav-gauntlet",
+                                    NavTab::Gauntlet,
+                                    "Gauntlet",
+                                    "flame",
+                                    None,
+                                    cx,
+                                ))
+                            })
+                            .when(!self.config.is_tab_disabled("analytics"), |d| {
+                                d.child(nav_item(
+                                    "nav-analytics",
+                                    NavTab::Analytics,
+                                    "Analytics",
+                                    "bar-chart",
+                                    None,
+                                    cx,
+                                ))
+                            })
+                            .when(!self.config.is_tab_disabled("tos"), |d| {
+                                d.child(nav_item(
+                                    "nav-tos",
+                                    NavTab::Tos,
+                                    "EELE ToS",
+                                    "book-open",
+                                    None,
+                                    cx,
+                                ))
+                            })
+                            .when(!self.config.is_tab_disabled("checklist"), |d| {
+                                d.child(nav_item(
+                                    "nav-checklist",
+                                    NavTab::Checklist,
+                                    "Checklist",
+                                    "check-square",
+                                    None,
+                                    cx,
+                                ))
+                            })
+                            .when(!self.config.is_tab_disabled("editor"), |d| {
+                                d.child(nav_item(
+                                    "nav-editor",
+                                    NavTab::Editor,
+                                    "Add Decks",
+                                    "edit",
+                                    None,
+                                    cx,
+                                ))
+                            }),
                     ),
             )
             .child(footer)

@@ -7,7 +7,7 @@ use std::time::Duration;
 use ecengine_core::images::read_image_dimensions;
 use ecengine_core::math::{
     compile_typst_inline_math_svg, format_rich_text, is_pure_math, latex_to_svg_measured,
-    latex_to_unicode, parse_rich_spans, RichSpan,
+    latex_to_unicode, parse_rich_spans, split_rich_blocks, RichBlock, RichSpan,
 };
 use gpui::{
     canvas, div, ease_out_quint, fill, img, linear_color_stop, linear_gradient, point,
@@ -156,10 +156,11 @@ pub fn lab_button(
 pub fn subject_filter_pill(
     id: impl Into<ElementId>,
     code: &str,
+    label: impl Into<String>,
     is_active: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
-    let label = code.to_string();
+    let label = label.into();
     if is_active {
         let (bg, fg, border, glow) = subject_filter_active_colors(code);
         div()
@@ -668,32 +669,21 @@ pub fn rich_text_block_ai(text: &str, size_px: f32, base_color: Hsla) -> AnyElem
 
 fn render_inline_math_pill(tex: &str, size_px: f32, green_highlight: bool) -> AnyElement {
     let hex = if green_highlight { "#00FF41" } else { "#E8E8E8" };
-    if let Some(rendered) = compile_typst_inline_math_svg(tex, size_px + 0.5, hex) {
-        let max_w = 560.0;
+    if let Some(rendered) = compile_typst_inline_math_svg(tex, size_px + 1.0, hex) {
+        let max_w = 580.0;
         let scale = if rendered.width > max_w && rendered.width > 1.0 {
             max_w / rendered.width
         } else {
             1.0
         };
         let w = (rendered.width * scale).max(10.0);
-        let h = (rendered.height * scale).max(12.0);
-        let mut pill = div()
+        let h = (rendered.height * scale).max(16.0);
+        return div()
             .flex()
             .flex_shrink_0()
             .items_center()
             .justify_center()
-            .px(px(5.0))
-            .py(px(1.5))
-            .rounded(px(4.0))
-            .bg(if green_highlight {
-                c(ACCENT_TINT)
-            } else {
-                c(BG_SURFACE_ALT)
-            });
-        if green_highlight {
-            pill = pill.border_1().border_color(rgba(0x00FF41_33));
-        }
-        return pill
+            .px(px(2.0))
             .child(
                 svg()
                     .data(&rendered.svg)
@@ -708,20 +698,13 @@ fn render_inline_math_pill(tex: &str, size_px: f32, green_highlight: bool) -> An
             .into_any_element();
     }
 
-    // Graceful Unicode fallback pill if a malformed expression fails Typst compilation
+    // Graceful Unicode fallback if a malformed expression fails Typst compilation
     let fallback = latex_to_unicode(tex);
     div()
         .flex()
         .flex_shrink_0()
         .items_center()
-        .px(px(5.0))
-        .py(px(1.0))
-        .rounded(px(4.0))
-        .bg(if green_highlight {
-            c(ACCENT_TINT)
-        } else {
-            c(BG_SURFACE_ALT)
-        })
+        .px(px(2.0))
         .font_family(FONT_MONO)
         .text_size(px(size_px))
         .text_color(if green_highlight {
@@ -747,8 +730,35 @@ fn render_rich_block_impl(
         .w_full()
         .min_w_0();
 
-    for line in text.lines() {
-        let trimmed = line.trim();
+    for block_item in split_rich_blocks(text) {
+        let trimmed = match block_item {
+            RichBlock::DisplayMath(tex) => {
+                let hex = if ai_callouts { "#00FF41" } else { "#E8E8E8" };
+                col = col.child(
+                    div()
+                        .w_full()
+                        .px(px(12.0))
+                        .py(px(6.0))
+                        .rounded(px(6.0))
+                        .bg(if ai_callouts {
+                            c(ACCENT_TINT)
+                        } else {
+                            c(BG_SURFACE_ALT)
+                        })
+                        .border_1()
+                        .border_color(if ai_callouts {
+                            c(0x00FF41_33)
+                        } else {
+                            c(BORDER_SUBTLE)
+                        })
+                        .flex()
+                        .justify_center()
+                        .child(typst_math_view(&tex, size_px + 3.0, 580.0, hex)),
+                );
+                continue;
+            }
+            RichBlock::Line(line) => line.trim().to_string(),
+        };
         if trimmed.is_empty() {
             col = col.child(div().h(px(4.0)));
             continue;
@@ -761,7 +771,7 @@ fn render_rich_block_impl(
                 || clean_prefix.starts_with("Mnemonic:")
                 || clean_prefix.starts_with("Formula:"));
 
-        let spans = parse_rich_spans(trimmed);
+        let spans = parse_rich_spans(&trimmed);
         let has_math = spans
             .iter()
             .any(|s| matches!(s, RichSpan::InlineMath(_) | RichSpan::DisplayMath(_)));
@@ -916,18 +926,18 @@ fn render_rich_block_impl(
                         row_has_items = true;
                     }
                     RichSpan::Plain(s) => {
-                        if !s.is_empty() {
-                            row = row.child(div().child(s));
+                        for word in s.split_whitespace() {
+                            row = row.child(div().child(word.to_string()));
                             row_has_items = true;
                         }
                     }
                     RichSpan::Bold(s) => {
-                        if !s.is_empty() {
+                        for word in s.split_whitespace() {
                             row = row.child(
                                 div()
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(c(TEXT_PRIMARY))
-                                    .child(s),
+                                    .child(word.to_string()),
                             );
                             row_has_items = true;
                         }
@@ -1011,6 +1021,7 @@ pub struct ChartSeries {
 /// Reusable GPU-accelerated multi-series line chart used by Dashboard & Analytics.
 /// Supports multiple colored lines, optional dashed reference line (e.g. Base 500),
 /// area fill for single-series charts, Y-axis ticks, and thinned X-axis labels.
+#[allow(clippy::too_many_arguments)]
 pub fn render_multi_line_chart(
     x_labels_raw: Vec<String>,
     series: Vec<ChartSeries>,
@@ -1708,17 +1719,28 @@ pub fn get_context_split_button(
     wrapper.into_any_element()
 }
 
+/// Returns the active AI provider badge label (e.g. `"GEMINI · gemini-3.5-flash-lite"`).
+pub fn active_ai_badge(config: &ecengine_core::config::ConfigStore) -> String {
+    if let Some((prov, _)) = config.resolve_tutor_provider() {
+        format!("{} · {}", prov.label().to_uppercase(), prov.default_tutor_model())
+    } else {
+        "AI TUTOR".to_string()
+    }
+}
+
 /// Hybrid AI Explanation Panel: clean green left-accent bar, compact header with
-/// `GPT-OSS-120B` badge & Copy button, JetBrains Mono body, true Typst/MiTeX formulas,
-/// and direct Settings link when Groq API key is missing.
+/// active provider/model badge & Copy button, JetBrains Mono body, true Typst/MiTeX formulas,
+/// constrained scroll height so the question stays visible, and direct Settings link when key is missing.
 pub fn ai_explanation_panel(
     id_prefix: impl Into<SharedString>,
+    model_badge: impl Into<SharedString>,
     loading: bool,
     text: Option<&str>,
     on_copy: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
     on_open_settings: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
     let prefix: SharedString = id_prefix.into();
+    let badge: SharedString = model_badge.into();
     let raw_text = text.unwrap_or("");
     let missing_key = !loading
         && (raw_text.contains("API key") || raw_text.contains("NO_KEY") || raw_text.contains("Groq key"));
@@ -1757,7 +1779,7 @@ pub fn ai_explanation_panel(
                         .font_family(FONT_MONO)
                         .text_size(px(9.5))
                         .text_color(c(TEXT_MUTED))
-                        .child("GPT-OSS-120B"),
+                        .child(badge.clone()),
                 ),
         )
         .when(!loading && !raw_text.is_empty(), |this| {
@@ -1800,10 +1822,14 @@ pub fn ai_explanation_panel(
                 .font_family(FONT_MONO)
                 .text_size(px(13.0))
                 .text_color(c(TEXT_MUTED))
-                .child("Analyzing with Groq GPT-OSS-120B...")
+                .child(format!("Analyzing with {badge}..."))
                 .into_any_element()
         } else {
-            rich_text_block_ai(raw_text, 13.5, c(TEXT_PRIMARY))
+            div()
+                .w_full()
+                .min_w_0()
+                .child(rich_text_block_ai(raw_text, 13.5, c(TEXT_PRIMARY)))
+                .into_any_element()
         });
 
     if missing_key {

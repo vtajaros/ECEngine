@@ -9,11 +9,13 @@ use webp::Encoder;
 const ALLOWED_EXTENSIONS: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
 const MAX_EDGE_PX: u32 = 1280;
 
+type CachedImageMap = Option<(PathBuf, HashMap<String, String>)>;
+
 /// Thread-safe cached case-insensitive filename index for `ece-app://` image requests.
 /// Replaces the Electron `fs.readdirSync` on every request with O(1) lookups.
 #[derive(Clone, Default)]
 pub struct ImageIndex {
-    inner: Arc<RwLock<Option<(PathBuf, HashMap<String, String>)>>>,
+    inner: Arc<RwLock<CachedImageMap>>,
 }
 
 impl ImageIndex {
