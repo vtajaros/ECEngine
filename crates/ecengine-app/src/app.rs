@@ -12,7 +12,7 @@ use gpui::{
     div, img, prelude::FluentBuilder, px, rgba, size, AppContext, Bounds, Context, Entity,
     FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ObjectFit,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window,
-    WindowBounds, WindowHandle, WindowKind, WindowOptions,
+    WindowBounds, WindowHandle, WindowKind, WindowOptions, Subscription,
 };
 use gpui_component::input::InputState;
 use gpui_component::scroll::ScrollableElement;
@@ -20,6 +20,7 @@ use gpui_component::Root;
 
 use crate::assets::APP_LOGO_PATH;
 use crate::audio::{MusicRegion, SoundPlayer};
+use crate::focus_drawer::{FocusDockView, FocusDrawerState, FocusDrawerView};
 use crate::components::{
     ambient_glow_layer, icon, icon_button, lab_button, BackdropView, BtnVariant,
 };
@@ -57,6 +58,7 @@ pub enum NavTab {
 
 pub fn default_save_dir() -> PathBuf {
     std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
         .map(|h| {
             let docs = h.join("Documents");
@@ -102,6 +104,10 @@ pub struct EcEngineApp {
     pub tos: TosState,
     pub editor: EditorState,
     pub settings: SettingsState,
+    pub focus: FocusDrawerState,
+    pub focus_drawer_view: Entity<FocusDrawerView>,
+    pub focus_dock_view: Entity<FocusDockView>,
+    pub _global_key_sub: Subscription,
 
     pub print_window: Option<WindowHandle<Root>>,
     pub lightbox_image: Option<PathBuf>,
@@ -147,6 +153,29 @@ impl EcEngineApp {
         let tos = TosState::new(window, cx);
         let editor = EditorState::new(window, cx);
         let settings = SettingsState::new(&services, &config, &ui_state, window, cx);
+        let focus = FocusDrawerState::new(ui_state.focus_timer.clone(), window, cx);
+        let weak_self = cx.weak_entity();
+        let focus_drawer_view = cx.new(|_| FocusDrawerView::new(weak_self.clone()));
+        let focus_dock_view = cx.new(|_| FocusDockView::new(weak_self));
+        // Window-level keystroke observer so Ctrl+T (Cmd+T) and Esc work globally from ANY screen
+        // even before clicking inside the window or when focus is inside an input/button.
+        let global_key_sub = cx.observe_keystrokes(|this, ev, _window, cx| {
+            let ks = &ev.keystroke;
+            if (ks.modifiers.control || ks.modifiers.platform)
+                && !ks.modifiers.alt
+                && !ks.modifiers.shift
+                && ks.key.eq_ignore_ascii_case("t")
+            {
+                this.focus_toggle_drawer(cx);
+            } else if ks.key == "escape"
+                && !ks.modifiers.control
+                && !ks.modifiers.alt
+                && !ks.modifiers.platform
+                && this.focus.open
+            {
+                this.focus_close_drawer(cx);
+            }
+        });
 
         let mut app = Self {
             services,
@@ -180,6 +209,10 @@ impl EcEngineApp {
             tos,
             editor,
             settings,
+            focus,
+            focus_drawer_view,
+            focus_dock_view,
+            _global_key_sub: global_key_sub,
             print_window: None,
             lightbox_image: None,
             open_context_menu: None,
@@ -189,6 +222,7 @@ impl EcEngineApp {
             backdrop_view,
         };
         crate::theme::apply_font_preset(cx, app.ui_state.use_electron_fonts);
+        window.focus(&app.focus_handle, cx);
         crate::components::set_math_display_prefs(
             app.config.effective_katex_scale(),
             app.config.effective_katex_bold(),
@@ -260,13 +294,14 @@ impl EcEngineApp {
             })
             .detach();
         }
-        // Lightweight 1-second tick for the live Dashboard Exam Countdown (only repaints when on Dashboard)
+        // Lightweight 1-second tick for live Dashboard Exam Countdown & Focus Timer / Pomodoro
         cx.spawn(async move |entity, cx| {
             loop {
                 cx.background_executor()
                     .timer(std::time::Duration::from_secs(1))
                     .await;
                 let alive = entity.update(cx, |app, cx| {
+                    app.focus_tick_one_sec(cx);
                     if app.nav == NavTab::Dashboard
                         && (app.config.exam_date.is_some() || app.config.preboard_date.is_some())
                     {
@@ -391,6 +426,7 @@ impl EcEngineApp {
         {
             self.ui_state = updated;
         }
+        self.focus_dock_view.update(cx, |_, cx| cx.notify());
         cx.notify();
     }
 
@@ -409,7 +445,7 @@ impl EcEngineApp {
     }
 
     /// Returns true if the user currently has an active study session (used for sidebar auto-collapse).
-    fn has_active_study_session(&self) -> bool {
+    pub(crate) fn has_active_study_session(&self) -> bool {
         match self.nav {
             NavTab::LooksFam => {
                 matches!(self.looksfam.mode, LooksFamMode::Learn(_) | LooksFamMode::Test(_))
@@ -544,10 +580,14 @@ impl EcEngineApp {
         let single_inputs = [
             &self.new_folder_input,
             &self.rename_folder_input,
+            &self.focus.custom_label_input,
+            &self.focus.quick_input,
             &self.looksfam.search_input,
             &self.looksfam.learn_custom_count_input,
             &self.looksfam.test_custom_count_input,
             &self.flashcards.search_input,
+            &self.analytics.tos_search_input,
+            &self.analytics.inspector_search_input,
             &self.tos.search_input,
             &self.editor.title_input,
             &self.editor.desc_input,
@@ -560,6 +600,15 @@ impl EcEngineApp {
             &self.settings.api_key_input,
             &self.settings.exam_date_input,
             &self.settings.preboard_date_input,
+            &self.settings.subj_math_input,
+            &self.settings.subj_geas_input,
+            &self.settings.subj_elecs_input,
+            &self.settings.subj_est_input,
+            &self.settings.subj_ect_input,
+            &self.settings.new_subject_input,
+            &self.settings.new_source_tag_input,
+            &self.settings.profile_name_input,
+            &self.settings.export_search_input,
         ];
         if single_inputs
             .iter()
@@ -647,6 +696,10 @@ impl EcEngineApp {
         }
 
         if key == "escape" {
+            if self.focus.open {
+                self.focus_close_drawer(cx);
+                return;
+            }
             if self.open_context_menu.is_some() {
                 self.open_context_menu = None;
                 cx.notify();
@@ -728,6 +781,8 @@ impl EcEngineApp {
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let collapsed = self.sidebar_collapsed || self.has_active_study_session();
+        self.focus_dock_view
+            .update(cx, |dv, cx| dv.sync_collapsed(collapsed, cx));
         let width = if collapsed { px(64.0) } else { px(220.0) };
 
         let mcq_count = self.decks.iter().filter(|d| d.has_mcq()).count();
@@ -957,6 +1012,7 @@ impl EcEngineApp {
             .pt(px(10.0))
             .border_t_1()
             .border_color(c(BORDER_SUBTLE))
+            .child(self.focus_dock_view.clone())
             .child(nav_item(
                 "nav-settings",
                 NavTab::Settings,
@@ -1420,6 +1476,7 @@ impl Render for EcEngineApp {
                     .child(div().relative().size_full().flex().flex_col().child(content)),
             );
 
+        root = root.child(self.focus_drawer_view.clone());
         if let Some(toast) = self.render_toast(cx) {
             root = root.child(toast);
         }

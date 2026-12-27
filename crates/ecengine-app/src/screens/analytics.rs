@@ -38,7 +38,8 @@ use crate::theme::{
     accent_glow_shadow, c, c_rgb, font_ui, subject_badge_colors, subtle_card_shadows, ACCENT,
     ACCENT_TINT, ACCENT_TINT_HOVER, BG_BUTTON_DARK, BG_SURFACE, BG_SURFACE_ALT,
     BG_SURFACE_HOVER, BORDER_ACCENT, BORDER_DEFAULT, BORDER_SUBTLE, DANGER, DANGER_BORDER,
-    DANGER_TINT, FONT_MONO, INFO, MCQ_CORRECT_BG, SUBJ_ELECS, SUBJ_EST, SUBJ_GEAS, SUBJ_MATH,
+    DANGER_TINT, FONT_MONO, INFO, MCQ_CORRECT_BG, SUBJ_ECT, SUBJ_ELECS, SUBJ_EST, SUBJ_GEAS,
+    SUBJ_MATH,
     TEXT_MUTED, TEXT_ON_LIGHT, TEXT_PRIMARY, TEXT_SECONDARY, WARN,
 };
 
@@ -2054,12 +2055,18 @@ impl EcEngineApp {
             .map(|r| (r.subject.as_str(), r.accuracy))
             .collect();
 
-        let mut subj_cards = div().w_full().flex().flex_wrap().gap(px(12.0));
-        for code in SUBJECTS {
-            let cov = self.analytics.content_coverage.get(code);
+        let active_subjects = self.config.active_subjects();
+        let mastery_cols = active_subjects.len().clamp(1, 5) as u16;
+        let mut subj_cards = div()
+            .w_full()
+            .grid()
+            .grid_cols(mastery_cols)
+            .gap(px(10.0));
+        for code in &active_subjects {
+            let cov = self.analytics.content_coverage.get(code.as_str());
             let (topics, cards) = cov.map(|c| (c.topics, c.cards)).unwrap_or((0, 0));
             let acc_pct = progress_map
-                .get(code)
+                .get(code.as_str())
                 .copied()
                 .flatten()
                 .map(|a| a * 100.0);
@@ -2067,42 +2074,60 @@ impl EcEngineApp {
                 .analytics
                 .gauntlet_eda
                 .as_ref()
-                .and_then(|e| e.current_ratings.get(code));
+                .and_then(|e| e.current_ratings.get(code.as_str()));
             let (elo, peak, answers) = rating_summary
                 .map(|r| (r.rating, r.peak, r.answers))
                 .unwrap_or((500.0, 500.0, 0));
             let rank = elo_rank_label(elo, answers);
-            let accent = subject_accent(code);
+            let color_rgb = self.config.subject_color_rgb(code);
+            let accent = c_rgb(color_rgb);
+            let (badge_bg, badge_fg, badge_border, _) =
+                crate::theme::subject_filter_active_colors_rgb(color_rgb);
+            let display_label = self.config.subject_label(code);
 
             subj_cards = subj_cards.child(
                 div()
-                    .flex_1()
-                    .min_w(px(230.0))
+                    .min_w_0()
                     .rounded(px(10.0))
                     .bg(c(BG_SURFACE_ALT))
                     .border_1()
                     .border_color(c(BORDER_SUBTLE))
-                    .p(px(14.0))
+                    .p(px(12.0))
                     .flex()
                     .flex_col()
-                    .gap(px(10.0))
+                    .gap(px(9.0))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child(subject_badge(code))
+                            .gap(px(4.0))
                             .child(
                                 div()
                                     .px(px(7.0))
                                     .py(px(2.0))
                                     .rounded(px(5.0))
+                                    .bg(badge_bg)
+                                    .border_1()
+                                    .border_color(badge_border)
+                                    .text_xs()
+                                    .font_family(FONT_MONO)
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(badge_fg)
+                                    .child(display_label),
+                            )
+                            .child(
+                                div()
+                                    .px(px(6.0))
+                                    .py(px(2.0))
+                                    .rounded(px(5.0))
                                     .bg(c(BG_BUTTON_DARK))
                                     .border_1()
                                     .border_color(c(BORDER_DEFAULT))
-                                    .text_xs()
+                                    .text_size(px(9.5))
                                     .font_family(FONT_MONO)
                                     .text_color(accent)
+                                    .truncate()
                                     .child(rank),
                             ),
                     )
@@ -2439,6 +2464,12 @@ impl EcEngineApp {
                     dashed: false,
                     values: recent.iter().map(|p| p.est).collect(),
                 }],
+                "ECT" => vec![ChartSeries {
+                    name: "ECT".into(),
+                    color: c(SUBJ_ECT),
+                    dashed: false,
+                    values: recent.iter().map(|p| p.ect).collect(),
+                }],
                 _ => vec![
                     ChartSeries {
                         name: "OVERALL".into(),
@@ -2469,6 +2500,12 @@ impl EcEngineApp {
                         color: c(SUBJ_EST),
                         dashed: false,
                         values: recent.iter().map(|p| p.est).collect(),
+                    },
+                    ChartSeries {
+                        name: "ECT".into(),
+                        color: c(SUBJ_ECT),
+                        dashed: false,
+                        values: recent.iter().map(|p| p.ect).collect(),
                     },
                 ],
             };
@@ -3157,23 +3194,39 @@ impl EcEngineApp {
                         ),
                 );
             }
-            let mut stats_row = div().w_full().grid().grid_cols(2).gap(px(8.0));
-            for code in SUBJECTS {
-                let vals = len_by_subj.remove(code).unwrap_or_default();
+            let mut stats_row = div().w_full().flex().flex_col().gap(px(5.0));
+            for code in self.config.active_subjects() {
+                let vals = len_by_subj.remove(code.as_str()).unwrap_or_default();
                 let (mean, med, p90) = summary_stats(vals);
+                let col = c_rgb(self.config.subject_color_rgb(&code));
                 stats_row = stats_row.child(
                     div()
-                        .min_w_0()
+                        .w_full()
                         .px(px(10.0))
-                        .py(px(8.0))
-                        .rounded(px(8.0))
+                        .py(px(6.0))
+                        .rounded(px(7.0))
                         .bg(c(BG_SURFACE_ALT))
                         .border_1()
                         .border_color(c(BORDER_SUBTLE))
                         .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .child(subject_badge(code))
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(7.0))
+                                .child(div().size(px(7.0)).rounded_full().bg(col))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_family(FONT_MONO)
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(col)
+                                        .child(self.config.subject_label(&code)),
+                                ),
+                        )
                         .child(
                             div()
                                 .text_xs()
@@ -3270,23 +3323,39 @@ impl EcEngineApp {
                         ),
                 );
             }
-            let mut stats_row = div().w_full().grid().grid_cols(2).gap(px(8.0));
-            for code in SUBJECTS {
-                let vals = rt_by_subj.remove(code).unwrap_or_default();
+            let mut stats_row = div().w_full().flex().flex_col().gap(px(5.0));
+            for code in self.config.active_subjects() {
+                let vals = rt_by_subj.remove(code.as_str()).unwrap_or_default();
                 let (mean, med, _p90) = summary_stats(vals);
+                let col = c_rgb(self.config.subject_color_rgb(&code));
                 stats_row = stats_row.child(
                     div()
-                        .min_w_0()
+                        .w_full()
                         .px(px(10.0))
-                        .py(px(8.0))
-                        .rounded(px(8.0))
+                        .py(px(6.0))
+                        .rounded(px(7.0))
                         .bg(c(BG_SURFACE_ALT))
                         .border_1()
                         .border_color(c(BORDER_SUBTLE))
                         .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .child(subject_badge(code))
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(7.0))
+                                .child(div().size(px(7.0)).rounded_full().bg(col))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_family(FONT_MONO)
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(col)
+                                        .child(self.config.subject_label(&code)),
+                                ),
+                        )
                         .child(
                             div()
                                 .text_xs()
@@ -3820,35 +3889,49 @@ impl EcEngineApp {
                 div()
                     .w_full()
                     .flex()
+                    .items_start()
+                    .gap(px(16.0))
                     .flex_wrap()
-                    .gap(px(10.0))
-                    .child(kpi_tile(
-                        "|Z| > 2.0",
-                        format!("{z2}"),
-                        "Moderate outliers".to_string(),
-                        c(WARN),
-                    ))
-                    .child(kpi_tile(
-                        "|Z| > 3.0",
-                        format!("{z3}"),
-                        "Extreme stems".to_string(),
-                        c(DANGER),
-                    )),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(kpi_tile(
+                                "|Z| > 2.0",
+                                format!("{z2}"),
+                                "Moderate outliers".to_string(),
+                                c(WARN),
+                            ))
+                            .child(kpi_tile(
+                                "|Z| > 3.0",
+                                format!("{z3}"),
+                                "Extreme stems".to_string(),
+                                c(DANGER),
+                            )),
+                    )
+                    .child(div().flex_1().min_w(px(280.0)).child(sub_rows)),
             )
-            .child(sub_rows)
         };
 
         div()
             .w_full()
-            .grid()
-            .grid_cols(2)
+            .flex()
+            .flex_col()
             .gap(px(14.0))
-            .child(bias_section)
-            .child(len_section)
-            .child(rt_section)
-            .child(endurance_section)
-            .child(anova_section)
-            .child(contingency_section)
+            .child(
+                div()
+                    .w_full()
+                    .grid()
+                    .grid_cols(2)
+                    .gap(px(14.0))
+                    .child(bias_section)
+                    .child(len_section)
+                    .child(rt_section)
+                    .child(endurance_section)
+                    .child(anova_section)
+                    .child(contingency_section),
+            )
             .child(zscore_section)
     }
 }

@@ -50,30 +50,33 @@ pub fn subject_aliases(full_or_code: &str) -> Vec<String> {
     }
 }
 
-/// Scans `topics.tags` and `cards.tags` (JSON arrays) and returns sorted distinct non-empty tags.
+/// Scans `topics.tags` (JSON arrays) and returns sorted distinct non-empty source tags,
+/// ignoring internal AI/review workflow flags (`needs-tos-review`, `needs-image-review`, etc.).
 pub fn list_distinct_deck_tags(conn: &Connection) -> Result<Vec<String>> {
     let mut seen: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
-    for sql in [
+    let Ok(mut stmt) = conn.prepare(
         "SELECT tags FROM topics WHERE tags IS NOT NULL AND tags != '' AND tags != '[]'",
-        "SELECT tags FROM cards WHERE tags IS NOT NULL AND tags != '' AND tags != '[]'",
-    ] {
-        let Ok(mut stmt) = conn.prepare(sql) else {
-            continue;
-        };
-        if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
-            for raw in rows.flatten() {
-                if let Ok(arr) = serde_json::from_str::<Vec<String>>(&raw) {
-                    for tag in arr {
-                        let t = tag.trim();
-                        if !t.is_empty() {
-                            seen.entry(t.to_ascii_uppercase())
-                                .or_insert_with(|| t.to_string());
-                        }
+    ) else {
+        return Ok(Vec::new());
+    };
+    if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+        for raw in rows.flatten() {
+            if let Ok(arr) = serde_json::from_str::<Vec<String>>(&raw) {
+                for tag in arr {
+                    let t = tag.trim();
+                    let lower = t.to_ascii_lowercase();
+                    if !t.is_empty()
+                        && !lower.starts_with("needs-")
+                        && lower != "needs_tos_review"
+                        && lower != "needs_image_review"
+                    {
+                        seen.entry(t.to_ascii_uppercase())
+                            .or_insert_with(|| t.to_string());
                     }
                 }
             }
-        };
-    }
+        }
+    };
     Ok(seen.into_values().collect())
 }
 
@@ -199,8 +202,19 @@ pub fn upsert_imported_topic(
 ) -> Result<()> {
     let now_sec = chrono::Utc::now().timestamp() as f64;
     conn.execute(
-        "INSERT OR REPLACE INTO topics (id, name, subject, created_at, description, folder_name, folder_id, tags, order_index, is_favorite, default_tos_topic_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO topics (id, name, subject, created_at, description, folder_name, folder_id, tags, order_index, is_favorite, default_tos_topic_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           name = excluded.name,
+           subject = excluded.subject,
+           created_at = excluded.created_at,
+           description = excluded.description,
+           folder_name = excluded.folder_name,
+           folder_id = excluded.folder_id,
+           tags = excluded.tags,
+           order_index = excluded.order_index,
+           is_favorite = excluded.is_favorite,
+           default_tos_topic_id = excluded.default_tos_topic_id",
         params![
             t.id,
             t.name,

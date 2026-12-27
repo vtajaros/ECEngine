@@ -2847,7 +2847,7 @@ impl EcEngineApp {
             let display_label = self.config.subject_label(&code);
             let color_rgb = Some(self.config.subject_color_rgb(&code));
             let owned = code.clone();
-            subject_pills = subject_pills.child(div().flex_1().min_w(px(62.0)).child(subject_filter_pill(
+            subject_pills = subject_pills.child(subject_filter_pill(
                 ("ed-subj", si),
                 &code,
                 display_label,
@@ -2859,7 +2859,7 @@ impl EcEngineApp {
                     this.editor.card_tos_dropdown_idx = None;
                     cx.notify();
                 }),
-            )));
+            ));
         }
 
         // Default Deck ToS Topic dropdown (filtered to active subject)

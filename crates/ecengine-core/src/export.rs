@@ -93,13 +93,13 @@ pub fn reset_progress(conn: &mut Connection, active_db_path: Option<&Path>) -> R
 pub fn clear_all_data(conn: &mut Connection, active_db_path: Option<&Path>) -> Result<()> {
     create_timestamped_backup(conn, active_db_path)?;
     let tx = conn.transaction()?;
+    clear_gauntlet_data(&tx)?;
     tx.execute("DELETE FROM progress", [])?;
     tx.execute("DELETE FROM study_activity", [])?;
     tx.execute("DELETE FROM exam_sessions", [])?;
     tx.execute("DELETE FROM attempt_log", [])?;
     tx.execute("DELETE FROM cards", [])?;
     tx.execute("DELETE FROM topics", [])?;
-    clear_gauntlet_data(&tx)?;
     tx.commit()?;
     Ok(())
 }

@@ -1,9 +1,11 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![allow(clippy::unusual_byte_groupings)]
 
 mod app;
 mod assets;
 mod audio;
 mod components;
+mod focus_drawer;
 mod folder_panel;
 mod models;
 mod screens;

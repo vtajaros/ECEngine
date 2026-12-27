@@ -713,11 +713,25 @@ impl ConfigStore {
         Ok(cfg.clone())
     }
 
+    /// Returns `true` if `tag` is an internal AI/review workflow flag that should never
+    /// be exposed as a user-facing deck source tag.
+    fn is_internal_workflow_tag(tag: &str) -> bool {
+        let lower = tag.trim().to_ascii_lowercase();
+        lower.starts_with("needs-")
+            || lower == "needs_tos_review"
+            || lower == "needs_image_review"
+    }
+
     /// Adds a source tag to the active workspace profile.
     pub fn add_source_tag(&self, tag: &str) -> Result<AppConfig> {
         let trimmed = tag.trim();
         if trimmed.is_empty() {
             return Err(CoreError::Validation("Source tag cannot be empty".into()));
+        }
+        if Self::is_internal_workflow_tag(trimmed) {
+            return Err(CoreError::Validation(format!(
+                "'{trimmed}' is a reserved internal card workflow flag"
+            )));
         }
         let mut cfg = self.state.lock().unwrap_or_else(|e| e.into_inner());
         cfg.source_tags_initialized = true;
@@ -752,7 +766,10 @@ impl ConfigStore {
         }
         for tag in db_tags {
             let t = tag.trim();
-            if !t.is_empty() && !cfg.source_tags.iter().any(|x| x.eq_ignore_ascii_case(t)) {
+            if !t.is_empty()
+                && !Self::is_internal_workflow_tag(t)
+                && !cfg.source_tags.iter().any(|x| x.eq_ignore_ascii_case(t))
+            {
                 cfg.source_tags.push(t.to_string());
             }
         }
@@ -767,7 +784,10 @@ impl ConfigStore {
         cfg.source_tags_initialized = true;
         for tag in db_tags {
             let t = tag.trim();
-            if !t.is_empty() && !cfg.source_tags.iter().any(|x| x.eq_ignore_ascii_case(t)) {
+            if !t.is_empty()
+                && !Self::is_internal_workflow_tag(t)
+                && !cfg.source_tags.iter().any(|x| x.eq_ignore_ascii_case(t))
+            {
                 cfg.source_tags.push(t.to_string());
             }
         }

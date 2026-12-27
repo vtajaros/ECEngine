@@ -27,6 +27,8 @@ pub enum SoundCue {
     Tick,
     PlusOne,
     GameOver,
+    PomoChime,
+    TimerAlarm,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -514,6 +516,32 @@ impl SoundPlayer {
                             SoundCue::GameOver => {
                                 if let Ok(src) = Decoder::new(Cursor::new(SFX_GAME_OVER)) {
                                     handle.mixer().add(src.amplify(0.32));
+                                }
+                            }
+                            SoundCue::PomoChime => {
+                                // Warm 3-note harmonic ascending chime (D5 -> A5 -> D6)
+                                for (idx, freq) in [587.33f32, 880.0, 1174.66].into_iter().enumerate() {
+                                    let note = SineWave::new(freq)
+                                        .take_duration(Duration::from_millis(if idx == 2 {
+                                            320
+                                        } else {
+                                            130
+                                        }))
+                                        .fade_in(Duration::from_millis(8))
+                                        .amplify(0.14)
+                                        .delay(Duration::from_millis(idx as u64 * 120));
+                                    handle.mixer().add(note);
+                                }
+                            }
+                            SoundCue::TimerAlarm => {
+                                // Crisp 3-pulse lab kitchen-timer chime (C6)
+                                for idx in 0..3u64 {
+                                    let beep = SineWave::new(1046.50)
+                                        .take_duration(Duration::from_millis(120))
+                                        .fade_in(Duration::from_millis(4))
+                                        .amplify(0.16)
+                                        .delay(Duration::from_millis(idx * 200));
+                                    handle.mixer().add(beep);
                                 }
                             }
                         },

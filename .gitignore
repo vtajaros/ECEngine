@@ -3,7 +3,11 @@ out/
 dist/
 target/
 *.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.sqlite-journal
 *.db
+.cargo/config.toml
 .DS_Store
 .env
 .env.local

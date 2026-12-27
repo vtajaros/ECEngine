@@ -959,4 +959,174 @@ fn ect_default_subject_source_tags_and_katex_prefs_roundtrip() {
     let k = cfg.set_katex_settings(3.5, true).unwrap();
     assert!((k.effective_katex_scale() - 2.5).abs() < 0.01);
     assert!(k.effective_katex_bold());
+
+    // Internal workflow tags (`needs-*`) are rejected/filtered from source_tags
+    assert!(cfg.add_source_tag("needs-tos-review").is_err());
+    assert!(cfg.add_source_tag("needs_image_review").is_err());
+    let synced = cfg
+        .sync_source_tags_from_db(vec![
+            "needs-tos-review".into(),
+            "needs-image-review".into(),
+            "PERC".into(),
+        ])
+        .unwrap();
+    assert!(synced.source_tags.contains(&"PERC".to_string()));
+    assert!(!synced
+        .source_tags
+        .iter()
+        .any(|t| t.to_ascii_lowercase().starts_with("needs")));
+}
+
+#[test]
+fn v1_release_integrity_overwrite_fk_clear_all_and_elo_trajectory() {
+    use ecengine_core::deck_transfer::{build_deck_export, import_decks, Resolution};
+    use ecengine_core::decks::{add_deck_with_cards, AddDeckPayload, CardInput};
+    use ecengine_core::export::clear_all_data;
+    use ecengine_core::gauntlet::{
+        flag_question, get_excluded_gauntlet_questions, get_gauntlet_eda_stats,
+        get_tos_topic_performance_stats, reward_review_elo, save_run, ExcludedQuestionsOptions,
+        GauntletAnswerInput, GauntletRunInput, RatingEntryInput,
+    };
+    use ecengine_core::progress::{save_exam_session, SaveExamSessionInput};
+    use ecengine_core::stats::get_subject_breakdown;
+    use std::collections::HashMap;
+
+    let mut conn = open_in_memory().unwrap();
+    seed_sample_deck(&mut conn);
+
+    // 1. Overwriting a topic that is referenced by exam_sessions must succeed (ON CONFLICT DO UPDATE, not INSERT OR REPLACE)
+    save_exam_session(
+        &conn,
+        &SaveExamSessionInput {
+            id: Some("sess-fk-check".into()),
+            topic_id: Some("topic-elecs-1".into()),
+            mode: "test".into(),
+            started_at: None,
+            finished_at: None,
+            score: 1,
+            total: 1,
+            answers: None,
+        },
+    )
+    .unwrap();
+    let mut payload = build_deck_export(&conn, Some(&["topic-elecs-1".into()]), None).unwrap();
+    payload.cards[0].tos_topic_id = Some("ELECS-2.1".into());
+    let mut res = HashMap::new();
+    res.insert("topic-elecs-1".to_string(), Resolution::Overwrite);
+    let (_, summary) = import_decks(&mut conn, &payload, None, Some(&res)).unwrap();
+    assert_eq!(summary.overwritten, 1);
+
+    // 2. ECT subject normalization & excluded question subject accuracy
+    add_deck_with_cards(
+        &mut conn,
+        &AddDeckPayload {
+            topic_id: "topic-ect-full".into(),
+            name: "ECT Full Name".into(),
+            subject: "Electronics Technician".into(),
+            description: String::new(),
+            tags: "[]".into(),
+            folder_name: "Uncategorized".into(),
+            folder_id: None,
+            scope: Some("study".into()),
+            default_tos_topic_id: None,
+            cards: vec![CardInput {
+                id: "ect-flag-1".into(),
+                card_type: "mcq".into(),
+                data: r#"{"question":"Unit of current?","choices":["Volt","Ampere","Ohm","Watt"],"answer":1}"#.into(),
+                is_custom: Some(1),
+                is_new: Some(true),
+                tos_topic_id: Some("ECT-1.1".into()),
+            }],
+        },
+    )
+    .unwrap();
+    let breakdown = get_subject_breakdown(&conn).unwrap();
+    assert!(breakdown.iter().any(|b| b.subject == "ECT" && b.count == 1));
+    flag_question(&conn, "ect-flag-1", Some("Bad question")).unwrap();
+    let excluded = get_excluded_gauntlet_questions(&conn, &ExcludedQuestionsOptions::default()).unwrap();
+    let ect_card = excluded.cards.iter().find(|c| c.id == "ect-flag-1").unwrap();
+    assert_eq!(ect_card.subject, "ECT");
+
+    // 3. Elo trajectory includes ECT and ignores 0-answer subjects in `overall`
+    let mut ratings_after = HashMap::new();
+    ratings_after.insert(
+        "MATH".to_string(),
+        RatingEntryInput {
+            rating: 500.0,
+            answers: 0,
+        },
+    );
+    ratings_after.insert(
+        "ELECS".to_string(),
+        RatingEntryInput {
+            rating: 1200.0,
+            answers: 10,
+        },
+    );
+    ratings_after.insert(
+        "ECT".to_string(),
+        RatingEntryInput {
+            rating: 1000.0,
+            answers: 5,
+        },
+    );
+    save_run(
+        &mut conn,
+        &GauntletRunInput {
+            id: "run-elo-check".into(),
+            started_at: 1_700_000_000_000,
+            ended_at: 1_700_000_030_000,
+            mode: "survival".into(),
+            config: None,
+            rated: true,
+            score: 500,
+            answered: 1,
+            correct: 1,
+            wrong: 0,
+            skipped: 0,
+            best_streak: 1,
+            duration_ms: 30_000,
+            end_reason: "completed".into(),
+            ratings_before: None,
+            ratings_after: Some(ratings_after),
+            subject_breakdown: None,
+            answers: vec![GauntletAnswerInput {
+                seq: 0,
+                card_id: "c-mcq-1".into(),
+                subject: "ELECS".into(),
+                chosen: Some(1),
+                answer_index: 1,
+                outcome: "correct".into(),
+                time_ms: 3000,
+                par_ms: 6000,
+                points: 100,
+                streak_after: 1,
+                choices: vec!["A".into(), "B".into()],
+                answered_at: 1_700_000_010_000,
+            }],
+        },
+    )
+    .unwrap();
+    let eda = get_gauntlet_eda_stats(&conn).unwrap();
+    assert_eq!(eda.elo_trajectory.len(), 1);
+    assert_eq!(eda.elo_trajectory[0].ect, Some(1000.0));
+    // Only ELECS (1200) and ECT (1000) have answers > 0 -> overall must be 1100, NOT dragged down by MATH (500, 0 answers)
+    assert_eq!(eda.elo_trajectory[0].overall, Some(1100.0));
+
+    // 4. Short-code subject matching works in get_tos_topic_performance_stats
+    let perf = get_tos_topic_performance_stats(&conn, Some("ECT"), "all", "code").unwrap();
+    assert_eq!(perf.len(), 1);
+    assert_eq!(perf[0].tos_topic_id, "ECT-1.1");
+
+    // 5. clear_all_data wipes gauntlet_flagged_cards & gauntlet_daily_review_elo too
+    reward_review_elo(&mut conn, "MATH", 5).unwrap();
+    clear_all_data(&mut conn, None).unwrap();
+    let flagged_left: i64 = conn
+        .query_row("SELECT COUNT(*) FROM gauntlet_flagged_cards", [], |r| r.get(0))
+        .unwrap();
+    let daily_left: i64 = conn
+        .query_row("SELECT COUNT(*) FROM gauntlet_daily_review_elo", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(flagged_left, 0);
+    assert_eq!(daily_left, 0);
 }

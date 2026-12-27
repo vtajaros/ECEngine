@@ -920,10 +920,11 @@ impl Parser {
             }
         }
         if items.len() == 1 {
-            items.pop().unwrap()
-        } else {
-            Node::Seq(items)
+            if let Some(only) = items.pop() {
+                return only;
+            }
         }
+        Node::Seq(items)
     }
 
     fn parse_group_or_single(&mut self) -> Node {
@@ -986,7 +987,8 @@ impl Parser {
                             }
                         }
                     } else {
-                        cmd.push(self.next_char().unwrap());
+                        cmd.push(next);
+                        self.pos += 1;
                     }
                 }
                 match cmd.as_str() {
@@ -1031,7 +1033,8 @@ impl Parser {
                                             .to_string();
                                         return Some(Node::Text(resolved));
                                     } else {
-                                        delim.push(self.next_char().unwrap());
+                                        delim.push(c);
+                                        self.pos += 1;
                                     }
                                 }
                                 Some(Node::Text(delim))

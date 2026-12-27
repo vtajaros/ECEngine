@@ -690,6 +690,55 @@ impl EcEngineApp {
                                 }),
                             )),
                     )
+            })
+            .child(div().w_full().h(px(1.0)).bg(c(BORDER_SUBTLE)))
+            .child({
+                let quick_bar_on = self.ui_state.focus_quick_bar_enabled;
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child("Focus Timer Quick-Command Bar (Power Users)"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(c(TEXT_MUTED))
+                                    .child("Show Tether-style command bar (e.g. '25m math', 'pomo 50/10') in the Focus Drawer"),
+                            ),
+                    )
+                    .child(lab_button(
+                        "set-focus-quick-bar",
+                        if quick_bar_on { "Enabled" } else { "Off" },
+                        Some("clock"),
+                        if quick_bar_on {
+                            BtnVariant::Primary
+                        } else {
+                            BtnVariant::Secondary
+                        },
+                        cx.listener(|this, _, _, cx| {
+                            let next = !this.ui_state.focus_quick_bar_enabled;
+                            if let Ok(u) = this
+                                .services
+                                .ui_state
+                                .update(|s| s.focus_quick_bar_enabled = next)
+                            {
+                                this.ui_state = u;
+                            }
+                            cx.notify();
+                        }),
+                    ))
             });
 
         // 2. AI Integration (Multi-Provider BYOK + Gemini Decision 2 Bulk ToS)
@@ -1883,41 +1932,30 @@ impl EcEngineApp {
                                 else {
                                     return;
                                 };
-                                let raw = match std::fs::read_to_string(&path) {
-                                    Ok(s) => s,
-                                    Err(e) => {
-                                        let _ = entity.update(cx, |app, cx| {
-                                            app.set_toast(
-                                                format!("Failed to read JSON file: {e}"),
-                                                true,
-                                                cx,
-                                            );
-                                        });
-                                        return;
-                                    }
-                                };
-                                let payload: DeckPayload = match serde_json::from_str(&raw) {
-                                    Ok(p) => p,
-                                    Err(e) => {
-                                        let _ = entity.update(cx, |app, cx| {
-                                            app.set_toast(
-                                                format!("Invalid deck JSON format: {e}"),
-                                                true,
-                                                cx,
-                                            );
-                                        });
-                                        return;
-                                    }
-                                };
-                                let payload_for_db = payload.clone();
                                 let analyzed = rt
                                     .spawn(async move {
-                                        db.call(move |conn| analyze_import(conn, &payload_for_db))
-                                            .await
+                                        let raw = std::fs::read_to_string(&path).map_err(|e| {
+                                            ecengine_core::CoreError::Other(format!(
+                                                "Failed to read JSON file: {e}"
+                                            ))
+                                        })?;
+                                        let payload: DeckPayload = serde_json::from_str(&raw)
+                                            .map_err(|e| {
+                                                ecengine_core::CoreError::Other(format!(
+                                                    "Invalid deck JSON format: {e}"
+                                                ))
+                                            })?;
+                                        let payload_for_db = payload.clone();
+                                        let rows = db
+                                            .call(move |conn| {
+                                                analyze_import(conn, &payload_for_db)
+                                            })
+                                            .await?;
+                                        Ok::<_, ecengine_core::CoreError>((payload, rows))
                                     })
                                     .await;
                                 let _ = entity.update(cx, |app, cx| match analyzed {
-                                    Ok(Ok(rows)) => {
+                                    Ok(Ok((payload, rows))) => {
                                         let mut sel = HashSet::new();
                                         let mut res = HashMap::new();
                                         for r in &rows {
@@ -2396,6 +2434,7 @@ impl EcEngineApp {
                             ("GEAS", &this.settings.subj_geas_input),
                             ("ELECS", &this.settings.subj_elecs_input),
                             ("EST", &this.settings.subj_est_input),
+                            ("ECT", &this.settings.subj_ect_input),
                         ] {
                             let val = updated
                                 .subject_labels
@@ -2470,6 +2509,7 @@ impl EcEngineApp {
                                 ("GEAS", &this.settings.subj_geas_input),
                                 ("ELECS", &this.settings.subj_elecs_input),
                                 ("EST", &this.settings.subj_est_input),
+                                ("ECT", &this.settings.subj_ect_input),
                             ] {
                                 let val = updated
                                     .subject_labels
@@ -2534,7 +2574,7 @@ impl EcEngineApp {
         let has_builtin_visible = active_subjects
             .iter()
             .any(|s| matches!(s.as_str(), "MATH" | "GEAS" | "ELECS" | "EST" | "ECT"));
-        let mut subject_cards_grid = div().w_full().grid().grid_cols(2).gap(px(8.0));
+        let mut subject_cards_grid = div().w_full().flex().flex_col().gap(px(6.0));
         for (si, subj) in active_subjects.into_iter().enumerate() {
             let rgb = self.config.subject_color_rgb(&subj);
             let rgb_shift = (rgb & 0x00FF_FFFF) << 8;
@@ -3465,7 +3505,7 @@ impl EcEngineApp {
                                         return;
                                     }
                                     let rx = cx.prompt_for_new_path(
-                                        &std::env::current_dir().unwrap_or_default(),
+                                        &crate::app::default_save_dir(),
                                         Some("ecengine-decks-export.json"),
                                     );
                                     let db = this.services.db.clone();
@@ -3491,7 +3531,12 @@ impl EcEngineApp {
                                                     .map_err(|e| {
                                                     ecengine_core::CoreError::Other(e.to_string())
                                                 })?;
-                                                std::fs::write(&dest, json)?;
+                                                let tmp = dest.with_extension("json.tmp");
+                                                std::fs::write(&tmp, &json)?;
+                                                if let Err(e) = std::fs::rename(&tmp, &dest) {
+                                                    let _ = std::fs::remove_file(&tmp);
+                                                    return Err(ecengine_core::CoreError::Io(e));
+                                                }
                                                 Ok::<(usize, usize), ecengine_core::CoreError>((
                                                     payload.topics.len(),
                                                     payload.cards.len(),

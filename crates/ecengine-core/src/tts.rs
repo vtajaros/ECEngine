@@ -139,10 +139,14 @@ try {
   }
 } catch {}
 "#;
-    let Ok(out) = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .output()
-    else {
+    let mut cmd = std::process::Command::new("powershell");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    let Ok(out) = cmd.output() else {
         return Vec::new();
     };
     if !out.status.success() {
@@ -487,16 +491,19 @@ $synth.Volume = [int]$env:ECE_TTS_VOL
 if ($env:ECE_TTS_VOICE) { try { $synth.SelectVoice($env:ECE_TTS_VOICE) } catch {} }
 $synth.Speak($env:ECE_TTS_TEXT)
 "#;
-                let Ok(mut child) = Command::new("powershell")
-                    .args(["-NoProfile", "-NonInteractive", "-Command", script])
+                let mut cmd = Command::new("powershell");
+                cmd.args(["-NoProfile", "-NonInteractive", "-Command", script])
                     .env("ECE_TTS_TEXT", text)
                     .env("ECE_TTS_VOICE", &voice_name)
                     .env("ECE_TTS_VOL", vol_pct.to_string())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
-                    .kill_on_drop(true)
-                    .spawn()
-                else {
+                    .kill_on_drop(true);
+                #[cfg(target_os = "windows")]
+                {
+                    cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+                }
+                let Ok(mut child) = cmd.spawn() else {
                     on_ended();
                     return;
                 };

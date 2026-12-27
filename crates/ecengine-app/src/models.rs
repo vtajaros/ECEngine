@@ -165,7 +165,7 @@ impl ParsedMcq {
         let subject = tos_topic_id
             .as_deref()
             .and_then(|t| t.split('-').next())
-            .filter(|s| matches!(*s, "MATH" | "GEAS" | "ELECS" | "EST"))
+            .filter(|s| matches!(*s, "MATH" | "GEAS" | "ELECS" | "EST" | "ECT"))
             .unwrap_or("ECE")
             .to_string();
 

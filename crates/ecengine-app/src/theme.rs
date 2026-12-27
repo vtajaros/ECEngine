@@ -76,6 +76,8 @@ pub const SUBJ_EST: u32 = 0x22C55E_FF; // #22C55E green
 pub const SUBJ_EST_BG: u32 = 0x22C55E_1A;
 pub const SUBJ_EST_BORDER: u32 = 0x22C55E_44;
 
+pub const SUBJ_ECT: u32 = 0x06B6D4_FF; // #06B6D4 cyan
+
 pub const FONT_DISPLAY: &str = "Orbitron";
 pub const FONT_UI: &str = "Rajdhani";
 pub const FONT_MONO: &str = "JetBrains Mono";

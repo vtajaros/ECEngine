@@ -410,13 +410,7 @@ impl PrintViewWindow {
             })
             .collect();
         let suggested = format!("{}.pdf", safe_name.trim().replace(' ', "_"));
-        let start_dir = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .map(|h| {
-                let docs = h.join("Documents");
-                if docs.is_dir() { docs } else { h }
-            })
-            .unwrap_or_else(|| PathBuf::from("."));
+        let start_dir = crate::app::default_save_dir();
 
         let rx = cx.prompt_for_new_path(&start_dir, Some(&suggested));
         let deck_id = self.deck_id.clone();

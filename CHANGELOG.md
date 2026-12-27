@@ -2,6 +2,39 @@
 
 All notable changes to ECEngine are documented in this file.
 
+## [v1.0.0] - 2026-12-27
+
+### Added
+- **Pure-Rust + GPUI Native Desktop Rewrite**:
+  - Rebuilt ECEngine from the ground up as a two-crate Rust workspace (`ecengine-core` + `ecengine-app`) powered by GPUI 0.3, `rusqlite` (SQLite v18, WAL mode), `rodio`, and embedded Typst 0.15 + MiTeX — zero Electron, Chromium, or Node.js runtime dependencies (~0.43s cold start, ~2–3× lower RAM).
+  - 100% backward-compatible with existing `v0.1.x` SQLite databases and the ECEngine Companion Mobile App, with transactional schema migrations and WAL-safe backups.
+- **Built-In Focus Timer & Pomodoro Drawer (`Ctrl+T` / `Esc`)**:
+  - Isolated floating Focus Drawer and left-sidebar status dock supporting **Classic** and **Progressive** Pomodoro modes (chunk checkpoints & soft caps), visual `HR:MIN:SEC` custom timers with quick sprint presets, gentle `rodio` chimes, and daily focus stats persisted in `ui_state.json`.
+  - Opt-in Tether-style **Quick Command Bar** (`25m math`, `1h30m mock`, `pomo 50/10`, `pomo prog 10/30/5`).
+- **Workspace Profiles & 5th Default Subject (`ECT`)**:
+  - Added **ECT** (Electric Cyan `#06B6D4`) as the 5th default subject alongside `MATH`, `GEAS`, `ELECS`, and `EST`.
+  - Save, switch, and delete named **Workspace Profiles** with custom subject titles, custom subjects, native square color picker, removable built-in subject slots, editable per-profile **Source Tags**, and optional sidebar tab toggles.
+- **Gauntlet Arena Upgrades**:
+  - Expanded to a **7-tier QUANTUM Elo ladder** (*Insulator → Semiconductor → Conductor → Copper → Silver → Superconductor → Quantum 2400+*) with progressive rank-scaled scoring and Overall Elo ignoring 0-answer subjects.
+  - Added **Multi-Topic ToS filter** and a fast stratified **24-hour cooldown** question sampler supporting both built-in and custom subjects.
+- **7-Tab KaTeX/LaTeX Equation Editor & In-Process Typst A4 PDF Export**:
+  - Built-in **7-tab Equation Editor** (*Basic*, *Relations & Sets*, *Calculus*, *Trig & Log*, *Matrices & Cases*, *ECE & Units*, *Greek*) with live Typst + MiTeX transparent SVG preview and configurable equation scale (`0.8×–2.5×`) & bold toggle (`katex_scale` / `katex_bold`).
+  - Floating native **Test Paper View (PrintView)** (`Light`/`Sepia`/`Dark`, `Glossary`/`Table`/`Q&A`, `ANS`/`SOL`/`KEY`, zoom, inline search) with 1:1 in-process Typst A4 PDF export.
+- **Multi-Provider BYOK AI & Bulk ToS Classifier**:
+  - Support for **Groq**, **Google Gemini**, **OpenAI**, **OpenRouter**, and **Anthropic** (auto-detected by API key prefix, stored in `0o600` `config.json`), plus Gemini `gemini-decision-2` bulk PRC ToS classification with pause/resume/cancel & free-tier pacing.
+- **Cross-Platform Audio & Local TTS**:
+  - Native `rodio` SFX & adaptive Gauntlet BGM across Linux (ALSA/PipeWire), Windows (WASAPI), and macOS (CoreAudio), plus cross-platform TTS (Piper on Linux, native Windows SAPI, native macOS `say`).
+
+### Fixed
+- **Deck Import Conflict Integrity**: Switched imported topic upserts to `ON CONFLICT(id) DO UPDATE` so overwriting decks referenced by `exam_sessions` preserves foreign keys cleanly, and moved JSON import parsing off the UI thread.
+- **Gauntlet & Analytics Consistency**: Preserved custom-subject Elo across runs, moved Gauntlet live queue top-up off the UI thread, added `ECT` series to Dashboard & Analytics Elo trajectory charts, aligned Gauntlet daily stats to local timezone, and ensured `clear_all_data` clears all Gauntlet auxiliary tables.
+- **Focus Drawer & Input Isolation**: Guarded global study hotkeys whenever Focus Drawer, Analytics, or Settings inputs are focused, and synced `FocusDockView` with study-session sidebar auto-collapse.
+- **Source Tag Hygiene**: Prevented internal `needs-*` workflow flags from leaking into user-facing `source_tags`.
+
+**Full Diff:** [v0.1.1...v1.0.0](https://github.com/vtajaros/ECEngine/compare/v0.1.1...v1.0.0)
+
+---
+
 ## [v0.1.1] - 2026-12-14
 
 ### Added

@@ -1,5 +1,6 @@
 use crate::electron_storage::read_electron_local_storage;
 use crate::error::{CoreError, Result};
+use crate::focus_timer::FocusTimerPersisted;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -47,6 +48,10 @@ pub struct UiState {
     #[serde(default)]
     pub checklist_self_review: HashMap<String, bool>,
     #[serde(default)]
+    pub focus_timer: FocusTimerPersisted,
+    #[serde(default)]
+    pub focus_quick_bar_enabled: bool,
+    #[serde(default)]
     pub electron_migrated: bool,
 }
 
@@ -83,6 +88,8 @@ impl Default for UiState {
             checklist_reviewed: HashMap::new(),
             checklist_refresher: HashMap::new(),
             checklist_self_review: HashMap::new(),
+            focus_timer: FocusTimerPersisted::default(),
+            focus_quick_bar_enabled: false,
             electron_migrated: false,
         }
     }

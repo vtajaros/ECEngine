@@ -9,6 +9,7 @@ pub mod decks;
 pub mod electron_storage;
 pub mod error;
 pub mod export;
+pub mod focus_timer;
 pub mod gauntlet;
 pub mod gauntlet_engine;
 pub mod images;

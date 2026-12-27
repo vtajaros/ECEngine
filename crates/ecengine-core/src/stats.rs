@@ -234,6 +234,7 @@ pub fn get_subject_breakdown(conn: &Connection) -> Result<Vec<SubjectBreakdownRo
             WHEN subject IN ('General Engineering & Applied Sciences', 'GEAS') THEN 'GEAS'
             WHEN subject IN ('Electronics Engineering', 'ELECS') THEN 'ELECS'
             WHEN subject IN ('Electronics Systems & Technologies', 'EST') THEN 'EST'
+            WHEN subject IN ('Electronics Technician', 'ECT') THEN 'ECT'
             ELSE subject
           END AS subject,
           COUNT(id) as count
@@ -258,6 +259,7 @@ pub fn get_subject_progress(conn: &Connection) -> Result<Vec<SubjectProgressRow>
               WHEN t.subject IN ('General Engineering & Applied Sciences', 'GEAS') THEN 'GEAS'
               WHEN t.subject IN ('Electronics Engineering', 'ELECS') THEN 'ELECS'
               WHEN t.subject IN ('Electronics Systems & Technologies', 'EST') THEN 'EST'
+              WHEN t.subject IN ('Electronics Technician', 'ECT') THEN 'ECT'
               ELSE t.subject
             END AS norm_subject,
             p.card_id,

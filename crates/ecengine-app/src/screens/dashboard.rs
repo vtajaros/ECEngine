@@ -31,7 +31,7 @@ use crate::theme::{
     accent_glow_shadow, c, c_rgb, danger_glow_shadow, font_display, font_ui, subject_badge_colors,
     subject_filter_active_colors_rgb, subtle_card_shadows, ACCENT, ACCENT_TINT, BG_BUTTON_DARK,
     BG_SURFACE, BG_SURFACE_ALT, BORDER_ACCENT, BORDER_DEFAULT, BORDER_SUBTLE, DANGER, DANGER_TINT,
-    FONT_MONO, INFO, INFO_TINT, SUBJ_ELECS, SUBJ_EST, SUBJ_GEAS, SUBJ_MATH, TEXT_MUTED,
+    FONT_MONO, INFO, INFO_TINT, SUBJ_ECT, SUBJ_ELECS, SUBJ_EST, SUBJ_GEAS, SUBJ_MATH, TEXT_MUTED,
     TEXT_ON_LIGHT, TEXT_PRIMARY, TEXT_SECONDARY, WARN,
 };
 
@@ -2110,6 +2110,12 @@ impl EcEngineApp {
                             dashed: false,
                             values: visible_pts.iter().map(|p| p.est).collect(),
                         }],
+                        Some("ECT") => vec![ChartSeries {
+                            name: "ECT".into(),
+                            color: c(SUBJ_ECT),
+                            dashed: false,
+                            values: visible_pts.iter().map(|p| p.ect).collect(),
+                        }],
                         _ => vec![
                             ChartSeries {
                                 name: "OVERALL".into(),
@@ -2140,6 +2146,12 @@ impl EcEngineApp {
                                 color: c(SUBJ_EST),
                                 dashed: false,
                                 values: visible_pts.iter().map(|p| p.est).collect(),
+                            },
+                            ChartSeries {
+                                name: "ECT".into(),
+                                color: c(SUBJ_ECT),
+                                dashed: false,
+                                values: visible_pts.iter().map(|p| p.ect).collect(),
                             },
                         ],
                     };

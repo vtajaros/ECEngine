@@ -378,11 +378,17 @@ impl GauntletState {
     }
 
     fn overall_elo(&self) -> f64 {
-        let sum: f64 = SUBJECT_CODES
+        let played: Vec<f64> = self
+            .ratings
             .iter()
-            .map(|s| self.rating_for(s).0)
-            .sum();
-        sum / SUBJECT_CODES.len() as f64
+            .filter(|r| r.answers > 0)
+            .map(|r| r.rating)
+            .collect();
+        if played.is_empty() {
+            DEFAULT_ELO
+        } else {
+            played.iter().sum::<f64>() / played.len() as f64
+        }
     }
 
     fn total_pool_for_config(&self) -> i64 {
@@ -407,13 +413,26 @@ impl GauntletState {
         if self.config.selected_subjects.is_empty() {
             return (self.overall_elo(), "OVERALL".to_string());
         }
-        let sum: f64 = self
+        let played_sel: Vec<f64> = self
             .config
             .selected_subjects
             .iter()
-            .map(|s| self.rating_for(s).0)
-            .sum();
-        let avg = sum / self.config.selected_subjects.len() as f64;
+            .filter_map(|s| {
+                let (r, _, ans) = self.rating_for(s);
+                if ans > 0 { Some(r) } else { None }
+            })
+            .collect();
+        let avg = if !played_sel.is_empty() {
+            played_sel.iter().sum::<f64>() / played_sel.len() as f64
+        } else {
+            let sum: f64 = self
+                .config
+                .selected_subjects
+                .iter()
+                .map(|s| self.rating_for(s).0)
+                .sum();
+            sum / self.config.selected_subjects.len() as f64
+        };
         let label = if self.config.selected_subjects.len() == SUBJECT_CODES.len() {
             "OVERALL".to_string()
         } else {
@@ -710,19 +729,30 @@ impl EcEngineApp {
         }
 
         let mut ratings_before = HashMap::new();
-        for &code in &SUBJECT_CODES {
-            let entry = ratings
-                .iter()
-                .find(|r| r.subject == code)
-                .map(|r| RatingEntryInput {
+        for r in &ratings {
+            ratings_before.insert(
+                r.subject.clone(),
+                RatingEntryInput {
                     rating: r.rating,
                     answers: r.answers,
-                })
-                .unwrap_or(RatingEntryInput {
+                },
+            );
+        }
+        for &code in &SUBJECT_CODES {
+            ratings_before
+                .entry(code.to_string())
+                .or_insert(RatingEntryInput {
                     rating: DEFAULT_ELO,
                     answers: 0,
                 });
-            ratings_before.insert(code.to_string(), entry);
+        }
+        for sub in &self.gauntlet.config.selected_subjects {
+            ratings_before
+                .entry(sub.clone())
+                .or_insert(RatingEntryInput {
+                    rating: DEFAULT_ELO,
+                    answers: 0,
+                });
         }
 
         let seen_ids: HashSet<String> = questions.iter().map(|q| q.id.clone()).collect();
@@ -1247,9 +1277,15 @@ impl EcEngineApp {
 
         self.gauntlet.top_up_in_flight = true;
         let db = self.services.db.clone();
+        let rt = self.rt.clone();
         cx.spawn(async move |this, cx| {
-            let extra = db
-                .call_blocking(move |conn| Ok(fetch_question_batch(conn, &cfg, &exclude_ids, 16)))
+            let extra = rt
+                .spawn(async move {
+                    db.call(move |conn| Ok(fetch_question_batch(conn, &cfg, &exclude_ids, 16)))
+                        .await
+                        .unwrap_or_default()
+                })
+                .await
                 .unwrap_or_default();
             let _ = this.update(cx, |app, _cx| {
                 app.gauntlet.top_up_in_flight = false;
@@ -1333,7 +1369,14 @@ impl EcEngineApp {
         let answered = run.total_correct + run.total_wrong;
 
         let mut breakdown: HashMap<String, serde_json::Value> = HashMap::new();
-        for &code in &SUBJECT_CODES {
+        let mut breakdown_subjects: Vec<String> =
+            SUBJECT_CODES.iter().map(|s| (*s).to_string()).collect();
+        for a in &run.answers {
+            if !breakdown_subjects.iter().any(|s| s == &a.subject) {
+                breakdown_subjects.push(a.subject.clone());
+            }
+        }
+        for code in breakdown_subjects {
             let sub_ans: Vec<&GauntletAnswerRecord> =
                 run.answers.iter().filter(|a| a.subject == code).collect();
             let c_cnt = sub_ans
@@ -1345,7 +1388,7 @@ impl EcEngineApp {
                 .filter(|a| matches!(a.outcome, GauntletOutcome::Wrong | GauntletOutcome::Timeout))
                 .count();
             breakdown.insert(
-                code.to_string(),
+                code,
                 json!({ "correct": c_cnt, "wrong": w_cnt, "total": sub_ans.len() }),
             );
         }
@@ -1485,10 +1528,7 @@ impl EcEngineApp {
     fn render_gauntlet_hub(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let overall = self.gauntlet.overall_elo();
         let overall_rank = rank_for_elo(overall);
-        let total_answers: i64 = SUBJECT_CODES
-            .iter()
-            .map(|s| self.gauntlet.rating_for(s).2)
-            .sum();
+        let total_answers: i64 = self.gauntlet.ratings.iter().map(|r| r.answers).sum();
         let overall_provisional = total_answers < 30;
 
         let timed_best = self.gauntlet.best_for_mode("timed");
@@ -2261,8 +2301,7 @@ impl EcEngineApp {
                     ),
             );
 
-        let mut tiers_grid = div().w_full().grid().grid_cols(2).gap(px(10.0));
-        for r in GAUNTLET_RANKS.iter().rev() {
+        let build_tier_card = |r: &ecengine_core::gauntlet_engine::GauntletRank| {
             let is_current = r.name == current_rank.name;
             let is_unlocked = overall >= r.min_elo as f64;
             let range_label = match r.next_elo {
@@ -2270,102 +2309,104 @@ impl EcEngineApp {
                 None => format!("{}+", r.min_elo),
             };
             let current_tint = rgba((r.color_hex & 0xFFFFFF00) | 0x1A);
-            tiers_grid = tiers_grid.child(
-                div()
-                    .px(px(14.0))
-                    .py(px(12.0))
-                    .rounded(px(10.0))
-                    .bg(if is_current {
-                        current_tint
-                    } else {
-                        c(BG_SURFACE_ALT).into()
-                    })
-                    .border_1()
-                    .border_color(if is_current {
-                        c(r.color_hex)
-                    } else {
-                        c(BORDER_SUBTLE)
-                    })
-                    .border_l_4()
-                    .when(is_current, |d| d.shadow(card_shadows()))
-                    .when(!is_unlocked && !is_current, |d| d.opacity(0.62))
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .child(
+            div()
+                .px(px(14.0))
+                .py(px(12.0))
+                .rounded(px(10.0))
+                .bg(if is_current {
+                    current_tint
+                } else {
+                    c(BG_SURFACE_ALT).into()
+                })
+                .border_1()
+                .border_color(if is_current {
+                    c(r.color_hex)
+                } else {
+                    c(BORDER_SUBTLE)
+                })
+                .border_l_4()
+                .when(is_current, |d| d.shadow(card_shadows()))
+                .when(!is_unlocked && !is_current, |d| d.opacity(0.62))
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(div().size(px(10.0)).rounded_full().bg(c(r.color_hex)))
+                                .child(
+                                    div()
+                                        .font_family(font_display())
+                                        .text_sm()
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(c(r.color_hex))
+                                        .child(r.name),
+                                )
+                                .when(is_current, |this| {
+                                    this.child(
                                         div()
-                                            .size(px(10.0))
-                                            .rounded_full()
-                                            .bg(c(r.color_hex)),
-                                    )
-                                    .child(
-                                        div()
-                                            .font_family(font_display())
-                                            .text_sm()
+                                            .px(px(6.0))
+                                            .py(px(1.5))
+                                            .rounded(px(4.0))
+                                            .bg(c(r.color_hex))
+                                            .text_size(px(9.0))
+                                            .font_family(FONT_MONO)
                                             .font_weight(FontWeight::BOLD)
-                                            .text_color(c(r.color_hex))
-                                            .child(r.name),
+                                            .text_color(c(TEXT_ON_LIGHT))
+                                            .child("YOU"),
                                     )
-                                    .when(is_current, |this| {
-                                        this.child(
-                                            div()
-                                                .px(px(6.0))
-                                                .py(px(1.5))
-                                                .rounded(px(4.0))
-                                                .bg(c(r.color_hex))
-                                                .text_size(px(9.0))
-                                                .font_family(FONT_MONO)
-                                                .font_weight(FontWeight::BOLD)
-                                                .text_color(c(TEXT_ON_LIGHT))
-                                                .child("YOU"),
-                                        )
-                                    })
-                                    .when(is_unlocked && !is_current, |this| {
-                                        this.child(icon("check", 12.0, c(ACCENT)))
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .px(px(7.0))
-                                    .py(px(2.0))
-                                    .rounded(px(4.0))
-                                    .bg(c(BG_BUTTON_DARK))
-                                    .text_size(px(10.0))
-                                    .font_family(FONT_MONO)
-                                    .text_color(c(TEXT_SECONDARY))
-                                    .child(range_label),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .line_height(relative(1.4))
-                            .text_color(if is_current {
-                                c(TEXT_PRIMARY)
-                            } else {
-                                c(TEXT_MUTED)
-                            })
-                            .child(r.description),
-                    ),
-            );
+                                })
+                                .when(is_unlocked && !is_current, |this| {
+                                    this.child(icon("check", 12.0, c(ACCENT)))
+                                }),
+                        )
+                        .child(
+                            div()
+                                .px(px(7.0))
+                                .py(px(2.0))
+                                .rounded(px(4.0))
+                                .bg(c(BG_BUTTON_DARK))
+                                .text_size(px(10.0))
+                                .font_family(FONT_MONO)
+                                .text_color(c(TEXT_SECONDARY))
+                                .child(range_label),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .line_height(relative(1.4))
+                        .text_color(if is_current {
+                            c(TEXT_PRIMARY)
+                        } else {
+                            c(TEXT_MUTED)
+                        })
+                        .child(r.description),
+                )
+        };
+
+        // Showcase apex tier (QUANTUM) full-width above the balanced 2×3 grid of the other 6 tiers
+        let mut rev_ranks = GAUNTLET_RANKS.iter().rev();
+        let apex_card = rev_ranks.next().map(build_tier_card);
+        let mut tiers_grid = div().w_full().grid().grid_cols(2).gap(px(10.0));
+        for r in rev_ranks {
+            tiers_grid = tiers_grid.child(build_tier_card(r));
         }
 
         let list = div()
             .flex()
             .flex_col()
-            .gap(px(12.0))
+            .gap(px(10.0))
             .child(hero_banner)
+            .when_some(apex_card, |d, card| d.child(card))
             .child(tiers_grid);
 
         list.child(
@@ -2458,7 +2499,7 @@ impl EcEngineApp {
             .gap(px(6.0))
             .child(self.config_chip(
                 "g-alloc-prc",
-                "All 4 (PRC ToS)",
+                "All (PRC ToS)",
                 all_four_selected
                     && cfg.allocation == GauntletAllocation::PrcTos
                     && cfg.tos_topic_filter.is_none(),
@@ -2489,8 +2530,8 @@ impl EcEngineApp {
 
         // Interactive Subject Cards (active ECE + custom subjects) — Click to isolate, Shift+click to combine!
         let active_subjects = self.config.active_subjects();
-        let cols = active_subjects.len().clamp(1, 4);
-        let mut subject_cards = div().w_full().grid().grid_cols(cols as u16).gap(px(10.0));
+        let cols = active_subjects.len().clamp(1, 5);
+        let mut subject_cards = div().w_full().grid().grid_cols(cols as u16).gap(px(8.0));
         for (code_idx, code) in active_subjects.into_iter().enumerate() {
             let code_owned = code.clone();
             let display_label = self.config.subject_label(&code);

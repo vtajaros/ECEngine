@@ -1,4 +1,4 @@
-use crate::db::{ensure_gauntlet_tables, now_millis};
+use crate::db::{ensure_gauntlet_tables, now_millis, today_local_day};
 use crate::error::Result;
 use chrono::{Local, TimeZone};
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
@@ -228,9 +228,15 @@ pub fn get_weak_tos_topics(
     );
 
     let mut qparams: Vec<rusqlite::types::Value> = Vec::new();
-    if let Some(sub) = subject.and_then(subject_db_name) {
-        sql.push_str(" AND t.subject = ?");
-        qparams.push(rusqlite::types::Value::Text(sub.to_string()));
+    if let Some(sub) = subject {
+        let matches = subject_db_match_values(sub);
+        if !matches.is_empty() {
+            let ph = vec!["t.subject = ? COLLATE NOCASE"; matches.len()].join(" OR ");
+            sql.push_str(&format!(" AND ({ph})"));
+            for m in matches {
+                qparams.push(rusqlite::types::Value::Text(m));
+            }
+        }
     }
     if let Some(m) = mode.filter(|m| *m != "all" && !m.is_empty()) {
         sql.push_str(" AND r.mode = ?");
@@ -334,9 +340,13 @@ pub fn get_tos_topic_performance_stats(
     );
 
     let mut qparams: Vec<String> = Vec::new();
-    if let Some(sub) = subject.and_then(subject_db_name) {
-        sql.push_str(" WHERE cc.subject = ?");
-        qparams.push(sub.to_string());
+    if let Some(sub) = subject {
+        let matches = subject_db_match_values(sub);
+        if !matches.is_empty() {
+            let ph = vec!["cc.subject = ? COLLATE NOCASE"; matches.len()].join(" OR ");
+            sql.push_str(&format!(" WHERE ({ph})"));
+            qparams.extend(matches);
+        }
     }
 
     let mut stmt = conn.prepare(&sql)?;
@@ -806,7 +816,7 @@ pub fn save_run(conn: &mut Connection, run: &GauntletRunInput) -> Result<()> {
         ],
     )?;
 
-    let local_today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let local_today = today_local_day();
     {
         let mut insert_answer = tx.prepare(
             "INSERT INTO gauntlet_answers
@@ -859,11 +869,13 @@ pub fn save_run(conn: &mut Connection, run: &GauntletRunInput) -> Result<()> {
                 serde_json::to_string(&a.choices)?,
                 a.answered_at,
             ])?;
-            if has_progress {
-                if a.outcome == "correct" {
-                    let _ = upsert_correct.as_mut().unwrap().execute(params![a.card_id, local_today]);
-                } else if a.outcome == "wrong" || a.outcome == "timeout" {
-                    let _ = touch_wrong.as_mut().unwrap().execute(params![a.card_id, local_today]);
+            if a.outcome == "correct" {
+                if let Some(stmt) = upsert_correct.as_mut() {
+                    let _ = stmt.execute(params![a.card_id, local_today]);
+                }
+            } else if a.outcome == "wrong" || a.outcome == "timeout" {
+                if let Some(stmt) = touch_wrong.as_mut() {
+                    let _ = stmt.execute(params![a.card_id, local_today]);
                 }
             }
         }
@@ -1072,6 +1084,9 @@ pub fn clear_gauntlet_data(conn: &Connection) -> Result<()> {
     conn.execute("DELETE FROM gauntlet_answers", [])?;
     conn.execute("DELETE FROM gauntlet_runs", [])?;
     conn.execute("DELETE FROM gauntlet_ratings", [])?;
+    let _ = conn.execute("DELETE FROM gauntlet_flagged_cards", []);
+    let _ = conn.execute("DELETE FROM gauntlet_allowed_cards", []);
+    let _ = conn.execute("DELETE FROM gauntlet_daily_review_elo", []);
     Ok(())
 }
 
@@ -1435,32 +1450,36 @@ pub fn get_excluded_gauntlet_questions(
             let sub_code = if matches!(raw_subject.as_str(), "Mathematics" | "MATH")
                 || tos_ref.starts_with("MATH-")
             {
-                "MATH"
+                "MATH".to_string()
             } else if matches!(
                 raw_subject.as_str(),
                 "General Engineering & Applied Sciences" | "GEAS"
             ) || tos_ref.starts_with("GEAS-")
             {
-                "GEAS"
+                "GEAS".to_string()
             } else if matches!(raw_subject.as_str(), "Electronics Engineering" | "ELECS")
                 || tos_ref.starts_with("ELECS-")
             {
-                "ELECS"
+                "ELECS".to_string()
             } else if matches!(
                 raw_subject.as_str(),
                 "Electronics Systems & Technologies" | "EST"
             ) || tos_ref.starts_with("EST-")
             {
-                "EST"
+                "EST".to_string()
+            } else if matches!(raw_subject.as_str(), "Electronics Technician" | "ECT")
+                || tos_ref.starts_with("ECT-")
+            {
+                "ECT".to_string()
             } else {
-                "MATH"
+                db_name_to_code(&raw_subject)
             };
 
             Ok(ExcludedGauntletCard {
                 id: r.get(0)?,
                 topic_id: r.get(1)?,
                 card_type: r.get(2)?,
-                subject: sub_code.to_string(),
+                subject: sub_code,
                 deck_name: r.get(6)?,
                 tos_topic_id,
                 question,
@@ -1529,7 +1548,7 @@ pub fn reward_review_elo(
         });
     };
 
-    let local_today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let local_today = today_local_day();
     ensure_gauntlet_tables(conn)?;
 
     let existing: Option<(f64, i64, Option<f64>)> = conn
@@ -1649,6 +1668,8 @@ pub struct GauntletEloTrajectoryPoint {
     pub elecs: Option<f64>,
     #[serde(rename = "EST")]
     pub est: Option<f64>,
+    #[serde(rename = "ECT", default)]
+    pub ect: Option<f64>,
     pub overall: Option<f64>,
 }
 
@@ -1837,26 +1858,49 @@ pub fn get_gauntlet_eda_stats(conn: &Connection) -> Result<GauntletEdaStats> {
             let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(&raw) else {
                 continue;
             };
-            let get_r = |k: &str| -> Option<f64> {
+            let get_r = |k: &str| -> Option<(f64, bool)> {
                 let v = obj.get(k)?;
-                let num = v
-                    .as_f64()
-                    .or_else(|| v.as_object()?.get("rating")?.as_f64())?;
+                let (num, played) = if let Some(f) = v.as_f64() {
+                    (f, true)
+                } else {
+                    let m = v.as_object()?;
+                    let rating = m.get("rating")?.as_f64()?;
+                    let answers = m.get("answers").and_then(Value::as_i64).unwrap_or(1);
+                    (rating, answers > 0)
+                };
                 if num.is_finite() {
-                    Some((num * 10.0).round() / 10.0)
+                    Some((((num * 10.0).round() / 10.0), played))
                 } else {
                     None
                 }
             };
-            let math = get_r("MATH");
-            let geas = get_r("GEAS");
-            let elecs = get_r("ELECS");
-            let est = get_r("EST");
-            let present: Vec<f64> = [math, geas, elecs, est].into_iter().flatten().collect();
-            let overall = if !present.is_empty() {
-                Some(((present.iter().sum::<f64>() / present.len() as f64) * 10.0).round() / 10.0)
+            let math_e = get_r("MATH");
+            let geas_e = get_r("GEAS");
+            let elecs_e = get_r("ELECS");
+            let est_e = get_r("EST");
+            let ect_e = get_r("ECT");
+            let math = math_e.map(|(r, _)| r);
+            let geas = geas_e.map(|(r, _)| r);
+            let elecs = elecs_e.map(|(r, _)| r);
+            let est = est_e.map(|(r, _)| r);
+            let ect = ect_e.map(|(r, _)| r);
+            let mut played_vals: Vec<f64> = Vec::new();
+            for key in obj.keys() {
+                if let Some((r, played)) = get_r(key) {
+                    if played {
+                        played_vals.push(r);
+                    }
+                }
+            }
+            let overall = if !played_vals.is_empty() {
+                Some(((played_vals.iter().sum::<f64>() / played_vals.len() as f64) * 10.0).round() / 10.0)
             } else {
-                None
+                let present: Vec<f64> = [math, geas, elecs, est, ect].into_iter().flatten().collect();
+                if !present.is_empty() {
+                    Some(((present.iter().sum::<f64>() / present.len() as f64) * 10.0).round() / 10.0)
+                } else {
+                    None
+                }
             };
             let date_str = Local
                 .timestamp_millis_opt(started_at)
@@ -1870,6 +1914,7 @@ pub fn get_gauntlet_eda_stats(conn: &Connection) -> Result<GauntletEdaStats> {
                 geas,
                 elecs,
                 est,
+                ect,
                 overall,
             });
         }
