@@ -21,6 +21,7 @@ use gpui::{
 };
 use serde_json::Value;
 
+use gpui_component::scroll::ScrollableElement;
 use crate::app::{EcEngineApp, NavTab};
 use crate::components::{
     icon, lab_button, render_multi_line_chart, subject_badge, subject_filter_pill, BtnVariant,
@@ -1571,7 +1572,7 @@ impl EcEngineApp {
             "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
         ];
 
-        let (cell_px, cell_gap) = (18.0_f32, 4.5_f32);
+        let (cell_px, cell_gap) = (21.0_f32, 5.5_f32);
         let dow_w = 28.0_f32;
         let dow_mr = 6.0_f32;
 
@@ -1774,24 +1775,32 @@ impl EcEngineApp {
                     .id("dash-hm-scroll")
                     .w_full()
                     .flex_1()
-                    .overflow_x_scroll()
+                    .min_w_0()
+                    .py(px(6.0))
                     .flex()
                     .flex_col()
                     .justify_center()
-                    .py(px(4.0))
                     .child(
                         div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(6.0))
-                            .child(month_row)
+                            .w_full()
+                            .overflow_x_scrollbar()
+                            .pb(px(6.0))
                             .child(
                                 div()
+                                    .flex_shrink_0()
+                                    .pr(px(16.0))
                                     .flex()
-                                    .flex_row()
-                                    .items_start()
-                                    .child(dow_col)
-                                    .child(weeks_grid),
+                                    .flex_col()
+                                    .gap(px(6.0))
+                                    .child(month_row)
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_start()
+                                            .child(dow_col)
+                                            .child(weeks_grid),
+                                    ),
                             ),
                     ),
             )
