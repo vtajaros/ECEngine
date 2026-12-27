@@ -1,0 +1,250 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build (${{ matrix.target_name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux
+            target_name: linux-x86_64
+            bin_name: ecengine-app
+          - os: windows-latest
+            platform: windows
+            target_name: windows-x86_64
+            bin_name: ecengine-app.exe
+          - os: macos-latest
+            platform: macos
+            target_name: macos-arm64
+            bin_name: ecengine-app
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release version
+        id: meta
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            TAG="v$(grep -m1 '^version = ' Cargo.toml | sed 's/version = "\(.*\)"/\1/')"
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Install Linux native dependencies
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            pkg-config \
+            libasound2-dev \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libvulkan-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run clippy (Linux)
+        if: matrix.platform == 'linux'
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run workspace tests
+        run: cargo test --workspace
+
+      - name: Build release binary
+        run: cargo build --release -p ecengine-app
+
+      - name: Package Linux (.tar.gz)
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          VERSION="${{ steps.meta.outputs.version }}"
+          STAGE="dist/ECEngine-${VERSION}-linux-x86_64"
+          mkdir -p "${STAGE}"
+          cp "target/release/ecengine-app" "${STAGE}/ecengine"
+          chmod +x "${STAGE}/ecengine"
+          cp resources/ecengine_icon.png "${STAGE}/ecengine_icon.png"
+          cp LICENSE README.md CHANGELOG.md "${STAGE}/"
+          cat > "${STAGE}/ecengine.desktop" <<'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=ECEngine
+          Comment=Offline-first ECE & ECT Licensure Exam Study Command Center
+          Exec=ecengine
+          Icon=ecengine_icon
+          Categories=Education;Science;
+          Terminal=false
+          StartupWMClass=ecengine
+          EOF
+          tar -czf "dist/ECEngine-${VERSION}-linux-x86_64.tar.gz" -C dist "ECEngine-${VERSION}-linux-x86_64"
+
+      - name: Package Windows (.zip)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $version = "${{ steps.meta.outputs.version }}"
+          $stage = "dist\ECEngine-$version-windows-x86_64"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target\release\ecengine-app.exe" "$stage\ECEngine.exe"
+          Copy-Item "LICENSE", "README.md", "CHANGELOG.md" $stage
+          Compress-Archive -Path "$stage\*" -DestinationPath "dist\ECEngine-$version-windows-x86_64.zip" -Force
+
+      - name: Package macOS (.dmg)
+        if: matrix.platform == 'macos'
+        shell: bash
+        run: |
+          VERSION="${{ steps.meta.outputs.version }}"
+          APP_DIR="dist/ECEngine.app"
+          mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources"
+          cp "target/release/ecengine-app" "${APP_DIR}/Contents/MacOS/ECEngine"
+          chmod +x "${APP_DIR}/Contents/MacOS/ECEngine"
+          cp "resources/ecengine_icon.icns" "${APP_DIR}/Contents/Resources/ecengine_icon.icns"
+          cat > "${APP_DIR}/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key>
+            <string>ECEngine</string>
+            <key>CFBundleDisplayName</key>
+            <string>ECEngine</string>
+            <key>CFBundleIdentifier</key>
+            <string>com.vtajaros.ecengine</string>
+            <key>CFBundleVersion</key>
+            <string>${VERSION}</string>
+            <key>CFBundleShortVersionString</key>
+            <string>${VERSION}</string>
+            <key>CFBundleExecutable</key>
+            <string>ECEngine</string>
+            <key>CFBundlePackageType</key>
+            <string>APPL</string>
+            <key>CFBundleIconFile</key>
+            <string>ecengine_icon</string>
+            <key>NSHighResolutionCapable</key>
+            <true/>
+            <key>LSMinimumSystemVersion</key>
+            <string>12.0</string>
+          </dict>
+          </plist>
+          EOF
+
+          DMG_STAGE="dist/dmg-stage"
+          mkdir -p "${DMG_STAGE}"
+          cp -R "${APP_DIR}" "${DMG_STAGE}/ECEngine.app"
+          ln -s /Applications "${DMG_STAGE}/Applications"
+          hdiutil create \
+            -volname "ECEngine ${VERSION}" \
+            -srcfolder "${DMG_STAGE}" \
+            -ov -format UDZO \
+            "dist/ECEngine-${VERSION}-macos-arm64.dmg"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ecengine-${{ matrix.target_name }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/*.dmg
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [build]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        shell: bash
+        run: |
+          cd release-artifacts
+          sha256sum ECEngine-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Build release notes from CHANGELOG.md
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF#refs/tags/}"
+          VERSION="${TAG#v}"
+          python3 - "$TAG" "$VERSION" <<'PY' > release-body.md
+          import pathlib, re, sys
+
+          tag, version = sys.argv[1], sys.argv[2]
+          changelog = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+
+          # Extract matching `## [vX.Y.Z]` section (or `## [X.Y.Z]`) from CHANGELOG.md
+          pattern = re.compile(
+              rf"^## \[(?:v?{re.escape(version)})\][^\n]*\n(.*?)(?=^## \[|\Z)",
+              re.MULTILINE | re.DOTALL,
+          )
+          m = pattern.search(changelog)
+          notes = m.group(1).strip().rstrip("-").strip() if m else ""
+
+          body = [f"## ECEngine {tag}", ""]
+          if notes:
+              body.append(notes)
+              body.append("")
+          body.extend([
+              f"See [CHANGELOG.md](https://github.com/vtajaros/ECEngine/blob/{tag}/CHANGELOG.md) for the full release history.",
+              "",
+              "### Downloads",
+              f"- **Linux (x86_64):** `ECEngine-{version}-linux-x86_64.tar.gz` (extract and run `./ecengine`)",
+              f"- **Windows (x86_64):** `ECEngine-{version}-windows-x86_64.zip` (extract and run `ECEngine.exe`)",
+              f"- **macOS (Apple Silicon):** `ECEngine-{version}-macos-arm64.dmg` (drag `ECEngine.app` to Applications)",
+              "- **Checksums:** `SHA256SUMS.txt`",
+              "",
+              "### Notes",
+              "- **Fresh Install & Seamless Upgrades:** Starts with a clean local SQLite v18 database (`ecengine.sqlite`) — no personal study data is bundled. Existing `v0.1.x` databases in your OS data folder are automatically detected and migrated in place.",
+              "- **Unsigned Binaries:** Windows SmartScreen and macOS Gatekeeper may display a warning on first launch because these community builds are currently unsigned (on macOS, right-click → Open or run `xattr -cr /Applications/ECEngine.app`).",
+              "- **Platform Support:** Linux (Wayland/X11) is verified locally; Windows (DirectX 12 + WASAPI + SAPI) and macOS (Metal + CoreAudio + `say`) binaries are compiled via GitHub Actions. Offline Piper neural TTS is Linux-only; Windows and macOS use native OS voices.",
+          ])
+          print("\n".join(body))
+          PY
+          cat release-body.md
+
+      - name: Publish to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "ECEngine ${{ github.ref_name }}"
+          body_path: release-body.md
+          generate_release_notes: true
+          files: |
+            release-artifacts/ECEngine-*
+            release-artifacts/SHA256SUMS.txt
