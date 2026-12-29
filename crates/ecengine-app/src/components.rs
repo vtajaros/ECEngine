@@ -2345,7 +2345,7 @@ pub fn app_window_options(
     min_size: Size<Pixels>,
     kind: WindowKind,
 ) -> WindowOptions {
-    let mut opts = WindowOptions {
+    WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         kind,
         titlebar: Some(gpui::TitlebarOptions {
@@ -2354,13 +2354,10 @@ pub fn app_window_options(
         }),
         window_min_size: Some(min_size),
         app_id: Some("ecengine".into()),
+        #[cfg(target_os = "linux")]
+        window_decorations: Some(gpui::WindowDecorations::Client),
         ..gpui_component::TitleBar::window_options()
-    };
-    #[cfg(target_os = "linux")]
-    {
-        opts.window_decorations = Some(gpui::WindowDecorations::Client);
     }
-    opts
 }
 
 /// Returns whether the custom app titlebar should be shown right now.
