@@ -6,8 +6,10 @@
 //! 3. Statistical EDA — Answer position bias (chi-square/uniformity check), question stem length histogram,
 //!    response time distribution, and Gauntlet endurance & failure modes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
+use ecengine_core::ai::{ExplainFlashcardPayload, ExplainQuestionPayload};
 use ecengine_core::analytics::{
     get_answer_position_by_subject, get_answer_position_counts, get_cards_by_tos_topic,
     get_content_coverage, get_question_length_distribution, get_response_time_distribution,
@@ -25,15 +27,20 @@ use ecengine_core::stats::{
 };
 use ecengine_core::tos::{subtopic_id, total_subtopic_count, TosTopic, TOS_DATA};
 use gpui::{
-    div, prelude::FluentBuilder, px, relative, rgba, AnyElement, AppContext, Context, Entity,
-    FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window,
+    div, prelude::FluentBuilder, px, relative, rgba, AnyElement, AppContext, ClipboardItem,
+    Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
 };
-use gpui_component::input::{Input, InputState};
+use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::scroll::ScrollableElement;
 
 use crate::app::{EcEngineApp, NavTab};
-use crate::components::{icon, lab_button, render_multi_line_chart, subject_badge, BtnVariant, ChartSeries};
+use crate::components::{
+    active_ai_badge, ai_explanation_panel, build_text_explanation_prompt,
+    build_visual_breakdown_prompt, get_context_split_button, icon, lab_button,
+    render_multi_line_chart, rich_text_block, should_stack_choices, subject_badge,
+    typst_math_view, BtnVariant, ChartSeries, ContextPromptData, IsolatedScrollExt,
+};
 use crate::theme::{
     accent_glow_shadow, c, c_rgb, font_ui, subject_badge_colors, subtle_card_shadows, ACCENT,
     ACCENT_TINT, ACCENT_TINT_HOVER, BG_BUTTON_DARK, BG_SURFACE, BG_SURFACE_ALT,
@@ -46,6 +53,8 @@ use crate::theme::{
 const SUBJECTS: [&str; 5] = ["MATH", "GEAS", "ELECS", "EST", "ECT"];
 const FILTER_OPTIONS: [&str; 6] = ["ALL", "MATH", "GEAS", "ELECS", "EST", "ECT"];
 const INSPECTOR_TYPES: [&str; 5] = ["ALL", "MCQ", "FLASHCARD", "FORMULA", "CONCEPT"];
+const CARD_SEARCH_TYPES: [&str; 4] = ["ALL", "MCQ", "FLASHCARD", "FORMULA"];
+const CARD_SEARCH_PAGE_SIZE: i64 = 40;
 const CHOICE_LETTERS: [&str; 4] = ["A", "B", "C", "D"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,8 +64,22 @@ pub enum AnalyticsTab {
     StatisticalEda,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TosViewMode {
+    Hierarchy,
+    CardSearch,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardSearchClassFilter {
+    All,
+    Classified,
+    Untagged,
+}
+
 pub struct AnalyticsState {
     pub tab: AnalyticsTab,
+    pub tos_view_mode: TosViewMode,
     pub subject_filter: String,
     pub elo_filter: String,
     pub loaded: bool,
@@ -81,6 +104,21 @@ pub struct AnalyticsState {
     pub inspector_type_filter: String,
     pub tos_search_input: Entity<InputState>,
     pub inspector_search_input: Entity<InputState>,
+    // ToS Matrix Card Search state
+    pub card_search_input: Entity<InputState>,
+    pub _card_search_sub: Subscription,
+    pub card_search_subject: String,
+    pub card_search_class: CardSearchClassFilter,
+    pub card_search_type: String,
+    pub card_search_cards: Vec<CardByTosTopicItem>,
+    pub card_search_total: i64,
+    pub card_search_loading: bool,
+    pub card_search_loaded: bool,
+    pub card_search_gen: u64,
+    // Unified in-session per-card AI Explain cache & toggle state (Topic Viewer + Card Search)
+    pub ai_explanations: HashMap<String, String>,
+    pub ai_expanded: HashSet<String>,
+    pub ai_loading: HashSet<String>,
 }
 
 impl AnalyticsState {
@@ -91,8 +129,26 @@ impl AnalyticsState {
         let inspector_search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Filter cards in this topic...")
         });
+        let card_search_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Search full question text, choices, formulas, tags, or deck name...")
+        });
+        let _card_search_sub = cx.subscribe_in(
+            &card_search_input,
+            window,
+            |this, _, ev: &InputEvent, _window, cx| match ev {
+                InputEvent::PressEnter { .. } => {
+                    this.analytics_run_card_search(true, cx);
+                }
+                InputEvent::Change => {
+                    this.analytics_schedule_card_search(cx);
+                }
+                _ => {}
+            },
+        );
         Self {
             tab: AnalyticsTab::TosMatrix,
+            tos_view_mode: TosViewMode::Hierarchy,
             subject_filter: "ALL".to_string(),
             elo_filter: "ALL".to_string(),
             loaded: false,
@@ -117,6 +173,19 @@ impl AnalyticsState {
             inspector_type_filter: "ALL".to_string(),
             tos_search_input,
             inspector_search_input,
+            card_search_input,
+            _card_search_sub,
+            card_search_subject: "ALL".to_string(),
+            card_search_class: CardSearchClassFilter::All,
+            card_search_type: "ALL".to_string(),
+            card_search_cards: Vec::new(),
+            card_search_total: 0,
+            card_search_loading: false,
+            card_search_loaded: false,
+            card_search_gen: 0,
+            ai_explanations: HashMap::new(),
+            ai_expanded: HashSet::new(),
+            ai_loading: HashSet::new(),
         }
     }
 }
@@ -248,6 +317,146 @@ fn find_tos_parent_topic(topic_id: &str) -> Option<(&'static str, &'static TosTo
         }
     }
     None
+}
+
+/// Resolves either a parent ToS topic ID (`MATH-1.0`) or decimal subtopic ID (`MATH-1.1`)
+/// back to its `(subject_code, parent_topic_id)`.
+fn resolve_parent_topic_for_any_tos_id(tos_id: &str) -> Option<(&'static str, &'static str)> {
+    for subj in TOS_DATA {
+        for topic in subj.topics {
+            if topic.id == tos_id {
+                return Some((subj.code, topic.id));
+            }
+            for &sub in topic.subtopics {
+                if subtopic_id(subj.code, sub) == tos_id {
+                    return Some((subj.code, topic.id));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn format_card_variables_text(vars: Option<&serde_json::Value>) -> Vec<(String, String)> {
+    let mut rows = Vec::new();
+    match vars {
+        Some(serde_json::Value::Array(arr)) => {
+            for item in arr {
+                if let serde_json::Value::Object(map) = item {
+                    let sym = map
+                        .get("symbol")
+                        .or_else(|| map.get("name"))
+                        .or_else(|| map.get("key"))
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let desc = map
+                        .get("description")
+                        .or_else(|| map.get("meaning"))
+                        .or_else(|| map.get("value"))
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    if !sym.is_empty() || !desc.is_empty() {
+                        rows.push((sym.to_string(), desc.to_string()));
+                    }
+                } else if let serde_json::Value::String(s) = item {
+                    if !s.trim().is_empty() {
+                        rows.push((String::new(), s.trim().to_string()));
+                    }
+                }
+            }
+        }
+        Some(serde_json::Value::Object(map)) => {
+            for (k, v) in map {
+                let val = v
+                    .as_str()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| v.to_string());
+                rows.push((k.clone(), val));
+            }
+        }
+        Some(serde_json::Value::String(s)) => {
+            for line in s.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                if let Some((lhs, rhs)) = line.split_once('=').or_else(|| line.split_once(':')) {
+                    rows.push((lhs.trim().to_string(), rhs.trim().to_string()));
+                } else {
+                    rows.push((String::new(), line.to_string()));
+                }
+            }
+        }
+        _ => {}
+    }
+    rows
+}
+
+fn build_analytics_card_context(card: &CardByTosTopicItem, total_cards: usize) -> ContextPromptData {
+    let kind: &'static str = if card.card_type.eq_ignore_ascii_case("mcq") {
+        "mcq"
+    } else if card.card_type.eq_ignore_ascii_case("formula") {
+        "formula"
+    } else {
+        "flashcard"
+    };
+    let choices = card.choices.clone().unwrap_or_default();
+    let correct_idx = parse_answer_index(card.answer.as_ref());
+    let answer_or_back = if kind == "mcq" {
+        correct_idx
+            .and_then(|idx| choices.get(idx).cloned())
+            .unwrap_or_default()
+    } else if kind == "formula" {
+        let mut parts = Vec::new();
+        if let Some(l) = card.latex.as_deref().filter(|s| !s.trim().is_empty()) {
+            parts.push(l.trim().to_string());
+        }
+        if let Some(d) = card.description.as_deref().filter(|s| !s.trim().is_empty()) {
+            parts.push(d.trim().to_string());
+        }
+        let vars = format_card_variables_text(card.variables.as_ref());
+        if !vars.is_empty() {
+            let vline = vars
+                .into_iter()
+                .map(|(k, v)| if k.is_empty() { v } else { format!("{k} = {v}") })
+                .collect::<Vec<_>>()
+                .join("; ");
+            parts.push(format!("Variables: {vline}"));
+        }
+        if parts.is_empty() {
+            card.back.clone().unwrap_or_default()
+        } else {
+            parts.join("\n")
+        }
+    } else {
+        card.back
+            .clone()
+            .or_else(|| card.latex.clone())
+            .or_else(|| card.description.clone())
+            .unwrap_or_default()
+    };
+
+    ContextPromptData {
+        kind,
+        deck_name: card.deck_name.clone(),
+        subject: card.subject.clone(),
+        tos_topic: card.tos_topic_id.as_deref().map(|tid| {
+            let title = resolve_tos_subtopic_title(tid);
+            if title == tid {
+                tid.to_string()
+            } else {
+                format!("{tid} — {title}")
+            }
+        }),
+        card_index: card.card_number.saturating_sub(1) as usize,
+        total_cards: total_cards.max(1),
+        question_or_front: card.preview.clone(),
+        choices,
+        correct_index: correct_idx,
+        answer_or_back,
+        explanation: card.explanation.clone().unwrap_or_default(),
+        image_note: card
+            .has_image
+            .then(|| "This card includes an accompanying diagram/image.".to_string()),
+    }
 }
 
 fn section_card(title: &'static str, icon_name: &'static str, right_badge: Option<String>) -> gpui::Div {
@@ -449,9 +658,9 @@ impl EcEngineApp {
             tos_topic_id: Some(tos_topic_id.clone()),
             subject: Some(subject.clone()),
             is_unclassified: Some(false),
-            search: None,
             limit: Some(100),
             offset: Some(0),
+            ..Default::default()
         };
         match self
             .services
@@ -495,9 +704,9 @@ impl EcEngineApp {
                     tos_topic_id: Some(tid),
                     subject: Some(subj_for_query.clone()),
                     is_unclassified: Some(false),
-                    search: None,
                     limit: Some(remaining),
                     offset: Some(0),
+                    ..Default::default()
                 };
                 let res = get_cards_by_tos_topic(conn, &input)?;
                 total += res.total;
@@ -526,6 +735,236 @@ impl EcEngineApp {
 
     pub fn analytics_close_inspector(&mut self) {
         self.analytics.inspector_open = false;
+        self.open_context_menu = None;
+    }
+
+    pub fn analytics_schedule_card_search(&mut self, cx: &mut Context<Self>) {
+        self.analytics.card_search_gen = self.analytics.card_search_gen.wrapping_add(1);
+        let target_gen = self.analytics.card_search_gen;
+        cx.spawn(async move |entity, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(200))
+                .await;
+            let _ = entity.update(cx, |app, cx| {
+                if app.analytics.card_search_gen == target_gen
+                    && app.analytics.tos_view_mode == TosViewMode::CardSearch
+                {
+                    app.analytics_run_card_search(true, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn analytics_run_card_search(&mut self, reset: bool, cx: &mut Context<Self>) {
+        self.analytics.card_search_gen = self.analytics.card_search_gen.wrapping_add(1);
+        let gen = self.analytics.card_search_gen;
+        let query = self
+            .analytics
+            .card_search_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let subject = if self.analytics.card_search_subject == "ALL" {
+            None
+        } else {
+            Some(self.analytics.card_search_subject.clone())
+        };
+        let (is_unclassified, is_classified) = match self.analytics.card_search_class {
+            CardSearchClassFilter::All => (None, None),
+            CardSearchClassFilter::Classified => (None, Some(true)),
+            CardSearchClassFilter::Untagged => (Some(true), None),
+        };
+        let card_type = if self.analytics.card_search_type == "ALL" {
+            None
+        } else {
+            Some(self.analytics.card_search_type.clone())
+        };
+        let offset = if reset {
+            0
+        } else {
+            self.analytics.card_search_cards.len() as i64
+        };
+
+        let input = GetCardsByTosTopicInput {
+            tos_topic_id: None,
+            subject,
+            is_unclassified,
+            is_classified,
+            card_type,
+            search: (!query.is_empty()).then_some(query),
+            limit: Some(CARD_SEARCH_PAGE_SIZE),
+            offset: Some(offset),
+        };
+
+        self.analytics.card_search_loading = true;
+        cx.notify();
+
+        let db = self.services.db.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |entity, cx| {
+            let res = rt
+                .spawn_blocking(move || db.call_blocking(move |conn| get_cards_by_tos_topic(conn, &input)))
+                .await;
+            let _ = entity.update(cx, |app, cx| {
+                if app.analytics.card_search_gen != gen {
+                    return;
+                }
+                app.analytics.card_search_loading = false;
+                app.analytics.card_search_loaded = true;
+                match res {
+                    Ok(Ok(data)) => {
+                        app.analytics.card_search_total = data.total;
+                        if reset {
+                            app.analytics.card_search_cards = data.cards;
+                        } else {
+                            app.analytics.card_search_cards.extend(data.cards);
+                        }
+                    }
+                    Ok(Err(err)) => {
+                        app.set_toast(format!("Card search failed: {err}"), true, cx);
+                    }
+                    Err(err) => {
+                        app.set_toast(format!("Card search task failed: {err}"), true, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn analytics_jump_to_tos_topic(&mut self, subject: String, tos_topic_id: String) {
+        self.analytics.tos_view_mode = TosViewMode::Hierarchy;
+        if let Some((subj_code, parent_id)) = resolve_parent_topic_for_any_tos_id(&tos_topic_id) {
+            if self.analytics.subject_filter != "ALL" && self.analytics.subject_filter != subj_code {
+                self.analytics.subject_filter = subj_code.to_string();
+            }
+            self.analytics.selected_parent_topic_id = Some(parent_id.to_string());
+        } else {
+            self.analytics.subject_filter = subject;
+        }
+    }
+
+    pub fn analytics_request_card_ai(&mut self, card: CardByTosTopicItem, cx: &mut Context<Self>) {
+        let card_id = card.id.clone();
+
+        // Toggle closed if already expanded
+        if self.analytics.ai_expanded.contains(&card_id) {
+            self.analytics.ai_expanded.remove(&card_id);
+            cx.notify();
+            return;
+        }
+
+        // Open immediately if cached in-session (zero redundant API calls)
+        if self.analytics.ai_explanations.contains_key(&card_id) {
+            self.analytics.ai_expanded.insert(card_id);
+            cx.notify();
+            return;
+        }
+
+        self.analytics.ai_expanded.insert(card_id.clone());
+        if self.analytics.ai_loading.contains(&card_id) {
+            cx.notify();
+            return;
+        }
+        self.analytics.ai_loading.insert(card_id.clone());
+        cx.notify();
+
+        let groq = self.services.groq.clone();
+        let rt = self.rt.clone();
+        let is_mcq = card.card_type.eq_ignore_ascii_case("mcq")
+            && card.choices.as_ref().is_some_and(|c| !c.is_empty());
+
+        cx.spawn(async move |entity, cx| {
+            let resp = rt
+                .spawn(async move {
+                    if is_mcq {
+                        let req = ExplainQuestionPayload {
+                            question: card.preview.clone(),
+                            choices: card.choices.clone().unwrap_or_default(),
+                            correct_answer_index: parse_answer_index(card.answer.as_ref())
+                                .unwrap_or(0),
+                        };
+                        groq.explain_question(&req).await
+                    } else {
+                        let term = if card.card_type.eq_ignore_ascii_case("formula") {
+                            let formula_expr = card
+                                .latex
+                                .as_deref()
+                                .filter(|s| !s.trim().is_empty())
+                                .unwrap_or(&card.preview);
+                            if card.preview.trim().is_empty() || card.preview.trim() == formula_expr.trim() {
+                                formula_expr.to_string()
+                            } else {
+                                format!("{} — ${}$", card.preview.trim(), formula_expr.trim())
+                            }
+                        } else {
+                            card.preview.clone()
+                        };
+                        let mut def_parts = Vec::new();
+                        if let Some(d) = card.description.as_deref().filter(|s| !s.trim().is_empty()) {
+                            def_parts.push(d.trim().to_string());
+                        }
+                        if let Some(b) = card.back.as_deref().filter(|s| !s.trim().is_empty()) {
+                            def_parts.push(b.trim().to_string());
+                        }
+                        let vars = format_card_variables_text(card.variables.as_ref());
+                        if !vars.is_empty() {
+                            let joined = vars
+                                .into_iter()
+                                .map(|(k, v)| if k.is_empty() { v } else { format!("{k} = {v}") })
+                                .collect::<Vec<_>>()
+                                .join("; ");
+                            def_parts.push(format!("Variables: {joined}"));
+                        }
+                        if let Some(e) = card.explanation.as_deref().filter(|s| !s.trim().is_empty()) {
+                            def_parts.push(e.trim().to_string());
+                        }
+                        let definition = if def_parts.is_empty() {
+                            "(No definition provided)".to_string()
+                        } else {
+                            def_parts.join("\n")
+                        };
+                        let req = ExplainFlashcardPayload { term, definition };
+                        groq.explain_flashcard(&req).await
+                    }
+                })
+                .await;
+
+            let _ = entity.update(cx, |app, cx| {
+                app.analytics.ai_loading.remove(&card_id);
+                match resp {
+                    Ok(r) => {
+                        if let Some(t) = r.text {
+                            app.analytics.ai_explanations.insert(card_id, t);
+                        } else if r.error.as_deref() == Some("NO_KEY") {
+                            app.set_toast(
+                                "No API key configured — open Settings → AI Provider to add your key.",
+                                true,
+                                cx,
+                            );
+                        } else {
+                            app.set_toast(
+                                format!(
+                                    "AI error: {} {}",
+                                    r.error.unwrap_or_default(),
+                                    r.detail.unwrap_or_default()
+                                ),
+                                true,
+                                cx,
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        app.set_toast(format!("AI request failed: {e}"), true, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn render_analytics(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -809,6 +1248,138 @@ impl EcEngineApp {
                 c(INFO),
             ));
 
+        // Sub-mode switcher inside ToS Matrix (Hierarchy | Card Search)
+        let tos_mode = self.analytics.tos_view_mode;
+        let mode_pill = |id: &'static str,
+                         label: &'static str,
+                         icon_name: &'static str,
+                         target: TosViewMode,
+                         cx: &mut Context<Self>| {
+            let active = tos_mode == target;
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .px(px(12.0))
+                .py(px(6.0))
+                .rounded(px(7.0))
+                .bg(if active {
+                    c(ACCENT_TINT)
+                } else {
+                    rgba(0x000000_00).into()
+                })
+                .border_1()
+                .border_color(if active {
+                    c(ACCENT)
+                } else {
+                    rgba(0x000000_00).into()
+                })
+                .text_xs()
+                .font_family(FONT_MONO)
+                .font_weight(FontWeight::BOLD)
+                .text_color(if active { c(ACCENT) } else { c(TEXT_MUTED) })
+                .cursor_pointer()
+                .when(!active, |this| {
+                    this.hover(|s| s.bg(c(BG_SURFACE_HOVER)).text_color(c(TEXT_PRIMARY)))
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.analytics.tos_view_mode = target;
+                    this.open_context_menu = None;
+                    if target == TosViewMode::CardSearch && !this.analytics.card_search_loaded {
+                        this.analytics_run_card_search(true, cx);
+                    } else {
+                        cx.notify();
+                    }
+                }))
+                .child(icon(
+                    icon_name,
+                    12.5,
+                    if active { c(ACCENT) } else { c(TEXT_MUTED) },
+                ))
+                .child(label)
+        };
+
+        let mode_bar = div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(10.0))
+            .px(px(14.0))
+            .py(px(10.0))
+            .rounded(px(11.0))
+            .bg(c(BG_SURFACE))
+            .border_1()
+            .border_color(c(BORDER_DEFAULT))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(icon("layers", 15.0, c(ACCENT)))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_xs()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child("TOS MATRIX"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(c(TEXT_MUTED))
+                                    .child(if tos_mode == TosViewMode::CardSearch {
+                                        "Full-text keyword search across questions, choices, formulas, tags, and decks"
+                                    } else {
+                                        "PRC Table of Specifications topic hierarchy and subtopic inspection"
+                                    }),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .p(px(3.0))
+                    .rounded(px(9.0))
+                    .bg(c(BG_BUTTON_DARK))
+                    .border_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .child(mode_pill(
+                        "tos-mode-hierarchy",
+                        "HIERARCHY",
+                        "layers",
+                        TosViewMode::Hierarchy,
+                        cx,
+                    ))
+                    .child(mode_pill(
+                        "tos-mode-card-search",
+                        "CARD SEARCH",
+                        "search",
+                        TosViewMode::CardSearch,
+                        cx,
+                    )),
+            );
+
+        if tos_mode == TosViewMode::CardSearch {
+            return div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(14.0))
+                .child(kpi_strip)
+                .child(mode_bar)
+                .child(self.render_analytics_card_search(cx));
+        }
+
         // 2. Subject Filter Pills with per-subject card counts
         let mut filter_row = div()
             .w_full()
@@ -880,8 +1451,8 @@ impl EcEngineApp {
                     }))
                     .child(
                         div()
-                            .text_xs()
-                            .font_family(FONT_MONO)
+                            .text_size(px(13.0))
+                            .font_family(font_ui())
                             .font_weight(FontWeight::BOLD)
                             .text_color(if active { accent } else { c(TEXT_SECONDARY) })
                             .child(opt),
@@ -1152,7 +1723,7 @@ impl EcEngineApp {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scrollbar()
+                    .overflow_y_scrollbar_isolated()
                     .p(px(8.0))
                     .child(left_list),
             );
@@ -1455,7 +2026,7 @@ impl EcEngineApp {
                     div()
                         .flex_1()
                         .min_h_0()
-                        .overflow_y_scrollbar()
+                        .overflow_y_scrollbar_isolated()
                         .p(px(16.0))
                         .child(subtopic_list),
                 )
@@ -1490,8 +2061,814 @@ impl EcEngineApp {
             .flex_col()
             .gap(px(14.0))
             .child(kpi_strip)
+            .child(mode_bar)
             .child(filter_row)
             .child(master_detail)
+    }
+
+    // ── Shared Analytics Card Renderer (ToS Topic Viewer + ToS Card Search) ──
+
+    fn render_analytics_card_item(
+        &self,
+        card: &CardByTosTopicItem,
+        id_prefix: &str,
+        fallback_tid: Option<&str>,
+        total_cards: usize,
+        show_jump: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let card_id = card.id.clone();
+        let question_text = if card.preview.is_empty() {
+            "(No text preview)".to_string()
+        } else {
+            card.preview.clone()
+        };
+        let resolved_tid = card
+            .tos_topic_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or(fallback_tid);
+        let is_mcq = card.card_type.eq_ignore_ascii_case("mcq");
+        let is_formula = card.card_type.eq_ignore_ascii_case("formula");
+        let correct_idx = parse_answer_index(card.answer.as_ref());
+
+        // Left metadata pills (subject badge in search mode, deck name, #num, ToS tag)
+        let mut meta_left = div().flex().flex_wrap().items_center().gap(px(6.0));
+        if show_jump {
+            meta_left = meta_left.child(subject_badge(&card.subject));
+        }
+        meta_left = meta_left
+            .child(
+                div()
+                    .px(px(7.0))
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .bg(c(BG_BUTTON_DARK))
+                    .border_1()
+                    .border_color(c(BORDER_DEFAULT))
+                    .text_xs()
+                    .font_family(FONT_MONO)
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(c(TEXT_PRIMARY))
+                    .child(card.deck_name.to_uppercase()),
+            )
+            .child(
+                div()
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .bg(c(BG_BUTTON_DARK))
+                    .text_xs()
+                    .font_family(FONT_MONO)
+                    .text_color(c(TEXT_MUTED))
+                    .child(format!("#{}", card.card_number)),
+            )
+            .child(
+                div()
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .bg(c(BG_BUTTON_DARK))
+                    .border_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .text_xs()
+                    .font_family(FONT_MONO)
+                    .text_color(c(INFO))
+                    .child(card.card_type.to_uppercase()),
+            );
+
+        // Right metadata pills (Jump button + ToS topic chip)
+        let mut meta_right = div().flex().flex_wrap().items_center().gap(px(6.0));
+        if show_jump {
+            if let Some(tid) = card.tos_topic_id.as_deref().filter(|s| !s.trim().is_empty()) {
+                let jump_subj = card.subject.clone();
+                let jump_tid = tid.to_string();
+                meta_right = meta_right.child(
+                    div()
+                        .id(SharedString::from(format!("{id_prefix}-jump-{card_id}")))
+                        .px(px(8.0))
+                        .py(px(3.0))
+                        .rounded(px(5.0))
+                        .bg(c(BG_BUTTON_DARK))
+                        .border_1()
+                        .border_color(c(BORDER_DEFAULT))
+                        .cursor_pointer()
+                        .hover(|s| {
+                            s.bg(c(BG_SURFACE_HOVER))
+                                .border_color(c(BORDER_ACCENT))
+                                .text_color(c(ACCENT))
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.analytics_jump_to_tos_topic(jump_subj.clone(), jump_tid.clone());
+                            cx.notify();
+                        }))
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .text_size(px(10.5))
+                        .font_family(FONT_MONO)
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(c(TEXT_SECONDARY))
+                        .child(icon("layers", 11.0, c(TEXT_MUTED)))
+                        .child("JUMP →"),
+                );
+            }
+        }
+        if let Some(tid) = resolved_tid {
+            let label = if show_jump {
+                let title = resolve_tos_subtopic_title(tid);
+                if title == tid {
+                    tid.to_string()
+                } else {
+                    let short: String = title.chars().take(38).collect();
+                    if title.chars().count() > 38 {
+                        format!("{short}…")
+                    } else {
+                        short
+                    }
+                }
+            } else {
+                tid.to_string()
+            };
+            meta_right = meta_right.child(
+                div()
+                    .px(px(7.0))
+                    .py(px(2.5))
+                    .rounded(px(5.0))
+                    .bg(c(ACCENT_TINT))
+                    .border_1()
+                    .border_color(c(BORDER_ACCENT))
+                    .text_xs()
+                    .font_family(FONT_MONO)
+                    .text_color(c(ACCENT))
+                    .child(label),
+            );
+        } else if show_jump {
+            meta_right = meta_right.child(
+                div()
+                    .px(px(7.0))
+                    .py(px(2.5))
+                    .rounded(px(5.0))
+                    .bg(c(BG_BUTTON_DARK))
+                    .border_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .text_xs()
+                    .font_family(FONT_MONO)
+                    .text_color(c(WARN))
+                    .child("Untagged"),
+            );
+        }
+
+        let mut item = div()
+            .w_full()
+            .rounded(px(10.0))
+            .bg(c(BG_SURFACE_ALT))
+            .border_1()
+            .border_color(c(BORDER_DEFAULT))
+            .p(px(14.0))
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(meta_left)
+                    .child(meta_right),
+            )
+            .child(rich_text_block(&question_text, 13.5, c(TEXT_PRIMARY)));
+
+        // MCQ choices grid (2-col or stacked if long) with green Correct highlight
+        if is_mcq {
+            if let Some(choices) = card.choices.as_ref().filter(|c| !c.is_empty()) {
+                let stacked = should_stack_choices(choices);
+                let mut grid = div().w_full().flex().flex_col().gap(px(6.0));
+                let step = if stacked { 1 } else { 2 };
+                for pair_start in (0..choices.len()).step_by(step) {
+                    let mut row = div().w_full().flex().gap(px(8.0));
+                    for (offset, choice) in choices[pair_start..(pair_start + step).min(choices.len())]
+                        .iter()
+                        .enumerate()
+                    {
+                        let idx = pair_start + offset;
+                        let is_correct = correct_idx == Some(idx);
+                        let letter = CHOICE_LETTERS.get(idx).copied().unwrap_or("?");
+                        let choice_text = format_rich_text(choice);
+                        row = row.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .px(px(10.0))
+                                .py(px(8.0))
+                                .rounded(px(7.0))
+                                .bg(if is_correct {
+                                    c(MCQ_CORRECT_BG)
+                                } else {
+                                    c(BG_BUTTON_DARK)
+                                })
+                                .border_1()
+                                .border_color(if is_correct {
+                                    c(ACCENT)
+                                } else {
+                                    c(BORDER_SUBTLE)
+                                })
+                                .flex()
+                                .items_start()
+                                .justify_between()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .items_start()
+                                        .gap(px(7.0))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_family(FONT_MONO)
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(if is_correct {
+                                                    c(ACCENT)
+                                                } else {
+                                                    c(TEXT_MUTED)
+                                                })
+                                                .flex_shrink_0()
+                                                .child(format!("[{letter}]")),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_xs()
+                                                .text_color(if is_correct {
+                                                    c(TEXT_PRIMARY)
+                                                } else {
+                                                    c(TEXT_SECONDARY)
+                                                })
+                                                .child(choice_text),
+                                        ),
+                                )
+                                .when(is_correct, |this| {
+                                    this.child(
+                                        div()
+                                            .px(px(6.0))
+                                            .py(px(1.5))
+                                            .rounded(px(4.0))
+                                            .bg(c(ACCENT_TINT))
+                                            .text_xs()
+                                            .font_family(FONT_MONO)
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(c(ACCENT))
+                                            .flex_shrink_0()
+                                            .child("✓ Correct"),
+                                    )
+                                }),
+                        );
+                    }
+                    if !stacked && pair_start + 1 >= choices.len() {
+                        row = row.child(div().flex_1());
+                    }
+                    grid = grid.child(row);
+                }
+                item = item.child(grid);
+            }
+        } else if is_formula {
+            if let Some(tex) = card.latex.as_deref().filter(|s| !s.trim().is_empty()) {
+                item = item.child(
+                    div()
+                        .w_full()
+                        .px(px(12.0))
+                        .py(px(10.0))
+                        .rounded(px(7.0))
+                        .bg(c(BG_BUTTON_DARK))
+                        .border_1()
+                        .border_color(c(BORDER_ACCENT))
+                        .flex()
+                        .justify_center()
+                        .child(typst_math_view(tex, 16.0, 620.0, "#00FF41")),
+                );
+            }
+            if let Some(desc) = card.description.as_deref().filter(|s| !s.trim().is_empty()) {
+                item = item.child(rich_text_block(desc, 12.5, c(TEXT_SECONDARY)));
+            }
+            let vars = format_card_variables_text(card.variables.as_ref());
+            if !vars.is_empty() {
+                let mut var_box = div()
+                    .w_full()
+                    .px(px(10.0))
+                    .py(px(8.0))
+                    .rounded(px(7.0))
+                    .bg(c(BG_BUTTON_DARK))
+                    .border_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .flex()
+                    .flex_wrap()
+                    .gap_x(px(14.0))
+                    .gap_y(px(4.0));
+                for (sym, desc) in vars {
+                    var_box = var_box.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.0))
+                            .text_xs()
+                            .font_family(FONT_MONO)
+                            .when(!sym.is_empty(), |this| {
+                                this.child(
+                                    div()
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(c(ACCENT))
+                                        .child(format_rich_text(&sym)),
+                                )
+                                .child(div().text_color(c(TEXT_MUTED)).child("="))
+                            })
+                            .child(
+                                div()
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child(format_rich_text(&desc)),
+                            ),
+                    );
+                }
+                item = item.child(var_box);
+            }
+        } else if let Some(back_or_latex) = card
+            .back
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| card.latex.as_deref().filter(|s| !s.trim().is_empty()))
+            .or_else(|| card.description.as_deref().filter(|s| !s.trim().is_empty()))
+        {
+            item = item.child(
+                div()
+                    .w_full()
+                    .px(px(10.0))
+                    .py(px(8.0))
+                    .rounded(px(7.0))
+                    .bg(c(BG_BUTTON_DARK))
+                    .border_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .child(rich_text_block(back_or_latex, 12.5, c(TEXT_SECONDARY))),
+            );
+        }
+
+        if let Some(expl) = card.explanation.as_deref().filter(|s| !s.trim().is_empty()) {
+            item = item.child(
+                div()
+                    .w_full()
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(6.0))
+                    .bg(c(BG_SURFACE))
+                    .border_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .child(rich_text_block(&format!("Note: {expl}"), 12.0, c(TEXT_MUTED))),
+            );
+        }
+
+        if !card.tags.is_empty() {
+            let mut tags_row = div().w_full().flex().flex_wrap().items_center().gap(px(5.0));
+            for tag in card.tags.iter().take(8) {
+                tags_row = tags_row.child(
+                    div()
+                        .px(px(6.0))
+                        .py(px(1.5))
+                        .rounded(px(4.0))
+                        .bg(c(BG_BUTTON_DARK))
+                        .border_1()
+                        .border_color(c(BORDER_SUBTLE))
+                        .text_size(px(10.0))
+                        .font_family(FONT_MONO)
+                        .text_color(c(TEXT_MUTED))
+                        .child(format!("#{tag}")),
+                );
+            }
+            item = item.child(tags_row);
+        }
+
+        // Unified Action Bar: Get Context split button + AI Explain toggle
+        let ctx_data = build_analytics_card_context(card, total_cards);
+        let ctx_text = build_text_explanation_prompt(&ctx_data);
+        let ctx_visual = build_visual_breakdown_prompt(&ctx_data);
+        let menu_key = format!("{id_prefix}-ctx-{card_id}");
+        let menu_open = self.open_context_menu.as_deref() == Some(menu_key.as_str());
+        let menu_toggle = menu_key.clone();
+
+        let ai_open = self.analytics.ai_expanded.contains(&card_id);
+        let ai_loading = self.analytics.ai_loading.contains(&card_id);
+        let ai_cached = self.analytics.ai_explanations.get(&card_id).cloned();
+        let card_for_ai = card.clone();
+
+        item = item.child(
+            div()
+                .w_full()
+                .pt(px(4.0))
+                .border_t_1()
+                .border_color(c(BORDER_SUBTLE))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.0))
+                .child(get_context_split_button(
+                    menu_key,
+                    menu_open,
+                    false,
+                    cx.listener(move |this, _, _, cx| {
+                        this.open_context_menu = None;
+                        cx.write_to_clipboard(ClipboardItem::new_string(ctx_text.clone()));
+                        this.set_toast("Copied Text Explanation context", false, cx);
+                    }),
+                    cx.listener(move |this, _, _, cx| {
+                        this.open_context_menu = None;
+                        cx.write_to_clipboard(ClipboardItem::new_string(ctx_visual.clone()));
+                        this.set_toast("Copied Visual Breakdown (Image) context", false, cx);
+                    }),
+                    cx.listener(move |this, _, _, cx| {
+                        if this.open_context_menu.as_deref() == Some(menu_toggle.as_str()) {
+                            this.open_context_menu = None;
+                        } else {
+                            this.open_context_menu = Some(menu_toggle.clone());
+                        }
+                        cx.notify();
+                    }),
+                ))
+                .child(lab_button(
+                    SharedString::from(format!("{id_prefix}-ai-btn-{card_id}")),
+                    if ai_open {
+                        "Hide Explain"
+                    } else if ai_cached.is_some() {
+                        "Show Explain"
+                    } else {
+                        "AI Explain"
+                    },
+                    Some("sparkles"),
+                    if ai_open {
+                        BtnVariant::Primary
+                    } else {
+                        BtnVariant::DeckAction
+                    },
+                    cx.listener(move |this, _, _, cx| {
+                        this.analytics_request_card_ai(card_for_ai.clone(), cx);
+                    }),
+                )),
+        );
+
+        if ai_open {
+            let ai_copy = ai_cached.clone().unwrap_or_default();
+            let ai_badge = active_ai_badge(&self.services.config);
+            item = item.child(ai_explanation_panel(
+                format!("{id_prefix}-ai-panel-{card_id}"),
+                ai_badge,
+                ai_loading,
+                ai_cached.as_deref(),
+                cx.listener(move |this, _, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(ai_copy.clone()));
+                    this.set_toast("Copied AI explanation", false, cx);
+                }),
+                cx.listener(|this, _, _, cx| {
+                    this.analytics_close_inspector();
+                    this.nav = NavTab::Settings;
+                    cx.notify();
+                }),
+            ));
+        }
+
+        item
+    }
+
+    // ── ToS Matrix: Card Search Sub-View ────────────────────────────────────
+
+    fn render_analytics_card_search(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let query_val = self.analytics.card_search_input.read(cx).value().to_string();
+        let has_query = !query_val.trim().is_empty();
+        let active_subj = self.analytics.card_search_subject.as_str();
+        let active_class = self.analytics.card_search_class;
+        let active_type = self.analytics.card_search_type.as_str();
+        let total = self.analytics.card_search_total;
+        let loaded_len = self.analytics.card_search_cards.len();
+        let loading = self.analytics.card_search_loading;
+
+        // Subject filter pills
+        let mut subj_pills = div().flex().flex_wrap().items_center().gap(px(6.0));
+        for opt in FILTER_OPTIONS {
+            let is_active = active_subj == opt;
+            let accent = if opt == "ALL" {
+                c(ACCENT)
+            } else {
+                subject_accent(opt)
+            };
+            let opt_str = opt.to_string();
+            subj_pills = subj_pills.child(
+                div()
+                    .id(SharedString::from(format!("cs-subj-{opt}")))
+                    .px(px(11.0))
+                    .py(px(5.5))
+                    .rounded(px(7.0))
+                    .bg(if is_active {
+                        c(ACCENT_TINT)
+                    } else {
+                        c(BG_BUTTON_DARK)
+                    })
+                    .border_1()
+                    .border_color(if is_active {
+                        accent
+                    } else {
+                        c(BORDER_DEFAULT)
+                    })
+                    .text_size(px(13.0))
+                    .font_family(font_ui())
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(if is_active { accent } else { c(TEXT_MUTED) })
+                    .cursor_pointer()
+                    .when(!is_active, |this| {
+                        this.hover(|s| s.bg(c(BG_SURFACE_HOVER)).text_color(c(TEXT_PRIMARY)))
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.analytics.card_search_subject = opt_str.clone();
+                        this.analytics_run_card_search(true, cx);
+                    }))
+                    .child(opt),
+            );
+        }
+
+        // Classification segmented pills (All Cards | Classified | Untagged)
+        let class_pill = |id: &'static str,
+                          label: &'static str,
+                          target: CardSearchClassFilter,
+                          cx: &mut Context<Self>| {
+            let is_active = active_class == target;
+            div()
+                .id(id)
+                .px(px(10.0))
+                .py(px(5.0))
+                .rounded(px(6.0))
+                .bg(if is_active {
+                    c(ACCENT_TINT)
+                } else {
+                    rgba(0x000000_00).into()
+                })
+                .border_1()
+                .border_color(if is_active {
+                    c(ACCENT)
+                } else {
+                    rgba(0x000000_00).into()
+                })
+                .text_xs()
+                .font_family(FONT_MONO)
+                .font_weight(FontWeight::BOLD)
+                .text_color(if is_active {
+                    c(ACCENT)
+                } else {
+                    c(TEXT_MUTED)
+                })
+                .cursor_pointer()
+                .when(!is_active, |this| {
+                    this.hover(|s| s.bg(c(BG_SURFACE_HOVER)).text_color(c(TEXT_PRIMARY)))
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.analytics.card_search_class = target;
+                    this.analytics_run_card_search(true, cx);
+                }))
+                .child(label)
+        };
+
+        let class_group = div()
+            .flex()
+            .items_center()
+            .gap(px(3.0))
+            .p(px(3.0))
+            .rounded(px(8.0))
+            .bg(c(BG_BUTTON_DARK))
+            .border_1()
+            .border_color(c(BORDER_SUBTLE))
+            .child(class_pill(
+                "cs-class-all",
+                "ALL CARDS",
+                CardSearchClassFilter::All,
+                cx,
+            ))
+            .child(class_pill(
+                "cs-class-classified",
+                "CLASSIFIED",
+                CardSearchClassFilter::Classified,
+                cx,
+            ))
+            .child(class_pill(
+                "cs-class-untagged",
+                "UNTAGGED",
+                CardSearchClassFilter::Untagged,
+                cx,
+            ));
+
+        // Card type filter pills (ALL | MCQ | FLASHCARD | FORMULA)
+        let mut type_pills = div()
+            .flex()
+            .items_center()
+            .gap(px(3.0))
+            .p(px(3.0))
+            .rounded(px(8.0))
+            .bg(c(BG_BUTTON_DARK))
+            .border_1()
+            .border_color(c(BORDER_SUBTLE));
+        for ct in CARD_SEARCH_TYPES {
+            let is_active = active_type == ct;
+            let ct_str = ct.to_string();
+            type_pills = type_pills.child(
+                div()
+                    .id(SharedString::from(format!("cs-type-{ct}")))
+                    .px(px(9.0))
+                    .py(px(5.0))
+                    .rounded(px(6.0))
+                    .bg(if is_active {
+                        c(0x00BFFF_1A)
+                    } else {
+                        rgba(0x000000_00).into()
+                    })
+                    .border_1()
+                    .border_color(if is_active {
+                        c(INFO)
+                    } else {
+                        rgba(0x000000_00).into()
+                    })
+                    .text_xs()
+                    .font_family(FONT_MONO)
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(if is_active { c(INFO) } else { c(TEXT_MUTED) })
+                    .cursor_pointer()
+                    .when(!is_active, |this| {
+                        this.hover(|s| s.bg(c(BG_SURFACE_HOVER)).text_color(c(TEXT_PRIMARY)))
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.analytics.card_search_type = ct_str.clone();
+                        this.analytics_run_card_search(true, cx);
+                    }))
+                    .child(ct),
+            );
+        }
+
+        // Search input box + Search / Clear buttons
+        let search_bar = div()
+            .w_full()
+            .p(px(14.0))
+            .rounded(px(12.0))
+            .bg(c(BG_SURFACE))
+            .border_1()
+            .border_color(c(BORDER_DEFAULT))
+            .shadow(subtle_card_shadows())
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.analytics.card_search_input).appearance(true)),
+                    )
+                    .when(has_query, |this| {
+                        this.child(lab_button(
+                            "cs-clear-btn",
+                            "Clear",
+                            Some("x"),
+                            BtnVariant::Secondary,
+                            cx.listener(|this, _, window, cx| {
+                                this.analytics
+                                    .card_search_input
+                                    .update(cx, |st, cx| st.set_value("", window, cx));
+                                this.analytics_run_card_search(true, cx);
+                            }),
+                        ))
+                    })
+                    .child(lab_button(
+                        "cs-search-btn",
+                        if loading { "Searching..." } else { "Search" },
+                        Some("search"),
+                        BtnVariant::Primary,
+                        cx.listener(|this, _, _, cx| {
+                            this.analytics_run_card_search(true, cx);
+                        }),
+                    )),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .child(subj_pills)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(type_pills)
+                            .child(class_group),
+                    ),
+            );
+
+        // Status strip
+        let status_bar = div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .px(px(2.0))
+            .child(
+                div()
+                    .text_xs()
+                    .font_family(FONT_MONO)
+                    .text_color(c(TEXT_MUTED))
+                    .child(if loading && loaded_len == 0 {
+                        "Searching library...".to_string()
+                    } else if total as usize > loaded_len {
+                        format!("Found {total} cards (showing {loaded_len})")
+                    } else {
+                        format!("Found {total} cards")
+                    }),
+            )
+            .child(lab_button(
+                "cs-return-hierarchy",
+                "Return to ToS Hierarchy",
+                Some("layers"),
+                BtnVariant::Ghost,
+                cx.listener(|this, _, _, cx| {
+                    this.analytics.tos_view_mode = TosViewMode::Hierarchy;
+                    this.open_context_menu = None;
+                    cx.notify();
+                }),
+            ));
+
+        // Card results list
+        let mut results_col = div().w_full().flex().flex_col().gap(px(12.0));
+        if self.analytics.card_search_cards.is_empty() && !loading {
+            results_col = results_col.child(empty_state_card(
+                "No matching cards found",
+                "Try a broader keyword or relax the subject, type, or classification filters above.",
+            ));
+        } else {
+            for card in &self.analytics.card_search_cards {
+                results_col = results_col.child(self.render_analytics_card_item(
+                    card,
+                    "cs",
+                    None,
+                    total.max(1) as usize,
+                    true,
+                    cx,
+                ));
+            }
+        }
+
+        let load_more_row = if (loaded_len as i64) < total {
+            let remaining = total - loaded_len as i64;
+            Some(
+                div()
+                    .w_full()
+                    .pt(px(6.0))
+                    .flex()
+                    .justify_center()
+                    .child(lab_button(
+                        "cs-load-more",
+                        if loading {
+                            "Loading more...".to_string()
+                        } else {
+                            format!("Load More Cards ({loaded_len} of {total} · {remaining} remaining)")
+                        },
+                        Some("chevron-down"),
+                        BtnVariant::Secondary,
+                        cx.listener(|this, _, _, cx| {
+                            if !this.analytics.card_search_loading {
+                                this.analytics_run_card_search(false, cx);
+                            }
+                        }),
+                    )),
+            )
+        } else {
+            None
+        };
+
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(search_bar)
+            .child(status_bar)
+            .child(results_col)
+            .when_some(load_more_row, |this, btn| this.child(btn))
     }
 
     // ── ToS Card Inspector Modal ────────────────────────────────────────────
@@ -1589,7 +2966,7 @@ impl EcEngineApp {
             );
         }
 
-        // Scrollable card items
+        // Scrollable card items (unified renderer with AI Explain + Get Context)
         let mut card_list = div().w_full().flex().flex_col().gap(px(12.0));
         if filtered_cards.is_empty() {
             card_list = card_list.child(empty_state_card(
@@ -1598,234 +2975,14 @@ impl EcEngineApp {
             ));
         } else {
             for card in filtered_cards {
-                let question_text = if card.preview.is_empty() {
-                    "(No text preview)".to_string()
-                } else {
-                    format_rich_text(&card.preview)
-                };
-                let tag_id = card
-                    .tos_topic_id
-                    .as_deref()
-                    .unwrap_or(&tid)
-                    .to_string();
-                let is_mcq = card.card_type.eq_ignore_ascii_case("mcq");
-                let correct_idx = parse_answer_index(card.answer.as_ref());
-
-                let mut item = div()
-                    .w_full()
-                    .rounded(px(10.0))
-                    .bg(c(BG_SURFACE_ALT))
-                    .border_1()
-                    .border_color(c(BORDER_DEFAULT))
-                    .p(px(14.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.0))
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .child(
-                                        div()
-                                            .px(px(7.0))
-                                            .py(px(2.0))
-                                            .rounded(px(4.0))
-                                            .bg(c(BG_BUTTON_DARK))
-                                            .border_1()
-                                            .border_color(c(BORDER_DEFAULT))
-                                            .text_xs()
-                                            .font_family(FONT_MONO)
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(c(TEXT_PRIMARY))
-                                            .child(card.deck_name.to_uppercase()),
-                                    )
-                                    .child(
-                                        div()
-                                            .px(px(6.0))
-                                            .py(px(2.0))
-                                            .rounded(px(4.0))
-                                            .bg(c(BG_BUTTON_DARK))
-                                            .text_xs()
-                                            .font_family(FONT_MONO)
-                                            .text_color(c(TEXT_MUTED))
-                                            .child(format!("#{}", card.card_number)),
-                                    )
-                                    .child(
-                                        div()
-                                            .px(px(6.0))
-                                            .py(px(2.0))
-                                            .rounded(px(4.0))
-                                            .bg(c(ACCENT_TINT))
-                                            .border_1()
-                                            .border_color(c(BORDER_ACCENT))
-                                            .text_xs()
-                                            .font_family(FONT_MONO)
-                                            .text_color(c(ACCENT))
-                                            .child(tag_id),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .px(px(6.0))
-                                    .py(px(2.0))
-                                    .rounded(px(4.0))
-                                    .bg(c(BG_BUTTON_DARK))
-                                    .border_1()
-                                    .border_color(c(BORDER_SUBTLE))
-                                    .text_xs()
-                                    .font_family(FONT_MONO)
-                                    .text_color(c(INFO))
-                                    .child(card.card_type.to_uppercase()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(c(TEXT_PRIMARY))
-                            .child(question_text),
-                    );
-
-                // 2-Column MCQ choices grid with correct answer highlight
-                if is_mcq {
-                    if let Some(choices) = card.choices.as_ref().filter(|c| !c.is_empty()) {
-                        let mut grid = div().w_full().flex().flex_col().gap(px(6.0));
-                        for pair_start in (0..choices.len()).step_by(2) {
-                            let mut row = div().w_full().flex().gap(px(8.0));
-                            for (offset, choice) in choices[pair_start..(pair_start + 2).min(choices.len())]
-                                .iter()
-                                .enumerate()
-                            {
-                                let idx = pair_start + offset;
-                                let is_correct = correct_idx == Some(idx);
-                                let letter = CHOICE_LETTERS.get(idx).copied().unwrap_or("?");
-                                let choice_text = format_rich_text(choice);
-                                row = row.child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .px(px(10.0))
-                                        .py(px(8.0))
-                                        .rounded(px(7.0))
-                                        .bg(if is_correct {
-                                            c(MCQ_CORRECT_BG)
-                                        } else {
-                                            c(BG_BUTTON_DARK)
-                                        })
-                                        .border_1()
-                                        .border_color(if is_correct {
-                                            c(ACCENT)
-                                        } else {
-                                            c(BORDER_SUBTLE)
-                                        })
-                                        .flex()
-                                        .items_start()
-                                        .justify_between()
-                                        .gap(px(8.0))
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .flex()
-                                                .items_start()
-                                                .gap(px(7.0))
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .font_family(FONT_MONO)
-                                                        .font_weight(FontWeight::BOLD)
-                                                        .text_color(if is_correct {
-                                                            c(ACCENT)
-                                                        } else {
-                                                            c(TEXT_MUTED)
-                                                        })
-                                                        .flex_shrink_0()
-                                                        .child(format!("[{letter}]")),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .text_xs()
-                                                        .text_color(if is_correct {
-                                                            c(TEXT_PRIMARY)
-                                                        } else {
-                                                            c(TEXT_SECONDARY)
-                                                        })
-                                                        .child(choice_text),
-                                                ),
-                                        )
-                                        .when(is_correct, |this| {
-                                            this.child(
-                                                div()
-                                                    .px(px(6.0))
-                                                    .py(px(1.5))
-                                                    .rounded(px(4.0))
-                                                    .bg(c(ACCENT_TINT))
-                                                    .text_xs()
-                                                    .font_family(FONT_MONO)
-                                                    .font_weight(FontWeight::BOLD)
-                                                    .text_color(c(ACCENT))
-                                                    .flex_shrink_0()
-                                                    .child("✓ Correct"),
-                                            )
-                                        }),
-                                );
-                            }
-                            if pair_start + 1 >= choices.len() {
-                                row = row.child(div().flex_1());
-                            }
-                            grid = grid.child(row);
-                        }
-                        item = item.child(grid);
-                    }
-                } else if let Some(back_or_latex) = card
-                    .latex
-                    .as_deref()
-                    .filter(|s| !s.trim().is_empty())
-                    .or_else(|| card.back.as_deref().filter(|s| !s.trim().is_empty()))
-                {
-                    item = item.child(
-                        div()
-                            .w_full()
-                            .px(px(10.0))
-                            .py(px(8.0))
-                            .rounded(px(7.0))
-                            .bg(c(BG_BUTTON_DARK))
-                            .border_1()
-                            .border_color(c(BORDER_SUBTLE))
-                            .text_xs()
-                            .text_color(c(TEXT_SECONDARY))
-                            .child(format_rich_text(back_or_latex)),
-                    );
-                }
-
-                if let Some(expl) = card.explanation.as_deref().filter(|s| !s.trim().is_empty()) {
-                    item = item.child(
-                        div()
-                            .w_full()
-                            .px(px(10.0))
-                            .py(px(6.0))
-                            .rounded(px(6.0))
-                            .bg(c(BG_SURFACE))
-                            .border_1()
-                            .border_color(c(BORDER_SUBTLE))
-                            .text_xs()
-                            .text_color(c(TEXT_MUTED))
-                            .child(format!("Note: {}", format_rich_text(expl))),
-                    );
-                }
-
-                card_list = card_list.child(item);
+                card_list = card_list.child(self.render_analytics_card_item(
+                    card,
+                    "insp",
+                    Some(&tid),
+                    total.max(1) as usize,
+                    false,
+                    cx,
+                ));
             }
         }
 
@@ -1833,6 +2990,7 @@ impl EcEngineApp {
             .id("tos-inspector-backdrop")
             .absolute()
             .inset_0()
+            .occlude()
             .bg(rgba(0x000000_CC))
             .flex()
             .items_center()
@@ -1984,7 +3142,7 @@ impl EcEngineApp {
                         div()
                             .flex_1()
                             .min_h_0()
-                            .overflow_y_scrollbar()
+                            .overflow_y_scrollbar_isolated()
                             .p(px(18.0))
                             .child(card_list),
                     ),
@@ -2352,7 +3510,7 @@ impl EcEngineApp {
                     .id("an-weak-scroll")
                     .w_full()
                     .max_h(px(290.0))
-                    .overflow_y_scrollbar()
+                    .overflow_y_scrollbar_isolated()
                     .pr(px(4.0))
                     .child(list),
             )
@@ -2391,12 +3549,12 @@ impl EcEngineApp {
                     } else {
                         rgba(0x000000_00).into()
                     })
-                    .font_family(FONT_MONO)
-                    .text_size(px(10.0))
+                    .font_family(font_ui())
+                    .text_size(px(12.0))
                     .font_weight(if active {
                         FontWeight::BOLD
                     } else {
-                        FontWeight::MEDIUM
+                        FontWeight::SEMIBOLD
                     })
                     .text_color(if active {
                         c(TEXT_ON_LIGHT)
@@ -3800,138 +4958,16 @@ impl EcEngineApp {
             .child(table)
         };
 
-        // ── 7. Question Length Z-Score Outlier Analysis ─────────────────────────
-        let zscore_section = {
-            let lengths: Vec<f64> = self
-                .analytics
-                .question_lengths
-                .iter()
-                .filter(|i| i.qlen > 0)
-                .map(|i| i.qlen as f64)
-                .collect();
-            let n = lengths.len();
-            let mean = if n > 0 {
-                lengths.iter().sum::<f64>() / n as f64
-            } else {
-                0.0
-            };
-            let std_dev = if n > 1 {
-                let var = lengths.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (n - 1) as f64;
-                var.sqrt()
-            } else {
-                0.0
-            };
-            let mut z2 = 0usize;
-            let mut z3 = 0usize;
-            let mut max_z = 0.0f64;
-            let mut subj_outliers: HashMap<String, (usize, usize)> = HashMap::new();
-            if std_dev > 0.0 {
-                for item in &self.analytics.question_lengths {
-                    if item.qlen <= 0 {
-                        continue;
-                    }
-                    let z = ((item.qlen as f64 - mean) / std_dev).abs();
-                    if z > max_z {
-                        max_z = z;
-                    }
-                    let entry = subj_outliers.entry(item.subject.clone()).or_insert((0, 0));
-                    entry.1 += 1;
-                    if z > 2.0 {
-                        z2 += 1;
-                        entry.0 += 1;
-                    }
-                    if z > 3.0 {
-                        z3 += 1;
-                    }
-                }
-            }
-            let mut sub_rows = div().w_full().flex().flex_col().gap(px(5.0));
-            for sub in self.config.active_subjects() {
-                let (out_cnt, tot) = subj_outliers.get(&sub).copied().unwrap_or((0, 0));
-                let pct = if tot > 0 {
-                    (out_cnt as f64 / tot as f64) * 100.0
-                } else {
-                    0.0
-                };
-                let col = c_rgb(self.config.subject_color_rgb(&sub));
-                sub_rows = sub_rows.child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .text_xs()
-                        .font_family(FONT_MONO)
-                        .child(
-                            div()
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(col)
-                                .child(self.config.subject_label(&sub)),
-                        )
-                        .child(
-                            div()
-                                .text_color(c(TEXT_SECONDARY))
-                                .child(if tot > 0 {
-                                    format!("{out_cnt}/{tot} ({pct:.1}%) |z| > 2")
-                                } else {
-                                    "0 cards".to_string()
-                                }),
-                        ),
-                );
-            }
-
-            section_card(
-                "Question Length Z-Score Outlier Analysis",
-                "zap",
-                Some(format!("μ = {mean:.0} · σ = {std_dev:.0} · max |z| = {max_z:.2}")),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_start()
-                    .gap(px(16.0))
-                    .flex_wrap()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.0))
-                            .child(kpi_tile(
-                                "|Z| > 2.0",
-                                format!("{z2}"),
-                                "Moderate outliers".to_string(),
-                                c(WARN),
-                            ))
-                            .child(kpi_tile(
-                                "|Z| > 3.0",
-                                format!("{z3}"),
-                                "Extreme stems".to_string(),
-                                c(DANGER),
-                            )),
-                    )
-                    .child(div().flex_1().min_w(px(280.0)).child(sub_rows)),
-            )
-        };
-
         div()
             .w_full()
-            .flex()
-            .flex_col()
+            .grid()
+            .grid_cols(2)
             .gap(px(14.0))
-            .child(
-                div()
-                    .w_full()
-                    .grid()
-                    .grid_cols(2)
-                    .gap(px(14.0))
-                    .child(bias_section)
-                    .child(len_section)
-                    .child(rt_section)
-                    .child(endurance_section)
-                    .child(anova_section)
-                    .child(contingency_section),
-            )
-            .child(zscore_section)
+            .child(bias_section)
+            .child(len_section)
+            .child(rt_section)
+            .child(endurance_section)
+            .child(anova_section)
+            .child(contingency_section)
     }
 }

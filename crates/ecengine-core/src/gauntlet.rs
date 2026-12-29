@@ -51,30 +51,30 @@ fn db_name_to_code(name: &str) -> String {
 
 const NOT_PROBLEM_SOLVING: &str = "(
   NOT (
-    (json_extract(c.data, '$.solutionImagePath') IS NOT NULL AND json_extract(c.data, '$.solutionImagePath') != '' AND json_extract(c.data, '$.choices') GLOB '*[0-9]*')
+    (COALESCE(json_extract(c.data, '$.solutionImagePath'), '') != '' AND COALESCE(json_extract(c.data, '$.choices'), '') GLOB '*[0-9]*')
     OR
     (
       (
-        json_extract(c.data, '$.choices[0]') GLOB '[0-9]*'
-        OR json_extract(c.data, '$.choices[0]') GLOB '[-+.]*'
-        OR json_extract(c.data, '$.choices[0]') GLOB '([0-9]*'
-        OR json_extract(c.data, '$.choices[0]') GLOB '$*'
+        COALESCE(json_extract(c.data, '$.choices[0]'), '') GLOB '[0-9]*'
+        OR COALESCE(json_extract(c.data, '$.choices[0]'), '') GLOB '[-+.]*'
+        OR COALESCE(json_extract(c.data, '$.choices[0]'), '') GLOB '([0-9]*'
+        OR COALESCE(json_extract(c.data, '$.choices[0]'), '') GLOB '$*'
       )
       AND (
-        json_extract(c.data, '$.choices[1]') GLOB '[0-9]*'
-        OR json_extract(c.data, '$.choices[1]') GLOB '[-+.]*'
-        OR json_extract(c.data, '$.choices[1]') GLOB '([0-9]*'
-        OR json_extract(c.data, '$.choices[1]') GLOB '$*'
+        COALESCE(json_extract(c.data, '$.choices[1]'), '') GLOB '[0-9]*'
+        OR COALESCE(json_extract(c.data, '$.choices[1]'), '') GLOB '[-+.]*'
+        OR COALESCE(json_extract(c.data, '$.choices[1]'), '') GLOB '([0-9]*'
+        OR COALESCE(json_extract(c.data, '$.choices[1]'), '') GLOB '$*'
       )
     )
     OR
     (
-      json_extract(c.data, '$.choices') GLOB '*[0-9]*'
+      COALESCE(json_extract(c.data, '$.choices'), '') GLOB '*[0-9]*'
       AND (
-        json_extract(c.data, '$.question') LIKE 'Calculate %'
-        OR json_extract(c.data, '$.question') LIKE 'Determine %'
-        OR json_extract(c.data, '$.question') LIKE 'Compute %'
-        OR json_extract(c.data, '$.question') LIKE 'Find the %'
+        COALESCE(json_extract(c.data, '$.question'), '') LIKE 'Calculate %'
+        OR COALESCE(json_extract(c.data, '$.question'), '') LIKE 'Determine %'
+        OR COALESCE(json_extract(c.data, '$.question'), '') LIKE 'Compute %'
+        OR COALESCE(json_extract(c.data, '$.question'), '') LIKE 'Find the %'
       )
     )
   )

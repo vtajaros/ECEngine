@@ -243,9 +243,23 @@ const MIGRATIONS: &[Migration] = &[
             "CREATE INDEX IF NOT EXISTS idx_gauntlet_allowed_card ON gauntlet_allowed_cards(card_id)",
         ],
     },
+    Migration {
+        version: 19,
+        sqls: &[
+            "CREATE TABLE IF NOT EXISTS anki_import_map (
+         card_id TEXT PRIMARY KEY REFERENCES cards(id) ON DELETE CASCADE,
+         anki_note_guid TEXT NOT NULL,
+         anki_note_id INTEGER NOT NULL,
+         anki_card_ord INTEGER NOT NULL,
+         anki_model_name TEXT,
+         imported_at INTEGER NOT NULL
+       )",
+            "CREATE INDEX IF NOT EXISTS idx_anki_import_guid_ord ON anki_import_map(anki_note_guid, anki_card_ord)",
+        ],
+    },
 ];
 
-pub const LATEST_SCHEMA_VERSION: i32 = 18;
+pub const LATEST_SCHEMA_VERSION: i32 = 19;
 
 pub fn ensure_bootstrap_tables(conn: &Connection) -> Result<()> {
     conn.execute_batch(

@@ -293,10 +293,15 @@ pub fn record_activity(conn: &Connection, payload: &RecordActivityInput) -> Resu
 }
 
 pub fn update_time_spent(conn: &Connection, today: &str, minutes: f64) -> Result<()> {
+    if !minutes.is_finite() || minutes < 0.0 {
+        return Err(CoreError::Validation(format!(
+            "Invalid minutes value for time spent: {minutes}"
+        )));
+    }
     conn.execute(
         "INSERT INTO study_activity (day, count, time_spent)
          VALUES (?, 0, ?)
-         ON CONFLICT(day) DO UPDATE SET time_spent = time_spent + excluded.time_spent",
+         ON CONFLICT(day) DO UPDATE SET time_spent = COALESCE(time_spent, 0) + excluded.time_spent",
         params![today, minutes],
     )?;
     Ok(())

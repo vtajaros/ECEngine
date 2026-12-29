@@ -40,4 +40,11 @@ impl AppServices {
         let dir = self.config.resolve_images_path();
         self.images.resolve_safe_path(&dir, filename).ok().flatten()
     }
+
+    pub fn resolve_audio_media(&self, filename: &str) -> Option<std::path::PathBuf> {
+        let dir = self.config.resolve_audio_media_path();
+        ecengine_core::import::anki::resolve_safe_audio_path(&dir, filename)
+            .ok()
+            .flatten()
+    }
 }

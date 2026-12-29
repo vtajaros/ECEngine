@@ -33,14 +33,14 @@ pub fn now_millis() -> i64 {
 /// Returns true if a row was inserted (card existed), false otherwise.
 pub fn log_attempt(conn: &Connection, a: &AttemptInput<'_>) -> Result<bool> {
     let ts: i64 = match a.answered_at {
-        Some(v) if v.is_finite() => v.trunc() as i64,
+        Some(v) if v.is_finite() && (0.0..=4_102_444_800_000.0).contains(&v) => v.trunc() as i64,
         _ => now_millis(),
     };
     let day = local_day(ts);
 
     let response_ms: Option<i64> = a.response_ms.and_then(|raw| {
-        if raw.is_finite() && raw.fract() == 0.0 && (0.0..=3_600_000.0).contains(&raw) {
-            Some(raw as i64)
+        if raw.is_finite() && (0.0..=3_600_000.0).contains(&raw) {
+            Some(raw.round() as i64)
         } else {
             None
         }

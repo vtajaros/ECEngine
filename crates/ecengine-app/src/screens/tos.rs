@@ -963,7 +963,6 @@ impl EcEngineApp {
 
                         // Also display individual syllabus subtopics + inline library card coverage
                         if !matching_subs.is_empty() {
-                            let prefix_id = topic.id.trim_end_matches(".0");
                             let mut sub_section = div()
                                 .w_full()
                                 .px(px(18.0))
@@ -982,8 +981,8 @@ impl EcEngineApp {
                                         .text_color(c(TEXT_MUTED))
                                         .child("SYLLABUS SUBTOPICS & DECK COVERAGE"),
                                 );
-                            for (si, sub) in matching_subs.iter().enumerate() {
-                                let sub_id = format!("{prefix_id}.{}", si + 1);
+                            for sub in &matching_subs {
+                                let sub_id = ecengine_core::tos::subtopic_id(&spec.code, sub);
                                 let stat_opt = self.looksfam.tos_stats.get(&sub_id);
                                 sub_section = sub_section.child(
                                     div()

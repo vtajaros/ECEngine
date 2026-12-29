@@ -268,6 +268,9 @@ impl PrintViewWindow {
                             .to_string();
                         let image_path = obj
                             .get("imagePath")
+                            .or_else(|| obj.get("imagePathFront"))
+                            .or_else(|| obj.get("imageFront"))
+                            .or_else(|| obj.get("explanationImagePath"))
                             .and_then(Value::as_str)
                             .filter(|s| !s.trim().is_empty())
                             .map(String::from);
@@ -319,6 +322,9 @@ impl PrintViewWindow {
                             .to_string();
                         let image_path = obj
                             .get("imagePath")
+                            .or_else(|| obj.get("imagePathFront"))
+                            .or_else(|| obj.get("imageFront"))
+                            .or_else(|| obj.get("explanationImagePath"))
                             .and_then(Value::as_str)
                             .filter(|s| !s.trim().is_empty())
                             .map(String::from);
@@ -347,13 +353,17 @@ impl PrintViewWindow {
                             .unwrap_or("")
                             .to_string();
                         let image_path = obj
-                            .get("imagePath")
+                            .get("imagePathFront")
+                            .or_else(|| obj.get("imageFront"))
+                            .or_else(|| obj.get("imagePath"))
                             .and_then(Value::as_str)
                             .filter(|s| !s.trim().is_empty())
                             .map(String::from);
                         let image_back_path = obj
-                            .get("imagePathBack")
+                            .get("imageBack")
+                            .or_else(|| obj.get("imagePathBack"))
                             .or_else(|| obj.get("solutionImagePath"))
+                            .or_else(|| obj.get("explanationImagePath"))
                             .and_then(Value::as_str)
                             .filter(|s| !s.trim().is_empty())
                             .map(String::from);
@@ -503,7 +513,9 @@ impl PrintViewWindow {
             return;
         }
         let key = event.keystroke.key.as_str();
-        if event.keystroke.modifiers.control && key.eq_ignore_ascii_case("f") {
+        if (event.keystroke.modifiers.control || event.keystroke.modifiers.platform)
+            && key.eq_ignore_ascii_case("f")
+        {
             self.search_open = !self.search_open;
             if self.search_open {
                 let fh = self.search_input.read(cx).focus_handle(cx);
@@ -1750,6 +1762,7 @@ impl Render for PrintViewWindow {
                     .id("pv-lightbox")
                     .absolute()
                     .inset_0()
+                    .occlude()
                     .bg(rgba(0x000000_D8))
                     .flex()
                     .items_center()

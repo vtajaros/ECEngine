@@ -275,8 +275,8 @@ fn parse_naive_date(raw: Option<&str>) -> Option<NaiveDate> {
     if s.is_empty() {
         return None;
     }
-    let slice = &s[..s.len().min(10)];
-    NaiveDate::parse_from_str(slice, "%Y-%m-%d").ok()
+    let prefix: String = s.chars().take(10).collect();
+    NaiveDate::parse_from_str(&prefix, "%Y-%m-%d").ok()
 }
 
 fn compute_study_streak(dates: &[String], activity: &[ActivityHistoryRow]) -> i64 {
@@ -345,7 +345,10 @@ fn format_session_date(finished: Option<&Value>, started: Option<&Value>) -> Str
             s.chars().take(16).collect()
         }
         Value::Number(n) => {
-            if let Some(raw) = n.as_i64() {
+            let raw_opt = n
+                .as_i64()
+                .or_else(|| n.as_f64().filter(|f| f.is_finite()).map(|f| f.round() as i64));
+            if let Some(raw) = raw_opt {
                 let ts_ms = if raw > 1_000_000_000_000 {
                     raw
                 } else {

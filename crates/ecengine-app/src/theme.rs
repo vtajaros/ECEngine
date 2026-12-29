@@ -81,6 +81,8 @@ pub const SUBJ_ECT: u32 = 0x06B6D4_FF; // #06B6D4 cyan
 pub const FONT_DISPLAY: &str = "Orbitron";
 pub const FONT_UI: &str = "Rajdhani";
 pub const FONT_MONO: &str = "JetBrains Mono";
+pub const FONT_MATH: &str = "NewComputerModern";
+pub const FONT_MATH_SYM: &str = "NewComputerModern Math";
 pub const FONT_SYSTEM: &str = "sans-serif";
 
 static USE_ELECTRON_FONTS: AtomicBool = AtomicBool::new(true);

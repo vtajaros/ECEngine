@@ -138,7 +138,13 @@ pub fn save_image(
         })
         .take(48)
         .collect();
-    let filename = format!("{}_{}.webp", chrono::Utc::now().timestamp_millis(), safe_base);
+    let short_id = &uuid::Uuid::new_v4().simple().to_string()[..8];
+    let filename = format!(
+        "{}_{}_{}.webp",
+        chrono::Utc::now().timestamp_millis(),
+        short_id,
+        safe_base
+    );
     let dest_path = images_dir.join(&filename);
 
     let img = image::open(src_path).map_err(|e| CoreError::Image(e.to_string()))?;
@@ -149,9 +155,17 @@ pub fn save_image(
         img
     };
 
-    let encoder = Encoder::from_image(&resized).map_err(|e| CoreError::Image(e.to_string()))?;
+    // webp::Encoder::from_image only supports RGB8/RGBA8; convert grayscale/16-bit images cleanly.
+    let rgba = image::DynamicImage::ImageRgba8(resized.to_rgba8());
+    let encoder = Encoder::from_image(&rgba).map_err(|e| CoreError::Image(e.to_string()))?;
     let webp_data = encoder.encode(85.0);
-    std::fs::write(&dest_path, &*webp_data)?;
+    {
+        use std::io::Write as _;
+        let mut tmp = tempfile::NamedTempFile::new_in(images_dir)?;
+        tmp.write_all(&webp_data)?;
+        tmp.as_file().sync_all()?;
+        tmp.persist(&dest_path).map_err(|e| CoreError::Io(e.error))?;
+    }
 
     if let Some(idx) = index {
         idx.register_file(images_dir, &filename);

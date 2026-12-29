@@ -1,4 +1,7 @@
-use crate::db::{resolve_or_create_folder_id, upsert_imported_topic, ImportedTopicRow};
+use crate::db::{
+    delete_cards_with_progress, resolve_or_create_folder_id, upsert_imported_topic,
+    ImportedTopicRow,
+};
 use crate::error::{CoreError, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -347,17 +350,23 @@ pub fn import_decks(
         )?;
 
         let insert_topic = |conn: &Connection, t: &TransferTopicRow, new_id: String, new_name: String| -> Result<()> {
-            let folder_name = t.folder_name.as_deref().unwrap_or("Uncategorized");
-            let import_folder_id = resolve_or_create_folder_id(conn, folder_name, None, "study")?;
             let folder_exists = match t.folder_id.as_deref() {
                 Some(fid) if !fid.is_empty() => conn
-                    .query_row("SELECT id FROM folders WHERE id = ? LIMIT 1", params![fid], |r| {
-                        r.get::<_, String>(0)
-                    })
+                    .query_row(
+                        "SELECT id FROM folders WHERE id = ? AND scope = 'study' LIMIT 1",
+                        params![fid],
+                        |r| r.get::<_, String>(0),
+                    )
                     .optional()?,
                 _ => None,
             };
-            let target_folder_id = folder_exists.or(import_folder_id);
+            let target_folder_id = match folder_exists {
+                Some(fid) => Some(fid),
+                None => {
+                    let folder_name = t.folder_name.as_deref().unwrap_or("Uncategorized");
+                    resolve_or_create_folder_id(conn, folder_name, None, "study")?
+                }
+            };
             let row = ImportedTopicRow {
                 id: new_id,
                 name: new_name,
@@ -371,6 +380,22 @@ pub fn import_decks(
                 default_tos_topic_id: t.default_tos_topic_id.clone(),
             };
             upsert_imported_topic(conn, &row, target_folder_id.as_deref())
+        };
+
+        let resolve_safe_card_id = |conn: &Connection, candidate_id: &str, target_topic_id: &str| -> Result<String> {
+            let owner: Option<String> = conn
+                .query_row(
+                    "SELECT topic_id FROM cards WHERE id = ? LIMIT 1",
+                    params![candidate_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            match owner {
+                Some(existing_topic) if existing_topic != target_topic_id => {
+                    Ok(Uuid::new_v4().to_string())
+                }
+                _ => Ok(candidate_id.to_string()),
+            }
         };
 
         for t in &payload.topics {
@@ -420,9 +445,12 @@ pub fn import_decks(
             if a.status == ImportStatus::Conflict {
                 let target_id = a.existing_topic_id.clone().unwrap_or_else(|| t.id.clone());
                 insert_topic(&tx, t, target_id.clone(), t.name.clone())?;
+                let mut kept_ids: HashSet<String> = HashSet::with_capacity(cards.len());
                 for c in cards {
+                    let cid = resolve_safe_card_id(&tx, &c.id, &target_id)?;
+                    kept_ids.insert(cid.clone());
                     upsert_card.execute(params![
-                        c.id,
+                        cid,
                         target_id,
                         c.card_type,
                         c.data,
@@ -434,14 +462,28 @@ pub fn import_decks(
                         c.tos_topic_id.as_deref(),
                     ])?;
                 }
+                // Remove stale cards in the overwritten deck that are no longer in the import.
+                let existing_ids: Vec<String> = {
+                    let mut st = tx.prepare("SELECT id FROM cards WHERE topic_id = ?")?;
+                    let rows = st.query_map(params![target_id], |r| r.get::<_, String>(0))?;
+                    rows.filter_map(|r| r.ok()).collect()
+                };
+                let stale_ids: Vec<String> = existing_ids
+                    .into_iter()
+                    .filter(|id| !kept_ids.contains(id))
+                    .collect();
+                if !stale_ids.is_empty() {
+                    delete_cards_with_progress(&tx, &stale_ids)?;
+                }
                 summary.overwritten += 1;
                 continue;
             }
 
             insert_topic(&tx, t, t.id.clone(), t.name.clone())?;
             for c in cards {
+                let cid = resolve_safe_card_id(&tx, &c.id, &t.id)?;
                 upsert_card.execute(params![
-                    c.id,
+                    cid,
                     t.id,
                     c.card_type,
                     c.data,

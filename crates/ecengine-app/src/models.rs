@@ -195,6 +195,10 @@ pub struct ParsedStudyCard {
     pub explanation: String,
     pub image_front: Option<String>,
     pub image_back: Option<String>,
+    pub images_front: Vec<String>,
+    pub images_back: Vec<String>,
+    pub audio_front: Vec<String>,
+    pub audio_back: Vec<String>,
     pub ease_factor: f64,
     pub repetitions: i64,
     pub interval: i64,
@@ -278,11 +282,39 @@ impl ParsedStudyCard {
                         .and_then(Value::as_array)
                         .map(|a| {
                             a.iter()
-                                .map(|c| c.as_str().unwrap_or("").to_string())
+                                .map(|c| {
+                                    c.as_str()
+                                        .or_else(|| c.get("text").and_then(Value::as_str))
+                                        .unwrap_or("")
+                                        .to_string()
+                                })
                                 .collect()
                         })
                         .unwrap_or_default();
-                    let ans_idx = obj.get("answer").and_then(Value::as_u64).unwrap_or(0) as usize;
+                    let ans_idx = match obj.get("answer") {
+                        Some(Value::Number(n)) => n.as_u64().unwrap_or(0) as usize,
+                        Some(Value::String(s)) => {
+                            let t = s.trim();
+                            match t.to_ascii_uppercase().as_str() {
+                                "A" => 0,
+                                "B" => 1,
+                                "C" => 2,
+                                "D" => 3,
+                                "E" => 4,
+                                "F" => 5,
+                                _ => t
+                                    .parse::<usize>()
+                                    .ok()
+                                    .or_else(|| {
+                                        choices
+                                            .iter()
+                                            .position(|c| c.trim().eq_ignore_ascii_case(t))
+                                    })
+                                    .unwrap_or(0),
+                            }
+                        }
+                        _ => 0,
+                    };
                     let ans_text = choices.get(ans_idx).cloned().unwrap_or_default();
                     let expl = obj
                         .get("explanation")
@@ -338,6 +370,34 @@ impl ParsedStudyCard {
                 }
             };
 
+        let extract_str_list = |key: &str| -> Vec<String> {
+            obj.get(key)
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+
+        let mut images_front = extract_str_list("imagesFront");
+        if images_front.is_empty() {
+            if let Some(ref f) = image_front {
+                images_front.push(f.clone());
+            }
+        }
+        let mut images_back = extract_str_list("imagesBack");
+        if images_back.is_empty() {
+            if let Some(ref b) = image_back {
+                images_back.push(b.clone());
+            }
+        }
+        let audio_front = extract_str_list("audioFront");
+        let audio_back = extract_str_list("audioBack");
+
         Some(Self {
             id: r.id.clone(),
             card_type: r.card_type.clone(),
@@ -349,6 +409,10 @@ impl ParsedStudyCard {
             explanation,
             image_front,
             image_back,
+            images_front,
+            images_back,
+            audio_front,
+            audio_back,
             ease_factor: r.ease_factor,
             repetitions: r.repetitions,
             interval: r.interval,

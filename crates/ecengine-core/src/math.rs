@@ -13,6 +13,13 @@ use typst::{Library, LibraryExt, World};
 use typst_layout::PagedDocument;
 use typst_svg::SvgOptions;
 
+/// Returns the embedded OpenType math & serif fonts bundled via `typst-assets`
+/// (including `NewComputerModern` and `NewComputerModern Math`) so native GUIs can
+/// register authentic LaTeX math typography with zero extra binary size.
+pub fn bundled_math_fonts() -> Vec<&'static [u8]> {
+    typst_assets::fonts().collect()
+}
+
 /// Rendered transparent SVG math expression with its intrinsic pixel dimensions.
 #[derive(Debug, Clone)]
 pub struct RenderedMathSvg {
@@ -238,11 +245,11 @@ pub fn is_pure_math(text: &str) -> bool {
     if t.is_empty() || t.contains('\n') {
         return false;
     }
-    // Wrapped entirely in `$ ... $` or `$$ ... $$`
-    if ((t.starts_with("$$") && t.ends_with("$$") && t.len() > 4)
-        || (t.starts_with('$') && t.ends_with('$') && t.len() > 2))
-        && !t[1..t.len() - 1].contains('$')
-    {
+    // Wrapped entirely in `$$ ... $$` or `$ ... $`
+    if t.starts_with("$$") && t.ends_with("$$") && t.len() > 4 && !t[2..t.len() - 2].contains('$') {
+        return true;
+    }
+    if t.starts_with('$') && t.ends_with('$') && t.len() > 2 && !t[1..t.len() - 1].contains('$') {
         return true;
     }
     if !is_raw_latex(t) || t.contains('$') {
@@ -361,7 +368,8 @@ struct TypstMathEnv {
     fonts: Vec<Font>,
 }
 
-type SvgCacheMap = HashMap<(String, u16, String), RenderedMathSvg>;
+type SvgCacheKey = (bool, bool, String, u16, String);
+type SvgCacheMap = HashMap<SvgCacheKey, Option<RenderedMathSvg>>;
 
 static TYPST_ENV: OnceLock<TypstMathEnv> = OnceLock::new();
 static SVG_CACHE: OnceLock<Mutex<SvgCacheMap>> = OnceLock::new();
@@ -492,6 +500,10 @@ pub const MITEX_TYPST_PRELUDE: &str = r#"
 #let mitexmed = h(0.222em)
 #let mitexthick = h(0.278em)
 #let mitexnegthin = h(-0.167em)
+#let thinspace = h(0.167em)
+#let medspace = h(0.222em)
+#let thickspace = h(0.278em)
+#let negthinspace = h(-0.167em)
 #let mitexphantom(it) = hide(it)
 #let mitexcolor(c, it) = it
 "#;
@@ -513,12 +525,22 @@ pub fn is_math_bold() -> bool {
     MATH_BOLD.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+fn sanitize_hex_color(raw: &str) -> String {
+    let t = raw.trim();
+    if let Some(hex) = t.strip_prefix('#') {
+        if (hex.len() == 6 || hex.len() == 8) && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+            return t.to_string();
+        }
+    }
+    "#E8E8E8".to_string()
+}
+
 pub fn compile_typst_math_svg(
     latex: &str,
     font_size_pt: f32,
     hex_color: &str,
 ) -> Option<RenderedMathSvg> {
-    compile_typst_math_svg_inner(latex, font_size_pt, hex_color, true)
+    compile_typst_math_svg_cached(latex, font_size_pt, hex_color, true)
 }
 
 /// Renders an inline LaTeX expression to a tightly cropped transparent SVG suitable
@@ -528,25 +550,38 @@ pub fn compile_typst_inline_math_svg(
     font_size_pt: f32,
     hex_color: &str,
 ) -> Option<RenderedMathSvg> {
-    let key = (
-        format!("inline:{latex}"),
+    compile_typst_math_svg_cached(latex, font_size_pt, hex_color, false)
+}
+
+fn compile_typst_math_svg_cached(
+    latex: &str,
+    font_size_pt: f32,
+    hex_color: &str,
+    display: bool,
+) -> Option<RenderedMathSvg> {
+    let bold = is_math_bold();
+    let safe_color = sanitize_hex_color(hex_color);
+    let key: SvgCacheKey = (
+        display,
+        bold,
+        latex.to_string(),
         (font_size_pt * 10.0).round() as u16,
-        hex_color.to_string(),
+        safe_color.clone(),
     );
     let cache = SVG_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(guard) = cache.lock() {
         if let Some(hit) = guard.get(&key) {
-            return Some(hit.clone());
+            return hit.clone();
         }
     }
-    let rendered = compile_typst_math_svg_inner(latex, font_size_pt, hex_color, false)?;
+    let rendered = compile_typst_math_svg_inner(latex, font_size_pt, &safe_color, display, bold);
     if let Ok(mut guard) = cache.lock() {
         if guard.len() > 2048 {
             guard.clear();
         }
         guard.insert(key, rendered.clone());
     }
-    Some(rendered)
+    rendered
 }
 
 fn compile_typst_math_svg_inner(
@@ -554,28 +589,34 @@ fn compile_typst_math_svg_inner(
     font_size_pt: f32,
     hex_color: &str,
     display: bool,
+    bold: bool,
 ) -> Option<RenderedMathSvg> {
+    if latex.len() > 4096 {
+        return None;
+    }
     let normalized = normalize_latex(latex);
     if normalized.is_empty() {
         return None;
     }
 
     let typst_math = mitex::convert_math(&normalized, None).ok()?;
-    let color = hex_color.trim();
+    if typst_math.contains('$') {
+        return None;
+    }
+    let color = sanitize_hex_color(hex_color);
     let (margin, math_block) = if display {
-        ("6pt", format!("$ {typst_math} $"))
+        ("(x: 5pt, y: 7pt)", format!("$ {typst_math} $"))
     } else {
-        ("3.5pt", format!("${typst_math}$"))
+        ("(x: 2pt, y: 3pt)", format!("${typst_math}$"))
     };
-    let weight_clause = if is_math_bold() {
-        ", weight: \"bold\""
-    } else {
-        ""
-    };
+    let weight_clause = if bold { ", weight: \"bold\"" } else { "" };
+    // Prevent Typst's `layout_equation_inline` from shrinking frame height by `0.7 * leading`,
+    // which otherwise clips tall fractions (`\frac{dy}{y}`) and nested superscripts (`e^{x^2}`).
     let typst_src = format!(
         "{MITEX_TYPST_PRELUDE}\n\
          #set page(width: auto, height: auto, margin: {margin}, fill: none)\n\
-         #set text(size: {font_size_pt:.1}pt, fill: rgb(\"{color}\"){weight_clause})\n\
+         #set par(leading: 0pt)\n\
+         #set text(size: {font_size_pt:.1}pt, top-edge: \"bounds\", bottom-edge: \"bounds\", fill: rgb(\"{color}\"){weight_clause})\n\
          {math_block}"
     );
 
@@ -584,11 +625,11 @@ fn compile_typst_math_svg_inner(
     let page = doc.pages().first()?;
 
     let svg_str = typst_svg::svg(page, &SvgOptions::default());
-    // Convert Typst points (1pt = 96/72 px) to crisp logical pixels with vertical headroom so fractions never clip.
-    let min_w = if display { 24.0 } else { 10.0 };
-    let min_h = if display { 24.0 } else { 16.0 };
-    let width = (page.frame.width().to_pt() as f32 * (96.0 / 72.0)).max(min_w);
-    let height = (page.frame.height().to_pt() as f32 * (96.0 / 72.0) + 2.0).max(min_h);
+    // Convert Typst points (1pt = 96/72 px) to exact logical pixels matching the SVG viewBox aspect ratio.
+    let min_w = if display { 24.0 } else { 8.0 };
+    let min_h = if display { 24.0 } else { 14.0 };
+    let width = (page.frame.width().to_pt() as f32 * (96.0 / 72.0)).ceil().max(min_w);
+    let height = (page.frame.height().to_pt() as f32 * (96.0 / 72.0)).ceil().max(min_h);
 
     Some(RenderedMathSvg {
         svg: svg_str.into_bytes(),
@@ -605,28 +646,9 @@ pub fn latex_to_svg_measured(
     font_size_pt: f32,
     hex_color: &str,
 ) -> RenderedMathSvg {
-    let key = (
-        latex.to_string(),
-        (font_size_pt * 10.0).round() as u16,
-        hex_color.to_string(),
-    );
-    let cache = SVG_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Ok(guard) = cache.lock() {
-        if let Some(hit) = guard.get(&key) {
-            return hit.clone();
-        }
-    }
-
-    let rendered = compile_typst_math_svg(latex, font_size_pt, hex_color)
-        .unwrap_or_else(|| fallback_svg(latex, font_size_pt, hex_color));
-
-    if let Ok(mut guard) = cache.lock() {
-        if guard.len() > 2048 {
-            guard.clear();
-        }
-        guard.insert(key, rendered.clone());
-    }
-    rendered
+    let safe_color = sanitize_hex_color(hex_color);
+    compile_typst_math_svg_cached(latex, font_size_pt, &safe_color, true)
+        .unwrap_or_else(|| fallback_svg(latex, font_size_pt, &safe_color))
 }
 
 /// Renders a LaTeX expression into standalone SVG bytes.
@@ -937,7 +959,11 @@ impl Parser {
     }
 
     fn parse_atom_with_scripts(&mut self) -> Option<Node> {
-        let mut base = self.parse_atom()?;
+        let mut base = if matches!(self.peek(), Some('^' | '_')) {
+            Node::Text(String::new())
+        } else {
+            self.parse_atom()?
+        };
         let mut sup: Option<Box<Node>> = None;
         let mut sub: Option<Box<Node>> = None;
 
@@ -1104,6 +1130,66 @@ fn node_to_unicode(node: &Node) -> String {
             out
         }
     }
+}
+
+/// Returns `true` when an inline LaTeX expression requires 2D structural typesetting
+/// (fractions, roots, integrals, sums, matrices, overlines, vectors, etc.) via Typst SVG.
+/// Simple 1D linear expressions (e.g. `1.1\text{ eV}`, `_2`, `SiO_2`, `5.57\times10^{-13}`,
+/// `\lambda = hc/E`, `50\ \Omega`) return `false` so they render natively inside `StyledText`
+/// with exact baseline alignment, zero awkward horizontal gaps, and natural line wrapping.
+pub fn needs_structural_math_svg(latex: &str) -> bool {
+    let norm = normalize_latex(latex);
+    if norm.is_empty() {
+        return false;
+    }
+    const STRUCTURAL_TOKENS: &[&str] = &[
+        r"\frac",
+        r"\sqrt",
+        r"\int",
+        r"\iint",
+        r"\iiint",
+        r"\oint",
+        r"\sum",
+        r"\prod",
+        r"\lim",
+        r"\binom",
+        r"\choose",
+        r"\over",
+        r"\overline",
+        r"\underline",
+        r"\overbrace",
+        r"\underbrace",
+        r"\overset",
+        r"\underset",
+        r"\stackrel",
+        r"\vec",
+        r"\hat",
+        r"\bar",
+        r"\dot",
+        r"\ddot",
+        r"\begin",
+        r"\matrix",
+        r"\pmatrix",
+        r"\bmatrix",
+        r"\cases",
+        r"\\",
+    ];
+    if STRUCTURAL_TOKENS.iter().any(|tok| norm.contains(tok)) {
+        return true;
+    }
+    // Check if any subscript/superscript contains complex multi-token expressions or nested scripts
+    let bytes = norm.as_bytes();
+    for (idx, &b) in bytes.iter().enumerate() {
+        if (b == b'_' || b == b'^') && idx + 1 < bytes.len() && bytes[idx + 1] == b'{' {
+            if let Some(close_rel) = norm[idx + 2..].find('}') {
+                let inner = &norm[idx + 2..idx + 2 + close_rel];
+                if inner.contains('\\') || inner.contains('/') || inner.contains('{') {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Formats a standalone LaTeX math string into clean Unicode math text.
@@ -1574,13 +1660,22 @@ pub fn parse_rich_spans(input: &str) -> Vec<RichSpan> {
             }
         }
 
-        // *italic* (single-asterisk emphasis like *Copper*)
+        // *italic* (single-asterisk emphasis like *Copper* or *Bind-Energy $5.57\times10^{-13}$*)
         if chars[i] == '*' && i + 1 < n && !chars[i + 1].is_whitespace() {
             if let Some(rel) = chars[i + 1..].iter().position(|&c| c == '*' || c == '\n') {
                 if chars[i + 1 + rel] == '*' && rel > 0 {
                     flush_plain(&mut buf, &mut spans);
                     let inner: String = chars[i + 1..i + 1 + rel].iter().collect();
-                    spans.push(RichSpan::Italic(format_inline_scripts(&inner)));
+                    if inner.contains('$') || inner.contains(r"\(") || inner.contains(r"\[") {
+                        for sub in parse_rich_spans(&inner) {
+                            match sub {
+                                RichSpan::Plain(s) => spans.push(RichSpan::Italic(s)),
+                                other => spans.push(other),
+                            }
+                        }
+                    } else {
+                        spans.push(RichSpan::Italic(format_inline_scripts(&inner)));
+                    }
                     i = i + 1 + rel + 1;
                     continue;
                 }
@@ -1792,5 +1887,39 @@ mod tests {
             "Equation editor templates failed to compile:\n{}",
             failures.join("\n")
         );
+    }
+
+    #[test]
+    fn ai_inline_math_and_orphan_scripts_render_cleanly() {
+        // Orphan subscript like `SiO$_2$` must convert to `₂` without leaking `_2`
+        assert_eq!(latex_to_unicode("_2"), "₂");
+        assert_eq!(latex_to_unicode("^{2+}"), "²⁺");
+        assert_eq!(latex_to_unicode(r"1.1\text{ eV}"), "1.1 eV");
+        assert_eq!(latex_to_unicode(r"SiO_2"), "SiO₂");
+
+        // Simple 1D inline math stays inline in StyledText; 2D constructs use Typst SVG
+        assert!(!needs_structural_math_svg("_2"));
+        assert!(!needs_structural_math_svg(r"1.1\text{ eV}"));
+        assert!(!needs_structural_math_svg(r"5.57\times10^{-13}"));
+        assert!(needs_structural_math_svg(r"\frac{R_1 R_2}{R_1 + R_2}"));
+        assert!(needs_structural_math_svg(r"\sqrt{L_1 L_2}"));
+        assert!(needs_structural_math_svg(r"\int_0^1 x\,dx"));
+
+        // Italic span containing inline math should split math cleanly instead of leaking `$`
+        let spans = parse_rich_spans(r"*Bind-Energy -> $5.57\times10^{-13}$ m.*");
+        assert!(spans.iter().any(|s| matches!(s, RichSpan::InlineMath(t) if t == r"5.57\times10^{-13}")));
+
+        // Verify exact screenshot equations compile cleanly via Typst+MiTeX (zero fallback)
+        for expr in [
+            r"\frac{dy}{y} = 2x\,dx",
+            r"y = C e^{x^2}",
+            r"x(t) = \int_{-\infty}^{\infty} \text{rect}(f/B) e^{j 2\pi f t}\, df = B\,\text{sinc}(Bt)",
+            r"u_t = a^2 u_{xx}, \quad a^2 = \frac{k}{\rho c}",
+        ] {
+            let inline_svg = compile_typst_inline_math_svg(expr, 11.0, "#00FF41");
+            assert!(inline_svg.is_some(), "Inline Typst failed for: {expr}");
+            let display_svg = compile_typst_math_svg(expr, 15.0, "#00FF41");
+            assert!(display_svg.is_some(), "Display Typst failed for: {expr}");
+        }
     }
 }

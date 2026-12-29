@@ -13,7 +13,7 @@ use ecengine_core::tts::{check_voice_model_configured, TtsBackend, VoiceOption};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use ecengine_core::ui_state::UiState;
-use ecengine_core::updater::{check_for_update, UpdateCheckResult};
+use ecengine_core::updater::check_for_update;
 use gpui::{
     div, prelude::FluentBuilder, px, relative, AnyElement, AppContext, Context, Entity, FontWeight,
     Hsla, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
@@ -26,7 +26,7 @@ use gpui_component::Sizable;
 
 use crate::app::EcEngineApp;
 use crate::audio::SoundCue;
-use crate::components::{icon, lab_button, BtnVariant};
+use crate::components::{icon, lab_button, BtnVariant, IsolatedScrollExt};
 use crate::services::AppServices;
 use crate::theme::{
     apply_font_preset, c, subtle_card_shadows, ACCENT, ACCENT_TINT, BG_SURFACE, BG_SURFACE_ALT,
@@ -71,6 +71,7 @@ pub struct SettingsState {
     pub export_types: HashSet<String>,
     pub export_subject_filter: Option<String>,
     pub export_search_input: Entity<InputState>,
+    pub export_anki_scheduling: bool,
     // Conflict-Resolving JSON Import Modal state
     pub show_json_import_modal: bool,
     pub import_payload: Option<DeckPayload>,
@@ -169,6 +170,7 @@ impl SettingsState {
             export_types,
             export_subject_filter: None,
             export_search_input,
+            export_anki_scheduling: false,
             show_json_import_modal: false,
             import_payload: None,
             import_analysis: Vec::new(),
@@ -1961,8 +1963,17 @@ impl EcEngineApp {
                         }),
                     ))
                     .child(lab_button(
+                        "set-import-anki",
+                        "Import Anki .apkg",
+                        Some("upload"),
+                        BtnVariant::Secondary,
+                        cx.listener(|this, _, _, cx| {
+                            this.anki_open_import_picker(cx);
+                        }),
+                    ))
+                    .child(lab_button(
                         "set-export-json-decks",
-                        "Export JSON Decks",
+                        "Export Decks (JSON / .apkg)",
                         Some("download"),
                         BtnVariant::Secondary,
                         cx.listener(|this, _, _, cx| {
@@ -2201,6 +2212,9 @@ impl EcEngineApp {
                                         return;
                                     }
                                     this.settings.clear_all_armed = false;
+                                    if let Some(ref ctrl) = this.settings.bulk_tos_control {
+                                        ctrl.cancel();
+                                    }
                                     let db = this.services.db.clone();
                                     let db_p = this.services.config.resolve_db_path();
                                     let rt = this.rt.clone();
@@ -2216,8 +2230,15 @@ impl EcEngineApp {
                                             .await;
                                         let _ = entity.update(cx, |app, cx| match res {
                                             Ok(Ok(())) => {
+                                                app.analytics.loaded = false;
+                                                app.analytics.card_search_loaded = false;
+                                                app.analytics.card_search_cards.clear();
+                                                app.analytics.inspected_cards.clear();
+                                                app.analytics.ai_explanations.clear();
+                                                app.gauntlet.summary = None;
                                                 app.reload_library();
                                                 app.dashboard_refresh();
+                                                app.gauntlet_refresh();
                                                 app.set_toast(
                                                     "All decks & progress cleared (backup saved)",
                                                     false,
@@ -2384,12 +2405,27 @@ impl EcEngineApp {
                                         .unwrap_or_else(|| "GitHub Releases updater ready".into()),
                                 ),
                         )
+                        .when_some(self.update_modal_info.clone(), |this, info| {
+                            let ver = info
+                                .latest_version
+                                .clone()
+                                .unwrap_or_else(|| "latest".into());
+                            this.child(lab_button(
+                                "set-open-update-modal",
+                                format!("View Update v{ver}"),
+                                Some("download"),
+                                BtnVariant::Primary,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.open_update_modal(info.clone(), cx);
+                                }),
+                            ))
+                        })
                         .when_some(self.settings.update_release_url.clone(), |this, url| {
                             this.child(lab_button(
                                 "set-open-release-url",
-                                "View Release",
+                                "GitHub Release",
                                 Some("external-link"),
-                                BtnVariant::Primary,
+                                BtnVariant::Secondary,
                                 cx.listener(move |_this, _, _, cx| {
                                     cx.open_url(&url);
                                 }),
@@ -2415,35 +2451,37 @@ impl EcEngineApp {
                         cx.notify();
                         cx.spawn(async move |entity, cx| {
                             let res = rt
-                                .spawn(async move { check_for_update(&current, false).await })
+                                .spawn(async move { check_for_update(&current, true).await })
                                 .await;
                             let _ = entity.update(cx, |app, cx| {
                                 app.settings.checking_update = false;
                                 match res {
-                                    Ok(UpdateCheckResult {
-                                        update_available,
-                                        latest_version,
-                                        release_url,
-                                        error,
-                                        ..
-                                    }) => {
-                                        if let Some(err) = error {
+                                    Ok(info) => {
+                                        if let Some(err) = info.error {
                                             app.settings.update_status =
                                                 Some(format!("Update check failed: {err}"));
                                             app.settings.update_release_url = None;
                                         } else {
-                                            let ver =
-                                                latest_version.unwrap_or_else(|| "latest".into());
-                                            app.settings.update_release_url = if update_available {
-                                                release_url
-                                            } else {
-                                                None
-                                            };
-                                            app.settings.update_status = Some(if update_available {
+                                            let ver = info
+                                                .latest_version
+                                                .clone()
+                                                .unwrap_or_else(|| "latest".into());
+                                            app.settings.update_release_url =
+                                                if info.update_available {
+                                                    info.release_url.clone()
+                                                } else {
+                                                    None
+                                                };
+                                            app.settings.update_status = Some(if info.update_available {
                                                 format!("Update available: v{ver}")
                                             } else {
                                                 format!("Up to date (v{ver})")
                                             });
+                                            if info.update_available {
+                                                app.open_update_modal(info, cx);
+                                            } else {
+                                                app.update_modal_info = None;
+                                            }
                                         }
                                     }
                                     Err(e) => {
@@ -3375,7 +3413,7 @@ impl EcEngineApp {
         let mut list = div()
             .w_full()
             .max_h(px(320.0))
-            .overflow_y_scrollbar()
+            .overflow_y_scrollbar_isolated()
             .flex()
             .flex_col()
             .gap(px(6.0));
@@ -3456,6 +3494,7 @@ impl EcEngineApp {
             .id("json-export-backdrop")
             .absolute()
             .inset_0()
+            .occlude()
             .bg(gpui::rgba(0x000000_B8))
             .flex()
             .items_center()
@@ -3552,93 +3591,170 @@ impl EcEngineApp {
                                         "{sel_count} deck(s) · {total_selected_cards} matching card(s)"
                                     )),
                             )
-                            .child(lab_button(
-                                "exp-save-json",
-                                "Save .json Bundle",
-                                Some("download"),
-                                BtnVariant::Primary,
-                                cx.listener(|this, _, _, cx| {
-                                    let ids: Vec<String> = this
-                                        .settings
-                                        .export_selected_ids
-                                        .iter()
-                                        .cloned()
-                                        .collect();
-                                    let types: Vec<String> =
-                                        this.settings.export_types.iter().cloned().collect();
-                                    if ids.is_empty() || types.is_empty() {
-                                        this.set_toast(
-                                            "Select at least one deck and card type",
-                                            true,
-                                            cx,
-                                        );
-                                        return;
-                                    }
-                                    let rx = cx.prompt_for_new_path(
-                                        &crate::app::default_save_dir(),
-                                        Some("ecengine-decks-export.json"),
-                                    );
-                                    let db = this.services.db.clone();
-                                    let rt = this.rt.clone();
-                                    cx.spawn(async move |entity, cx| {
-                                        let Some(dest) =
-                                            rx.await.ok().and_then(|r| r.ok()).flatten()
-                                        else {
-                                            return;
-                                        };
-                                        let res = rt
-                                            .spawn(async move {
-                                                let payload = db
-                                                    .call(move |conn| {
-                                                        build_deck_export(
-                                                            conn,
-                                                            Some(&ids),
-                                                            Some(&types),
-                                                        )
-                                                    })
-                                                    .await?;
-                                                let json = serde_json::to_string_pretty(&payload)
-                                                    .map_err(|e| {
-                                                    ecengine_core::CoreError::Other(e.to_string())
-                                                })?;
-                                                let tmp = dest.with_extension("json.tmp");
-                                                std::fs::write(&tmp, &json)?;
-                                                if let Err(e) = std::fs::rename(&tmp, &dest) {
-                                                    let _ = std::fs::remove_file(&tmp);
-                                                    return Err(ecengine_core::CoreError::Io(e));
-                                                }
-                                                Ok::<(usize, usize), ecengine_core::CoreError>((
-                                                    payload.topics.len(),
-                                                    payload.cards.len(),
-                                                ))
+                            .child({
+                                let include_sched = self.settings.export_anki_scheduling;
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .id("exp-anki-sched-toggle")
+                                            .px(px(9.0))
+                                            .py(px(5.0))
+                                            .rounded(px(6.0))
+                                            .bg(if include_sched {
+                                                c(ACCENT_TINT)
+                                            } else {
+                                                c(BG_SURFACE_ALT)
                                             })
-                                            .await;
-                                        let _ = entity.update(cx, |app, cx| match res {
-                                            Ok(Ok((t, c_cnt))) => {
-                                                app.settings.show_json_export_modal = false;
-                                                app.set_toast(
-                                                    format!(
-                                                        "Exported {t} deck(s) ({c_cnt} cards) to JSON"
-                                                    ),
-                                                    false,
+                                            .border_1()
+                                            .border_color(if include_sched {
+                                                c(ACCENT)
+                                            } else {
+                                                c(BORDER_DEFAULT)
+                                            })
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.settings.export_anki_scheduling =
+                                                    !this.settings.export_anki_scheduling;
+                                                cx.notify();
+                                            }))
+                                            .font_family(crate::theme::font_ui())
+                                            .text_xs()
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(if include_sched {
+                                                c(ACCENT)
+                                            } else {
+                                                c(TEXT_SECONDARY)
+                                            })
+                                            .child(if include_sched {
+                                                "✓ Include SM-2"
+                                            } else {
+                                                "Include SM-2"
+                                            }),
+                                    )
+                                    .child(lab_button(
+                                        "exp-save-apkg",
+                                        "Save Anki .apkg",
+                                        Some("download"),
+                                        BtnVariant::Secondary,
+                                        cx.listener(|this, _, _, cx| {
+                                            let ids: Vec<String> = this
+                                                .settings
+                                                .export_selected_ids
+                                                .iter()
+                                                .cloned()
+                                                .collect();
+                                            let types: Vec<String> =
+                                                this.settings.export_types.iter().cloned().collect();
+                                            if ids.is_empty() || types.is_empty() {
+                                                this.set_toast(
+                                                    "Select at least one deck and card type",
+                                                    true,
                                                     cx,
                                                 );
+                                                return;
                                             }
-                                            Ok(Err(e)) => app.set_toast(
-                                                format!("JSON export failed: {e}"),
-                                                true,
+                                            let include_sched =
+                                                this.settings.export_anki_scheduling;
+                                            this.anki_export_decks_picker(
+                                                Some(ids),
+                                                Some(types),
+                                                "ecengine-anki-export.apkg".to_string(),
+                                                include_sched,
                                                 cx,
-                                            ),
-                                            Err(e) => app.set_toast(
-                                                format!("JSON export task error: {e}"),
-                                                true,
-                                                cx,
-                                            ),
-                                        });
-                                    })
-                                    .detach();
-                                }),
-                            )),
+                                            );
+                                        }),
+                                    ))
+                                    .child(lab_button(
+                                        "exp-save-json",
+                                        "Save .json Bundle",
+                                        Some("download"),
+                                        BtnVariant::Primary,
+                                        cx.listener(|this, _, _, cx| {
+                                            let ids: Vec<String> = this
+                                                .settings
+                                                .export_selected_ids
+                                                .iter()
+                                                .cloned()
+                                                .collect();
+                                            let types: Vec<String> =
+                                                this.settings.export_types.iter().cloned().collect();
+                                            if ids.is_empty() || types.is_empty() {
+                                                this.set_toast(
+                                                    "Select at least one deck and card type",
+                                                    true,
+                                                    cx,
+                                                );
+                                                return;
+                                            }
+                                            let rx = cx.prompt_for_new_path(
+                                                &crate::app::default_save_dir(),
+                                                Some("ecengine-decks-export.json"),
+                                            );
+                                            let db = this.services.db.clone();
+                                            let rt = this.rt.clone();
+                                            cx.spawn(async move |entity, cx| {
+                                                let Some(dest) =
+                                                    rx.await.ok().and_then(|r| r.ok()).flatten()
+                                                else {
+                                                    return;
+                                                };
+                                                let res = rt
+                                                    .spawn(async move {
+                                                        let payload = db
+                                                            .call(move |conn| {
+                                                                build_deck_export(
+                                                                    conn,
+                                                                    Some(&ids),
+                                                                    Some(&types),
+                                                                )
+                                                            })
+                                                            .await?;
+                                                        let json = serde_json::to_string_pretty(&payload)
+                                                            .map_err(|e| {
+                                                            ecengine_core::CoreError::Other(e.to_string())
+                                                        })?;
+                                                        let tmp = dest.with_extension("json.tmp");
+                                                        std::fs::write(&tmp, &json)?;
+                                                        if let Err(e) = std::fs::rename(&tmp, &dest) {
+                                                            let _ = std::fs::remove_file(&tmp);
+                                                            return Err(ecengine_core::CoreError::Io(e));
+                                                        }
+                                                        Ok::<(usize, usize), ecengine_core::CoreError>((
+                                                            payload.topics.len(),
+                                                            payload.cards.len(),
+                                                        ))
+                                                    })
+                                                    .await;
+                                                let _ = entity.update(cx, |app, cx| match res {
+                                                    Ok(Ok((t, c_cnt))) => {
+                                                        app.settings.show_json_export_modal = false;
+                                                        app.set_toast(
+                                                            format!(
+                                                                "Exported {t} deck(s) ({c_cnt} cards) to JSON"
+                                                            ),
+                                                            false,
+                                                            cx,
+                                                        );
+                                                    }
+                                                    Ok(Err(e)) => app.set_toast(
+                                                        format!("JSON export failed: {e}"),
+                                                        true,
+                                                        cx,
+                                                    ),
+                                                    Err(e) => app.set_toast(
+                                                        format!("JSON export task error: {e}"),
+                                                        true,
+                                                        cx,
+                                                    ),
+                                                });
+                                            })
+                                            .detach();
+                                        }),
+                                    ))
+                            }),
                     ),
             )
             .into_any_element()
@@ -3650,7 +3766,7 @@ impl EcEngineApp {
         let mut list = div()
             .w_full()
             .max_h(px(340.0))
-            .overflow_y_scrollbar()
+            .overflow_y_scrollbar_isolated()
             .flex()
             .flex_col()
             .gap(px(6.0));
@@ -3777,6 +3893,7 @@ impl EcEngineApp {
             .id("json-import-backdrop")
             .absolute()
             .inset_0()
+            .occlude()
             .bg(gpui::rgba(0x000000_B8))
             .flex()
             .items_center()

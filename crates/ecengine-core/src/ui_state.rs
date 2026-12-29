@@ -105,17 +105,28 @@ impl UiStateStore {
     pub fn new(user_data_dir: PathBuf) -> Self {
         let _ = std::fs::create_dir_all(&user_data_dir);
         let path = user_data_dir.join("ui_state.json");
-        let mut loaded = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<UiState>(&raw).ok())
-            .unwrap_or_default();
+        let (mut loaded, preserve_existing) = match std::fs::read_to_string(&path) {
+            Ok(raw) => match serde_json::from_str::<UiState>(&raw) {
+                Ok(parsed) => (parsed, false),
+                Err(_) => {
+                    let backup = user_data_dir.join(format!(
+                        "ui_state.json.corrupt.{}",
+                        chrono::Utc::now().timestamp()
+                    ));
+                    let _ = std::fs::copy(&path, &backup);
+                    (UiState::default(), false)
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (UiState::default(), false),
+            Err(_) => (UiState::default(), true),
+        };
 
         let store = Self {
             user_data_dir: user_data_dir.clone(),
             state: Arc::new(Mutex::new(loaded.clone())),
         };
 
-        if !loaded.electron_migrated {
+        if !loaded.electron_migrated && !preserve_existing {
             if let Ok(legacy) = read_electron_local_storage(&user_data_dir) {
                 if !legacy.is_empty() {
                     if let Some(raw) = legacy.get("bookmarkedIds") {
@@ -179,6 +190,7 @@ impl UiStateStore {
         let mut tmp = NamedTempFile::new_in(&self.user_data_dir)?;
         tmp.write_all(json.as_bytes())?;
         tmp.flush()?;
+        tmp.as_file().sync_all()?;
         tmp.persist(self.path())
             .map_err(|e| CoreError::Io(e.error))?;
         Ok(())
@@ -193,10 +205,11 @@ impl UiStateStore {
         F: FnOnce(&mut UiState),
     {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        f(&mut guard);
-        let cloned = guard.clone();
-        self.write_atomic(&cloned)?;
-        Ok(cloned)
+        let mut next = guard.clone();
+        f(&mut next);
+        self.write_atomic(&next)?;
+        *guard = next.clone();
+        Ok(next)
     }
 
     pub fn toggle_bookmark(&self, card_id: &str) -> Result<bool> {

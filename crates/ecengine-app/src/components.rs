@@ -1,27 +1,32 @@
 //! Reusable high-craft GPUI UI primitives for ECEngine (exact Electron palette).
 
 use std::f32::consts::TAU;
+use std::panic::Location;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use ecengine_core::images::read_image_dimensions;
 use ecengine_core::math::{
     compile_typst_inline_math_svg, format_rich_text, is_pure_math, latex_to_svg_measured,
-    latex_to_unicode, parse_rich_spans, split_rich_blocks, RichBlock, RichSpan,
+    latex_to_unicode, needs_structural_math_svg, parse_rich_spans, split_rich_blocks, RichBlock,
+    RichSpan,
 };
 use gpui::{
     canvas, div, ease_out_quint, fill, img, linear_color_stop, linear_gradient, point,
     prelude::FluentBuilder, px, relative, rgba, size, svg, Animation, AnimationExt, AnyElement,
-    Bounds, ClickEvent, Div, ElementId, FontStyle, FontWeight, HighlightStyle, Hsla,
-    InteractiveElement, IntoElement, KeyDownEvent, ObjectFit, ParentElement, PathBuilder, Pixels,
-    SharedString, Size, StatefulInteractiveElement, Styled, StyledImage, StyledText,
-    UnderlineStyle, Window, WindowBounds, WindowKind, WindowOptions,
+    Bounds, ClickEvent, Div, Element, ElementId, FontStyle, FontWeight, HighlightStyle, Hsla,
+    InteractiveElement, IntoElement, KeyDownEvent, ObjectFit, Overflow, ParentElement, PathBuilder,
+    Pixels, PointRefinement, Refineable, RenderOnce, ScrollHandle, SharedString, Size, Stateful,
+    StatefulInteractiveElement, StyleRefinement, Styled, StyledImage, StyledText, UnderlineStyle,
+    Window, WindowBounds, WindowKind, WindowOptions,
 };
+use gpui_component::scroll::ScrollableElement;
+use gpui_component::InteractiveElementExt;
 
 use crate::assets::APP_LOGO_PATH;
 use crate::services::AppServices;
 use crate::theme::{
-    accent_glow_shadow, c, font_display, mcq_correct_glow_shadow, mcq_wrong_glow_shadow,
+    accent_glow_shadow, c, font_display, font_ui, mcq_correct_glow_shadow, mcq_wrong_glow_shadow,
     subject_badge_colors, subject_filter_active_colors, subject_filter_active_colors_rgb, ACCENT,
     ACCENT_TINT, ACCENT_TINT_HOVER, BG_BUTTON_DARK, BG_SURFACE, BG_SURFACE_ALT, BG_SURFACE_HOVER,
     BORDER_ACCENT, BORDER_DEFAULT, BORDER_STRONG, BORDER_SUBTLE, DANGER, DANGER_BORDER,
@@ -177,14 +182,14 @@ pub fn subject_filter_pill(
             .items_center()
             .justify_center()
             .px(px(14.0))
-            .py(px(6.5))
+            .py(px(6.0))
             .rounded(px(8.0))
             .bg(bg)
             .border_1()
             .border_color(border)
             .shadow(glow)
-            .text_xs()
-            .font_family(FONT_MONO)
+            .text_size(px(13.0))
+            .font_family(font_ui())
             .font_weight(FontWeight::BOLD)
             .text_color(fg)
             .whitespace_nowrap()
@@ -199,13 +204,13 @@ pub fn subject_filter_pill(
             .items_center()
             .justify_center()
             .px(px(14.0))
-            .py(px(6.5))
+            .py(px(6.0))
             .rounded(px(8.0))
             .bg(c(BG_BUTTON_DARK))
             .border_1()
             .border_color(c(BORDER_DEFAULT))
-            .text_xs()
-            .font_family(FONT_MONO)
+            .text_size(px(13.0))
+            .font_family(font_ui())
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(c(TEXT_MUTED))
             .whitespace_nowrap()
@@ -268,14 +273,14 @@ pub fn subject_badge(code: &str) -> impl IntoElement {
         .flex()
         .items_center()
         .justify_center()
-        .px(px(7.0))
-        .py(px(2.5))
+        .px(px(8.0))
+        .py(px(2.0))
         .rounded(px(5.0))
         .bg(bg)
         .border_1()
         .border_color(border)
-        .text_size(px(10.5))
-        .font_family(FONT_MONO)
+        .text_size(px(11.5))
+        .font_family(font_ui())
         .font_weight(FontWeight::BOLD)
         .text_color(fg)
         .flex_shrink_0()
@@ -690,18 +695,33 @@ pub fn typst_math_view(
     let w = (rendered.width * scale).max(20.0);
     let h = (rendered.height * scale).max(18.0);
 
+    let tint = hex_color
+        .trim()
+        .strip_prefix('#')
+        .and_then(|hex| {
+            if hex.len() == 6 {
+                u32::from_str_radix(hex, 16)
+                    .ok()
+                    .map(|rgb| c((rgb << 8) | 0xFF))
+            } else if hex.len() == 8 {
+                u32::from_str_radix(hex, 16).ok().map(c)
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| c(TEXT_PRIMARY));
+
     div()
         .flex()
         .items_center()
         .justify_center()
         .py(px(6.0))
-        .overflow_hidden()
         .child(
             svg()
                 .data(&rendered.svg)
                 .w(px(w))
                 .h(px(h))
-                .text_color(c(TEXT_PRIMARY)),
+                .text_color(tint),
         )
         .into_any_element()
 }
@@ -715,12 +735,14 @@ pub fn rich_text_block(text: &str, size_px: f32, base_color: Hsla) -> AnyElement
 /// Renders AI Explanations in `JetBrains Mono` with true Typst/MiTeX rendered formulas
 /// (green-highlighted math badges) and left-accent callouts for `Key Formula:` / `Memory Tip:`.
 pub fn rich_text_block_ai(text: &str, size_px: f32, base_color: Hsla) -> AnyElement {
-    render_rich_block_impl(text, size_px, base_color, true, true)
+    let cleaned = ecengine_core::ai::sanitize_ai_explanation_text(text);
+    render_rich_block_impl(&cleaned, size_px, base_color, true, true)
 }
 
 fn render_inline_math_pill(tex: &str, size_px: f32, green_highlight: bool) -> AnyElement {
     let hex = if green_highlight { "#00FF41" } else { "#E8E8E8" };
-    let eff_size = (size_px + 1.0) * math_display_scale();
+    // Typst renders in points (1pt = 96/72 px = 1.333px), so 0.80 * size_px matches ~1.07x body height.
+    let eff_size = (size_px * 0.80 * math_display_scale()).max(9.5);
     if let Some(rendered) = compile_typst_inline_math_svg(tex, eff_size, hex) {
         let max_w = 580.0;
         let scale = if rendered.width > max_w && rendered.width > 1.0 {
@@ -728,14 +750,15 @@ fn render_inline_math_pill(tex: &str, size_px: f32, green_highlight: bool) -> An
         } else {
             1.0
         };
-        let w = (rendered.width * scale).max(10.0);
-        let h = (rendered.height * scale).max(16.0);
+        let w = (rendered.width * scale).ceil().max(8.0);
+        let h = (rendered.height * scale).ceil().max(14.0);
         return div()
             .flex()
             .flex_shrink_0()
             .items_center()
             .justify_center()
-            .px(px(2.0))
+            .px(px(1.5))
+            .py(px(1.0))
             .child(
                 svg()
                     .data(&rendered.svg)
@@ -756,7 +779,6 @@ fn render_inline_math_pill(tex: &str, size_px: f32, green_highlight: bool) -> An
         .flex()
         .flex_shrink_0()
         .items_center()
-        .px(px(2.0))
         .font_family(FONT_MONO)
         .text_size(px(size_px))
         .text_color(if green_highlight {
@@ -766,6 +788,259 @@ fn render_inline_math_pill(tex: &str, size_px: f32, green_highlight: bool) -> An
         })
         .child(fallback)
         .into_any_element()
+}
+
+fn is_ai_callout_line(trimmed: &str) -> bool {
+    let clean_prefix = trimmed.trim_start_matches('*').trim_start();
+    clean_prefix.starts_with("Key Formula:")
+        || clean_prefix.starts_with("Memory Tip:")
+        || clean_prefix.starts_with("Mnemonic:")
+        || clean_prefix.starts_with("Formula:")
+}
+
+fn is_callout_header_only(trimmed: &str) -> bool {
+    let clean = trimmed
+        .trim_matches('*')
+        .trim()
+        .trim_end_matches(':')
+        .trim();
+    matches!(clean, "Key Formula" | "Memory Tip" | "Mnemonic" | "Formula")
+}
+
+fn render_rich_line(
+    trimmed: &str,
+    size_px: f32,
+    base_color: Hsla,
+    use_mono: bool,
+    ai_callouts: bool,
+) -> AnyElement {
+    let spans = parse_rich_spans(trimmed);
+    let has_structural_math = spans.iter().any(|s| match s {
+        RichSpan::DisplayMath(_) => true,
+        RichSpan::InlineMath(tex) => needs_structural_math_svg(tex),
+        _ => false,
+    });
+
+    if !has_structural_math {
+        let mut full = String::new();
+        let mut highlights = Vec::new();
+        for span in spans {
+            let start = full.len();
+            match span {
+                RichSpan::Plain(s) => full.push_str(&s),
+                RichSpan::Bold(s) => {
+                    full.push_str(&s);
+                    let end = full.len();
+                    if end > start {
+                        highlights.push((
+                            start..end,
+                            HighlightStyle {
+                                color: Some(c(TEXT_PRIMARY)),
+                                font_weight: Some(FontWeight::BOLD),
+                                ..Default::default()
+                            },
+                        ));
+                    }
+                }
+                RichSpan::Italic(s) => {
+                    full.push_str(&s);
+                    let end = full.len();
+                    if end > start {
+                        highlights.push((
+                            start..end,
+                            HighlightStyle {
+                                color: Some(c(TEXT_PRIMARY)),
+                                font_style: Some(FontStyle::Italic),
+                                ..Default::default()
+                            },
+                        ));
+                    }
+                }
+                RichSpan::Underline(s) => {
+                    full.push_str(&s);
+                    let end = full.len();
+                    if end > start {
+                        highlights.push((
+                            start..end,
+                            HighlightStyle {
+                                color: Some(c(TEXT_PRIMARY)),
+                                underline: Some(UnderlineStyle {
+                                    thickness: px(1.0),
+                                    color: Some(c(ACCENT)),
+                                    wavy: false,
+                                }),
+                                ..Default::default()
+                            },
+                        ));
+                    }
+                }
+                RichSpan::Code(s) => {
+                    full.push_str(&s);
+                    let end = full.len();
+                    if end > start {
+                        highlights.push((
+                            start..end,
+                            HighlightStyle {
+                                color: Some(c(ACCENT)),
+                                background_color: Some(c(ACCENT_TINT)),
+                                ..Default::default()
+                            },
+                        ));
+                    }
+                }
+                RichSpan::InlineMath(tex) => {
+                    let rendered = latex_to_unicode(&tex);
+                    full.push_str(&rendered);
+                    let end = full.len();
+                    if end > start {
+                        highlights.push((
+                            start..end,
+                            HighlightStyle {
+                                color: Some(if ai_callouts {
+                                    c(ACCENT)
+                                } else {
+                                    c(TEXT_PRIMARY)
+                                }),
+                                font_weight: Some(FontWeight::SEMIBOLD),
+                                ..Default::default()
+                            },
+                        ));
+                    }
+                }
+                RichSpan::DisplayMath(_) => {}
+            }
+        }
+        let styled = if highlights.is_empty() {
+            StyledText::new(full)
+        } else {
+            StyledText::new(full).with_highlights(highlights)
+        };
+        return div()
+            .w_full()
+            .min_w_0()
+            .when(use_mono, |d| d.font_family(FONT_MONO))
+            .text_size(px(size_px))
+            .line_height(relative(if use_mono { 1.68 } else { 1.55 }))
+            .text_color(base_color)
+            .child(styled)
+            .into_any_element();
+    }
+
+    // Line contains 2D structural inline math (\frac, \sqrt, \int, etc.) or inline DisplayMath
+    let mut block = div().w_full().min_w_0().flex().flex_col().gap(px(6.0));
+    let new_row = || {
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_x(px(3.0))
+            .gap_y(px(3.0))
+            .when(use_mono, |d| d.font_family(FONT_MONO))
+            .text_size(px(size_px))
+            .line_height(relative(if use_mono { 1.65 } else { 1.5 }))
+            .text_color(base_color)
+    };
+    let mut row = new_row();
+    let mut row_has_items = false;
+
+    for span in spans {
+        match span {
+            RichSpan::DisplayMath(tex) => {
+                if row_has_items {
+                    block = block.child(row);
+                    row = new_row();
+                    row_has_items = false;
+                }
+                let hex = if ai_callouts { "#00FF41" } else { "#E8E8E8" };
+                block = block.child(
+                    div()
+                        .w_full()
+                        .py(px(6.0))
+                        .flex()
+                        .justify_center()
+                        .child(typst_math_view(&tex, size_px + 1.5, 620.0, hex)),
+                );
+            }
+            RichSpan::InlineMath(tex) => {
+                if needs_structural_math_svg(&tex) {
+                    row = row.child(render_inline_math_pill(&tex, size_px, ai_callouts));
+                } else {
+                    row = row.child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(if ai_callouts {
+                                c(ACCENT)
+                            } else {
+                                c(TEXT_PRIMARY)
+                            })
+                            .child(latex_to_unicode(&tex)),
+                    );
+                }
+                row_has_items = true;
+            }
+            RichSpan::Plain(s) => {
+                for word in s.split_whitespace() {
+                    row = row.child(div().child(word.to_string()));
+                    row_has_items = true;
+                }
+            }
+            RichSpan::Bold(s) => {
+                for word in s.split_whitespace() {
+                    row = row.child(
+                        div()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(c(TEXT_PRIMARY))
+                            .child(word.to_string()),
+                    );
+                    row_has_items = true;
+                }
+            }
+            RichSpan::Italic(s) => {
+                for word in s.split_whitespace() {
+                    row = row.child(
+                        div()
+                            .italic()
+                            .text_color(c(TEXT_PRIMARY))
+                            .child(word.to_string()),
+                    );
+                    row_has_items = true;
+                }
+            }
+            RichSpan::Underline(s) => {
+                for word in s.split_whitespace() {
+                    row = row.child(
+                        div()
+                            .underline()
+                            .text_color(c(TEXT_PRIMARY))
+                            .child(word.to_string()),
+                    );
+                    row_has_items = true;
+                }
+            }
+            RichSpan::Code(s) => {
+                if !s.is_empty() {
+                    row = row.child(
+                        div()
+                            .px(px(5.0))
+                            .py(px(1.0))
+                            .rounded(px(4.0))
+                            .bg(c(ACCENT_TINT))
+                            .font_family(FONT_MONO)
+                            .text_color(c(ACCENT))
+                            .child(s),
+                    );
+                    row_has_items = true;
+                }
+            }
+        }
+    }
+    if row_has_items {
+        block = block.child(row);
+    }
+    block.into_any_element()
 }
 
 fn render_rich_block_impl(
@@ -782,278 +1057,121 @@ fn render_rich_block_impl(
         .w_full()
         .min_w_0();
 
-    for block_item in split_rich_blocks(text) {
-        let trimmed = match block_item {
+    let blocks = split_rich_blocks(text);
+    let mut i = 0usize;
+    while i < blocks.len() {
+        match &blocks[i] {
             RichBlock::DisplayMath(tex) => {
                 let hex = if ai_callouts { "#00FF41" } else { "#E8E8E8" };
                 col = col.child(
                     div()
                         .w_full()
-                        .px(px(12.0))
                         .py(px(6.0))
-                        .rounded(px(6.0))
-                        .bg(if ai_callouts {
-                            c(ACCENT_TINT)
-                        } else {
-                            c(BG_SURFACE_ALT)
-                        })
-                        .border_1()
-                        .border_color(if ai_callouts {
-                            c(0x00FF41_33)
-                        } else {
-                            c(BORDER_SUBTLE)
-                        })
                         .flex()
                         .justify_center()
-                        .child(typst_math_view(&tex, size_px + 3.0, 580.0, hex)),
+                        .child(typst_math_view(tex, size_px + 1.5, 620.0, hex)),
                 );
-                continue;
+                i += 1;
             }
-            RichBlock::Line(line) => line.trim().to_string(),
-        };
-        if trimmed.is_empty() {
-            col = col.child(div().h(px(4.0)));
-            continue;
-        }
+            RichBlock::Line(line) => {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    col = col.child(div().h(px(4.0)));
+                    i += 1;
+                    continue;
+                }
 
-        let clean_prefix = trimmed.trim_start_matches('*').trim_start();
-        let is_callout = ai_callouts
-            && (clean_prefix.starts_with("Key Formula:")
-                || clean_prefix.starts_with("Memory Tip:")
-                || clean_prefix.starts_with("Mnemonic:")
-                || clean_prefix.starts_with("Formula:"));
+                if ai_callouts && is_ai_callout_line(trimmed) {
+                    // Group callout header + following body lines into ONE callout container
+                    // (matching Electron's paragraph-level callout grouping, even when LLM
+                    // inserts a newline or single blank line between "Memory Tip:" and its body).
+                    let mut callout_col = div()
+                        .w_full()
+                        .min_w_0()
+                        .px(px(12.0))
+                        .py(px(8.0))
+                        .rounded_r(px(6.0))
+                        .bg(rgba(0x00FF41_10))
+                        .border_l_2()
+                        .border_color(c(ACCENT))
+                        .flex()
+                        .flex_col()
+                        .gap(px(5.0))
+                        .child(render_rich_line(
+                            trimmed,
+                            size_px,
+                            base_color,
+                            use_mono,
+                            ai_callouts,
+                        ));
 
-        let spans = parse_rich_spans(&trimmed);
-        let has_math = spans
-            .iter()
-            .any(|s| matches!(s, RichSpan::InlineMath(_) | RichSpan::DisplayMath(_)));
+                    let header_only = is_callout_header_only(trimmed);
+                    i += 1;
 
-        let line_el: AnyElement = if !has_math {
-            let mut full = String::new();
-            let mut highlights = Vec::new();
-            for span in spans {
-                let start = full.len();
-                match span {
-                    RichSpan::Plain(s) => full.push_str(&s),
-                    RichSpan::Bold(s) => {
-                        full.push_str(&s);
-                        let end = full.len();
-                        if end > start {
-                            highlights.push((
-                                start..end,
-                                HighlightStyle {
-                                    color: Some(c(TEXT_PRIMARY)),
-                                    font_weight: Some(FontWeight::BOLD),
-                                    ..Default::default()
-                                },
-                            ));
+                    // If the header line stood alone (e.g. `**Memory Tip:**\n\nBody...`),
+                    // skip one blank separator line so the body stays inside the callout box.
+                    if header_only {
+                        while i < blocks.len() {
+                            if let RichBlock::Line(next_l) = &blocks[i] {
+                                if next_l.trim().is_empty() {
+                                    i += 1;
+                                    continue;
+                                }
+                            }
+                            break;
                         }
                     }
-                    RichSpan::Italic(s) => {
-                        full.push_str(&s);
-                        let end = full.len();
-                        if end > start {
-                            highlights.push((
-                                start..end,
-                                HighlightStyle {
-                                    color: Some(c(TEXT_PRIMARY)),
-                                    font_style: Some(FontStyle::Italic),
-                                    ..Default::default()
-                                },
-                            ));
+
+                    // Consume consecutive body lines / display math belonging to this callout paragraph
+                    while i < blocks.len() {
+                        match &blocks[i] {
+                            RichBlock::Line(next_l) => {
+                                let nt = next_l.trim();
+                                if nt.is_empty() || is_ai_callout_line(nt) {
+                                    break;
+                                }
+                                callout_col = callout_col.child(render_rich_line(
+                                    nt,
+                                    size_px,
+                                    base_color,
+                                    use_mono,
+                                    ai_callouts,
+                                ));
+                                i += 1;
+                            }
+                            RichBlock::DisplayMath(tex) if header_only => {
+                                callout_col = callout_col.child(
+                                    div()
+                                        .w_full()
+                                        .py(px(4.0))
+                                        .flex()
+                                        .justify_center()
+                                        .child(typst_math_view(
+                                            tex,
+                                            size_px + 2.0,
+                                            560.0,
+                                            "#00FF41",
+                                        )),
+                                );
+                                i += 1;
+                                break;
+                            }
+                            RichBlock::DisplayMath(_) => break,
                         }
                     }
-                    RichSpan::Underline(s) => {
-                        full.push_str(&s);
-                        let end = full.len();
-                        if end > start {
-                            highlights.push((
-                                start..end,
-                                HighlightStyle {
-                                    color: Some(c(TEXT_PRIMARY)),
-                                    underline: Some(UnderlineStyle {
-                                        thickness: px(1.0),
-                                        color: Some(c(ACCENT)),
-                                        wavy: false,
-                                    }),
-                                    ..Default::default()
-                                },
-                            ));
-                        }
-                    }
-                    RichSpan::Code(s) => {
-                        full.push_str(&s);
-                        let end = full.len();
-                        if end > start {
-                            highlights.push((
-                                start..end,
-                                HighlightStyle {
-                                    color: Some(c(ACCENT)),
-                                    background_color: Some(c(ACCENT_TINT)),
-                                    ..Default::default()
-                                },
-                            ));
-                        }
-                    }
-                    RichSpan::InlineMath(_) | RichSpan::DisplayMath(_) => {}
+
+                    col = col.child(callout_col);
+                } else {
+                    col = col.child(render_rich_line(
+                        trimmed,
+                        size_px,
+                        base_color,
+                        use_mono,
+                        ai_callouts,
+                    ));
+                    i += 1;
                 }
             }
-            let styled = if highlights.is_empty() {
-                StyledText::new(full)
-            } else {
-                StyledText::new(full).with_highlights(highlights)
-            };
-            div()
-                .w_full()
-                .min_w_0()
-                .when(use_mono, |d| d.font_family(FONT_MONO))
-                .text_size(px(size_px))
-                .line_height(relative(if use_mono { 1.68 } else { 1.55 }))
-                .text_color(base_color)
-                .child(styled)
-                .into_any_element()
-        } else {
-            // Line contains inline or display Typst/MiTeX math spans
-            let mut block = div().w_full().min_w_0().flex().flex_col().gap(px(6.0));
-            let mut row = div()
-                .w_full()
-                .min_w_0()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap_x(px(3.0))
-                .gap_y(px(4.0))
-                .when(use_mono, |d| d.font_family(FONT_MONO))
-                .text_size(px(size_px))
-                .line_height(relative(if use_mono { 1.65 } else { 1.5 }))
-                .text_color(base_color);
-            let mut row_has_items = false;
-
-            for span in spans {
-                match span {
-                    RichSpan::DisplayMath(tex) => {
-                        if row_has_items {
-                            block = block.child(row);
-                            row = div()
-                                .w_full()
-                                .min_w_0()
-                                .flex()
-                                .flex_row()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_x(px(3.0))
-                                .gap_y(px(4.0))
-                                .when(use_mono, |d| d.font_family(FONT_MONO))
-                                .text_size(px(size_px))
-                                .line_height(relative(if use_mono { 1.65 } else { 1.5 }))
-                                .text_color(base_color);
-                            row_has_items = false;
-                        }
-                        let hex = if ai_callouts { "#00FF41" } else { "#E8E8E8" };
-                        block = block.child(
-                            div()
-                                .w_full()
-                                .px(px(12.0))
-                                .py(px(6.0))
-                                .rounded(px(6.0))
-                                .bg(if ai_callouts {
-                                    c(ACCENT_TINT)
-                                } else {
-                                    c(BG_SURFACE_ALT)
-                                })
-                                .border_1()
-                                .border_color(if ai_callouts {
-                                    c(0x00FF41_33)
-                                } else {
-                                    c(BORDER_SUBTLE)
-                                })
-                                .flex()
-                                .justify_center()
-                                .child(typst_math_view(&tex, size_px + 3.0, 580.0, hex)),
-                        );
-                    }
-                    RichSpan::InlineMath(tex) => {
-                        row = row.child(render_inline_math_pill(&tex, size_px, ai_callouts));
-                        row_has_items = true;
-                    }
-                    RichSpan::Plain(s) => {
-                        for word in s.split_whitespace() {
-                            row = row.child(div().child(word.to_string()));
-                            row_has_items = true;
-                        }
-                    }
-                    RichSpan::Bold(s) => {
-                        for word in s.split_whitespace() {
-                            row = row.child(
-                                div()
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(c(TEXT_PRIMARY))
-                                    .child(word.to_string()),
-                            );
-                            row_has_items = true;
-                        }
-                    }
-                    RichSpan::Italic(s) => {
-                        if !s.is_empty() {
-                            row = row.child(
-                                div()
-                                    .italic()
-                                    .text_color(c(TEXT_PRIMARY))
-                                    .child(s),
-                            );
-                            row_has_items = true;
-                        }
-                    }
-                    RichSpan::Underline(s) => {
-                        if !s.is_empty() {
-                            row = row.child(
-                                div()
-                                    .underline()
-                                    .text_color(c(TEXT_PRIMARY))
-                                    .child(s),
-                            );
-                            row_has_items = true;
-                        }
-                    }
-                    RichSpan::Code(s) => {
-                        if !s.is_empty() {
-                            row = row.child(
-                                div()
-                                    .px(px(5.0))
-                                    .py(px(1.0))
-                                    .rounded(px(4.0))
-                                    .bg(c(ACCENT_TINT))
-                                    .font_family(FONT_MONO)
-                                    .text_color(c(ACCENT))
-                                    .child(s),
-                            );
-                            row_has_items = true;
-                        }
-                    }
-                }
-            }
-            if row_has_items {
-                block = block.child(row);
-            }
-            block.into_any_element()
-        };
-
-        if is_callout {
-            col = col.child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .px(px(12.0))
-                    .py(px(8.0))
-                    .rounded_r(px(6.0))
-                    .bg(rgba(0x00FF41_10))
-                    .border_l_2()
-                    .border_color(c(ACCENT))
-                    .child(line_el),
-            );
-        } else {
-            col = col.child(line_el);
         }
     }
 
@@ -2324,4 +2442,150 @@ pub fn render_app_titlebar(subtitle: Option<&str>) -> gpui_component::TitleBar {
         .border_color(c(BORDER_SUBTLE))
         .text_color(c(TEXT_SECONDARY))
         .child(title_row)
+}
+
+/// Extension trait providing isolated vertical scrolling for nested cards, panels, and lists.
+///
+/// Mirrors `gpui-component`'s `.overflow_y_scrollbar()` layout and themed scrollbar while
+/// stopping `ScrollEvent` propagation on the outer wrapper whenever the inner content actually
+/// overflows (`max_offset().y.abs() > 0.5px`). Hovering inside a scrollable card or pill locks
+/// mouse-wheel scrolling strictly to that area — even at the top/bottom boundary — and lets the
+/// outer page scroll normally once the pointer leaves (or when the panel doesn't overflow).
+pub trait IsolatedScrollExt: InteractiveElement + Styled + ParentElement + Element + Sized {
+    #[track_caller]
+    fn overflow_y_scrollbar_isolated(self) -> IsolatedScrollY<Self> {
+        IsolatedScrollY {
+            id: ElementId::CodeLocation(*Location::caller()),
+            element: self,
+        }
+    }
+}
+
+impl IsolatedScrollExt for Div {}
+impl<E> IsolatedScrollExt for Stateful<E>
+where
+    E: ParentElement + Styled + Element,
+    Self: InteractiveElement,
+{
+}
+
+/// Drop-in isolated vertical scroll wrapper returned by [`IsolatedScrollExt::overflow_y_scrollbar_isolated`].
+#[derive(IntoElement)]
+pub struct IsolatedScrollY<E: InteractiveElement + Styled + ParentElement + Element> {
+    id: ElementId,
+    element: E,
+}
+
+impl<E> IsolatedScrollY<E>
+where
+    E: InteractiveElement + Styled + ParentElement + Element,
+{
+    #[allow(dead_code)]
+    pub fn id(mut self, id: impl Into<ElementId>) -> Self {
+        self.id = id.into();
+        self
+    }
+}
+
+impl<E> Styled for IsolatedScrollY<E>
+where
+    E: InteractiveElement + Styled + ParentElement + Element,
+{
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.element.style()
+    }
+}
+
+impl<E> ParentElement for IsolatedScrollY<E>
+where
+    E: InteractiveElement + Styled + ParentElement + Element,
+{
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.element.extend(elements)
+    }
+}
+
+impl<E> InteractiveElement for IsolatedScrollY<E>
+where
+    E: InteractiveElement + Styled + ParentElement + Element,
+{
+    fn interactivity(&mut self) -> &mut gpui::Interactivity {
+        self.element.interactivity()
+    }
+
+    fn track_focus(mut self, focus: &gpui::FocusHandle) -> Self {
+        self.element = self.element.track_focus(focus);
+        self
+    }
+}
+
+impl<E> RenderOnce for IsolatedScrollY<E>
+where
+    E: InteractiveElement + Styled + ParentElement + Element + 'static,
+{
+    fn render(mut self, window: &mut Window, cx: &mut gpui::App) -> impl IntoElement {
+        let scroll_handle = window
+            .use_keyed_state(self.id.clone(), cx, |_, _| ScrollHandle::default())
+            .read(cx)
+            .clone();
+
+        let root_style = {
+            let style = self.element.style();
+            StyleRefinement {
+                size: style.size.clone(),
+                min_size: style.min_size.clone(),
+                max_size: style.max_size.clone(),
+                flex_grow: style.flex_grow,
+                flex_shrink: style.flex_shrink,
+                flex_basis: style.flex_basis,
+                align_self: style.align_self,
+                overflow: PointRefinement {
+                    x: None,
+                    y: Some(Overflow::Hidden),
+                },
+                ..Default::default()
+            }
+        };
+
+        // Keep max_height on the outer wrapper so inner content can actually overflow & scroll.
+        self.element.style().max_size.height = None;
+
+        let root_id = self.id.clone();
+        let area_id = (self.id.clone(), "isolated-area");
+        let content_id = (self.id.clone(), "isolated-content");
+
+        let content = self
+            .element
+            .id(content_id)
+            .flex_none()
+            .h_auto()
+            .min_h_full();
+
+        let scroll_area = div()
+            .id(area_id)
+            .size_full()
+            .flex()
+            .flex_col()
+            .track_scroll(&scroll_handle)
+            .overflow_y_scroll()
+            .lock_scroll_axis()
+            .child(content);
+
+        let handle_for_lock = scroll_handle.clone();
+        let mut wrapper = div()
+            .id(root_id)
+            .size_full()
+            .relative()
+            .flex()
+            .flex_col()
+            .on_scroll(move |_, _, cx| {
+                if handle_for_lock.max_offset().y.abs() > px(0.5) {
+                    cx.stop_propagation();
+                }
+            })
+            .child(scroll_area)
+            .vertical_scrollbar(&scroll_handle);
+        wrapper.style().refine(&root_style);
+        wrapper
+    }
 }

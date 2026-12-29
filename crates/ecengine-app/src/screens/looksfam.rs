@@ -1011,22 +1011,26 @@ impl EcEngineApp {
             if sess.instant_checking && sess.answers.contains_key(&q_idx) {
                 return;
             }
+            let Some(card) = sess.cards.get(q_idx) else {
+                return;
+            };
+            if disp_choice >= card.choices.len() {
+                return;
+            }
             sess.answers.insert(q_idx, disp_choice);
             sess.active_nav_idx = q_idx;
             if sess.instant_checking {
-                if let Some(card) = sess.cards.get(q_idx) {
-                    let orig = sess
-                        .choice_orders
-                        .get(q_idx)
-                        .and_then(|o| o.get(disp_choice))
-                        .copied()
-                        .unwrap_or(disp_choice);
-                    cue = if orig == card.answer_index {
-                        SoundCue::Correct
-                    } else {
-                        SoundCue::Wrong
-                    };
-                }
+                let orig = sess
+                    .choice_orders
+                    .get(q_idx)
+                    .and_then(|o| o.get(disp_choice))
+                    .copied()
+                    .unwrap_or(disp_choice);
+                cue = if orig == card.answer_index {
+                    SoundCue::Correct
+                } else {
+                    SoundCue::Wrong
+                };
             }
         }
         self.sound.play(cue);
@@ -1071,13 +1075,15 @@ impl EcEngineApp {
                 }
             }
             let total = sess.cards.len() as i64;
-            let started_ms = now_ms - (sess.started_at.elapsed().as_secs_f64() * 1000.0);
+            let finished_ms_i64 = now_ms.round() as i64;
+            let started_ms_i64 = finished_ms_i64
+                .saturating_sub(sess.started_at.elapsed().as_millis() as i64);
             session_payload = Some(SaveExamSessionInput {
                 id: Some(Uuid::new_v4().to_string()),
                 topic_id: Some(sess.deck_id.clone()),
                 mode: "test".into(),
-                started_at: Some(serde_json::json!(started_ms)),
-                finished_at: Some(serde_json::json!(now_ms)),
+                started_at: Some(serde_json::json!(started_ms_i64)),
+                finished_at: Some(serde_json::json!(finished_ms_i64)),
                 score: correct,
                 total,
                 answers: None,
@@ -1174,6 +1180,15 @@ impl EcEngineApp {
                 }
             }
             LooksFamMode::Test(sess) => {
+                if sess.confirm_submit_open {
+                    if key == "escape" {
+                        if let LooksFamMode::Test(ref mut s) = self.looksfam.mode {
+                            s.confirm_submit_open = false;
+                        }
+                        cx.notify();
+                    }
+                    return;
+                }
                 if sess.confirm_exit_open {
                     if key == "escape" {
                         if let LooksFamMode::Test(ref mut s) = self.looksfam.mode {
@@ -2450,8 +2465,8 @@ impl EcEngineApp {
                                             .flex()
                                             .items_center()
                                             .gap(px(6.0))
-                                            .text_xs()
-                                            .font_family(FONT_MONO)
+                                            .text_size(px(13.0))
+                                            .font_family(crate::theme::font_ui())
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(if view_mode == LooksFamViewMode::CustomDecks {
                                                 c(ACCENT)
@@ -2494,8 +2509,8 @@ impl EcEngineApp {
                                             .flex()
                                             .items_center()
                                             .gap(px(6.0))
-                                            .text_xs()
-                                            .font_family(FONT_MONO)
+                                            .text_size(px(13.0))
+                                            .font_family(crate::theme::font_ui())
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(if view_mode == LooksFamViewMode::TosTopics {
                                                 c(ACCENT)
@@ -2827,6 +2842,7 @@ impl EcEngineApp {
                 .id("learn-settings-backdrop")
                 .absolute()
                 .inset_0()
+                .occlude()
                 .bg(rgba(0x000000_CC))
                 .flex()
                 .items_center()
@@ -3081,6 +3097,7 @@ impl EcEngineApp {
                 .id("test-settings-backdrop")
                 .absolute()
                 .inset_0()
+                .occlude()
                 .bg(rgba(0x000000_CC))
                 .flex()
                 .items_center()
@@ -3292,6 +3309,7 @@ impl EcEngineApp {
                 .id("bm-modal-backdrop")
                 .absolute()
                 .inset_0()
+                .occlude()
                 .bg(rgba(0x000000_CC))
                 .flex()
                 .items_center()
@@ -4601,6 +4619,7 @@ impl EcEngineApp {
                     .id("learn-exit-confirm-backdrop")
                     .absolute()
                     .inset_0()
+                    .occlude()
                     .bg(rgba(0x000000_B8))
                     .flex()
                     .items_center()
@@ -5959,6 +5978,7 @@ impl EcEngineApp {
                     .id("test-submit-confirm-backdrop")
                     .absolute()
                     .inset_0()
+                    .occlude()
                     .bg(rgba(0x000000_B8))
                     .flex()
                     .items_center()
@@ -6042,6 +6062,7 @@ impl EcEngineApp {
                     .id("test-exit-confirm-backdrop")
                     .absolute()
                     .inset_0()
+                    .occlude()
                     .bg(rgba(0x000000_B8))
                     .flex()
                     .items_center()

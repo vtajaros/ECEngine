@@ -99,7 +99,7 @@ pub const GAUNTLET_RANKS: &[GauntletRank] = &[
 ];
 
 pub fn rank_for_elo(elo: f64) -> GauntletRank {
-    if elo < 700.0 {
+    if !elo.is_finite() || elo < 700.0 {
         GAUNTLET_RANKS[0]
     } else if elo < 950.0 {
         GAUNTLET_RANKS[1]
@@ -170,7 +170,7 @@ pub fn survival_difficulty_multiplier(per_question_sec: i64, lives: i64) -> (f64
     } else {
         0.40
     };
-    let lives_m = if lives == 0 {
+    let lives_m = if lives <= 0 {
         0.5
     } else if lives <= 3 {
         1.1
@@ -206,6 +206,22 @@ pub fn score_gauntlet_answer(
     score_mult: f64,
     elo_mult: f64,
 ) -> ScoreDelta {
+    let player_elo = if player_elo.is_finite() {
+        player_elo.max(100.0)
+    } else {
+        500.0
+    };
+    let score_mult = if score_mult.is_finite() {
+        score_mult.max(0.0)
+    } else {
+        1.0
+    };
+    let elo_mult = if elo_mult.is_finite() {
+        elo_mult.max(0.0)
+    } else {
+        1.0
+    };
+    let streak_before = streak_before.max(0);
     let weight = difficulty_weight(par_ms);
     let speed = speed_multiplier(time_ms, par_ms);
     let speed_norm = (speed - 0.5).clamp(0.0, 1.0);
@@ -245,7 +261,11 @@ pub fn score_gauntlet_answer(
             } else {
                 0.0
             };
-            let delta = (k * (s_val - expected) + streak_elo_bonus).max(1.5);
+            let delta = if elo_mult <= 0.0 {
+                0.0
+            } else {
+                (k * (s_val - expected) + streak_elo_bonus).max(1.5 * elo_mult)
+            };
             let earned_life = (streak_after > 0 && streak_after % 10 == 0)
                 || (total_correct_after > 0 && total_correct_after % 20 == 0);
             let earned_skip = streak_after > 0 && streak_after % 20 == 0;

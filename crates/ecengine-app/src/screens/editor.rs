@@ -8,15 +8,17 @@ use ecengine_core::decks::{
 };
 use ecengine_core::export::export_deck_to_text_content;
 use ecengine_core::images::save_image;
+use ecengine_core::math::is_pure_math;
+use ecengine_core::math_ast::{MathEditorDoc, PathStep};
 use ecengine_core::parser::{
     auto_fix_mcq_text, detect_quizlet_format, parse_imported_flashcards, parse_imported_mcqs,
     try_convert_quizlet, QuizletFormat,
 };
 use ecengine_core::tos::{subtopic_id, TOS_DATA};
 use gpui::{
-    div, prelude::FluentBuilder, px, rgba, AnyElement, AppContext, Context, Entity, FontWeight,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window,
+    div, prelude::FluentBuilder, px, rgba, AnyElement, AppContext, Context, Entity, FocusHandle,
+    FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use gpui_component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_component::scroll::ScrollableElement;
@@ -26,7 +28,12 @@ use uuid::Uuid;
 use crate::app::{EcEngineApp, NavTab};
 use crate::components::{
     accent_left_card, constrained_image, icon, icon_button, lab_button, subject_filter_pill,
-    typst_math_view, BtnVariant,
+    typst_math_view, BtnVariant, IsolatedScrollExt,
+};
+use crate::math_editor::{
+    apply_keypad_action, field_math_controls, handle_math_key_down,
+    render_inline_equation_inserter, render_virtual_math_keyboard, render_wysiwyg_math_field,
+    KeypadAction, MathFieldTarget, MathKeyboardModule,
 };
 use crate::theme::{
     c, card_shadows, subject_badge_colors, subtle_card_shadows, ACCENT, ACCENT_TINT,
@@ -37,34 +44,6 @@ use crate::theme::{
 };
 
 
-
-const MATH_PALETTE: &[(&str, &str)] = &[
-    ("a/b", r"\frac{a}{b}"),
-    ("√x", r"\sqrt{x}"),
-    ("x²", "^{2}"),
-    ("xᵢ", "_{i}"),
-    ("∫", r"\int_{a}^{b} "),
-    ("∑", r"\sum "),
-    ("( )", r"\left( \right)"),
-    ("[ ]", r"\left[ \right]"),
-    ("±", r"\pm "),
-    ("·", r"\cdot "),
-    ("×", r"\times "),
-    ("∞", r"\infty "),
-    ("α", r"\alpha "),
-    ("β", r"\beta "),
-    ("γ", r"\gamma "),
-    ("Δ", r"\Delta "),
-    ("ε", r"\varepsilon "),
-    ("θ", r"\theta "),
-    ("λ", r"\lambda "),
-    ("μ", r"\mu "),
-    ("π", r"\pi "),
-    ("ρ", r"\rho "),
-    ("σ", r"\sigma "),
-    ("ω", r"\omega "),
-    ("Ω", r"\Omega "),
-];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditorSetMode {
@@ -238,9 +217,20 @@ pub struct EditorState {
     pub default_tos_dropdown_open: bool,
     pub card_tos_dropdown_idx: Option<usize>,
     pub show_formatting_guide: bool,
-    pub math_palette_open: bool,
-    pub math_palette_tab: usize,
     pub ai_desc_loading: bool,
+    // Pure-Rust WYSIWYG Math Editor & Virtual Keyboard state (shared across Add & Edit Decks)
+    pub math_focus_handle: FocusHandle,
+    pub math_focus_handles: HashMap<MathFieldTarget, FocusHandle>,
+    pub inline_math_focus_handle: FocusHandle,
+    pub math_mode_fields: HashSet<MathFieldTarget>,
+    pub math_docs: HashMap<MathFieldTarget, MathEditorDoc>,
+    pub math_active_target: Option<MathFieldTarget>,
+    pub math_inline_inserter: Option<(MathFieldTarget, MathEditorDoc)>,
+    pub math_keypad_open: bool,
+    pub math_keypad_tab: MathKeyboardModule,
+    pub math_keypad_abc: bool,
+    pub math_keypad_shift: bool,
+    pub math_show_latex: bool,
 
     pub title_input: Entity<InputState>,
     pub desc_input: Entity<InputState>,
@@ -327,9 +317,32 @@ impl EditorState {
             default_tos_dropdown_open: false,
             card_tos_dropdown_idx: None,
             show_formatting_guide: false,
-            math_palette_open: false,
-            math_palette_tab: 0,
             ai_desc_loading: false,
+            math_focus_handle: cx.focus_handle(),
+            math_focus_handles: [
+                MathFieldTarget::Question,
+                MathFieldTarget::Choice(0),
+                MathFieldTarget::Choice(1),
+                MathFieldTarget::Choice(2),
+                MathFieldTarget::Choice(3),
+                MathFieldTarget::Front,
+                MathFieldTarget::Back,
+                MathFieldTarget::FormulaLatex,
+                MathFieldTarget::Explanation,
+            ]
+            .into_iter()
+            .map(|t| (t, cx.focus_handle()))
+            .collect(),
+            inline_math_focus_handle: cx.focus_handle(),
+            math_mode_fields: HashSet::new(),
+            math_docs: HashMap::new(),
+            math_active_target: None,
+            math_inline_inserter: None,
+            math_keypad_open: false,
+            math_keypad_tab: MathKeyboardModule::Basic,
+            math_keypad_abc: false,
+            math_keypad_shift: false,
+            math_show_latex: false,
             title_input,
             desc_input,
             custom_tag_input,
@@ -414,8 +427,29 @@ fn build_folder_options(folders: &[FolderRow]) -> Vec<(Option<String>, String, b
     out
 }
 
+impl EditorState {
+    pub fn math_focus_handle_for(&self, target: MathFieldTarget) -> &FocusHandle {
+        self.math_focus_handles
+            .get(&target)
+            .unwrap_or(&self.math_focus_handle)
+    }
+
+    pub fn is_any_math_focused(&self, window: &Window) -> bool {
+        self.math_focus_handle.is_focused(window)
+            || self.inline_math_focus_handle.is_focused(window)
+            || self
+                .math_focus_handles
+                .values()
+                .any(|h| h.is_focused(window))
+    }
+}
+
 impl EcEngineApp {
     fn editor_flush_current_card(&mut self, cx: &Context<Self>) {
+        // Commit any unfinished inline `\command` inside active WYSIWYG math docs first
+        for doc in self.editor.math_docs.values_mut() {
+            doc.commit_cmd_if_any();
+        }
         let idx = self.editor.selected_idx;
         if let Some(card) = self.editor.cards.get_mut(idx) {
             card.question = self.editor.question_input.read(cx).value().to_string();
@@ -426,7 +460,44 @@ impl EcEngineApp {
             card.back = self.editor.back_input.read(cx).value().to_string();
             card.latex = self.editor.latex_input.read(cx).value().to_string();
             card.explanation = self.editor.explanation_input.read(cx).value().to_string();
+            // Overwrite with committed WYSIWYG math LaTeX for fields currently in math mode
+            for (&target, doc) in &self.editor.math_docs {
+                if self.editor.math_mode_fields.contains(&target) {
+                    let tex = doc.to_latex();
+                    match target {
+                        MathFieldTarget::Question => card.question = tex,
+                        MathFieldTarget::Choice(i) if i < 4 => card.choices[i] = tex,
+                        MathFieldTarget::Front => card.front = tex,
+                        MathFieldTarget::Back => card.back = tex,
+                        MathFieldTarget::FormulaLatex => card.latex = tex,
+                        MathFieldTarget::Explanation => card.explanation = tex,
+                        _ => {}
+                    }
+                }
+            }
         }
+    }
+
+    fn editor_move_card(
+        &mut self,
+        from: usize,
+        to: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if from == to || from >= self.editor.cards.len() || to >= self.editor.cards.len() {
+            return;
+        }
+        self.editor_flush_current_card(cx);
+        self.editor.cards.swap(from, to);
+        if self.editor.selected_idx == from {
+            self.editor.selected_idx = to;
+        } else if self.editor.selected_idx == to {
+            self.editor.selected_idx = from;
+        }
+        self.editor.card_tos_dropdown_idx = None;
+        self.editor_sync_inputs_from_card(window, cx);
+        cx.notify();
     }
 
     fn editor_sync_inputs_from_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -434,7 +505,35 @@ impl EcEngineApp {
         let Some(card) = self.editor.cards.get(idx).cloned() else {
             return;
         };
-        self.editor.math_palette_open = card.card_type == "formula";
+
+        self.editor.math_mode_fields.clear();
+        self.editor.math_docs.clear();
+        self.editor.math_inline_inserter = None;
+        self.editor.math_active_target = None;
+
+        // Default Formula Equation to live WYSIWYG Math mode (unless Plain Text is enabled)
+        if card.card_type == "formula" && !card.back_is_plain_text {
+            self.editor
+                .math_mode_fields
+                .insert(MathFieldTarget::FormulaLatex);
+            self.editor.math_docs.insert(
+                MathFieldTarget::FormulaLatex,
+                MathEditorDoc::from_latex(&card.latex),
+            );
+            self.editor.math_active_target = Some(MathFieldTarget::FormulaLatex);
+        }
+        // Auto-enable live WYSIWYG Math mode on choices that already contain pure LaTeX
+        if card.card_type == "mcq" {
+            for (i, ch) in card.choices.iter().enumerate() {
+                if !ch.trim().is_empty() && is_pure_math(ch) {
+                    let t = MathFieldTarget::Choice(i);
+                    self.editor.math_mode_fields.insert(t);
+                    self.editor
+                        .math_docs
+                        .insert(t, MathEditorDoc::from_latex(ch));
+                }
+            }
+        }
 
         self.editor
             .question_input
@@ -804,9 +903,12 @@ impl EcEngineApp {
             if !removed.is_new {
                 self.editor.deleted_card_ids.push(removed.id);
             }
-            if self.editor.selected_idx >= self.editor.cards.len() {
+            if idx < self.editor.selected_idx {
+                self.editor.selected_idx = self.editor.selected_idx.saturating_sub(1);
+            } else if self.editor.selected_idx >= self.editor.cards.len() {
                 self.editor.selected_idx = self.editor.cards.len() - 1;
             }
+            self.editor.card_tos_dropdown_idx = None;
             self.editor_sync_inputs_from_card(window, cx);
             cx.notify();
         }
@@ -940,37 +1042,303 @@ impl EcEngineApp {
         self.set_toast(format!("Imported {count} cards into draft"), false, cx);
     }
 
-    fn editor_insert_math_snippet(
+    // ── Pure-Rust WYSIWYG Math Editor Controllers (Add Decks & Edit Decks) ──
+
+    fn editor_read_field_value(&self, target: MathFieldTarget, cx: &Context<Self>) -> String {
+        match target {
+            MathFieldTarget::Question => self.editor.question_input.read(cx).value().to_string(),
+            MathFieldTarget::Choice(i) => self
+                .editor
+                .choice_inputs
+                .get(i)
+                .map(|e| e.read(cx).value().to_string())
+                .unwrap_or_default(),
+            MathFieldTarget::Front => self.editor.front_input.read(cx).value().to_string(),
+            MathFieldTarget::Back => self.editor.back_input.read(cx).value().to_string(),
+            MathFieldTarget::FormulaLatex => self.editor.latex_input.read(cx).value().to_string(),
+            MathFieldTarget::Explanation => {
+                self.editor.explanation_input.read(cx).value().to_string()
+            }
+        }
+    }
+
+    fn editor_write_field_value(
         &mut self,
-        snippet: &str,
-        card_type: &str,
+        target: MathFieldTarget,
+        value: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match card_type {
-            "formula" => {
-                let current = self.editor.latex_input.read(cx).value().to_string();
-                let next = format!("{current}{snippet}");
-                self.editor
-                    .latex_input
-                    .update(cx, |s, cx| s.set_value(next, window, cx));
-            }
-            "mcq" => {
-                let current = self.editor.question_input.read(cx).value().to_string();
-                let next = format!("{current}${snippet}$");
+        match target {
+            MathFieldTarget::Question => {
                 self.editor
                     .question_input
-                    .update(cx, |s, cx| s.set_value(next, window, cx));
+                    .update(cx, |s, cx| s.set_value(value, window, cx));
             }
-            _ => {
-                let current = self.editor.back_input.read(cx).value().to_string();
-                let next = format!("{current}${snippet}$");
+            MathFieldTarget::Choice(i) => {
+                if let Some(inp) = self.editor.choice_inputs.get(i) {
+                    inp.update(cx, |s, cx| s.set_value(value, window, cx));
+                }
+            }
+            MathFieldTarget::Front => {
+                self.editor
+                    .front_input
+                    .update(cx, |s, cx| s.set_value(value, window, cx));
+            }
+            MathFieldTarget::Back => {
                 self.editor
                     .back_input
-                    .update(cx, |s, cx| s.set_value(next, window, cx));
+                    .update(cx, |s, cx| s.set_value(value, window, cx));
+            }
+            MathFieldTarget::FormulaLatex => {
+                self.editor
+                    .latex_input
+                    .update(cx, |s, cx| s.set_value(value, window, cx));
+            }
+            MathFieldTarget::Explanation => {
+                self.editor
+                    .explanation_input
+                    .update(cx, |s, cx| s.set_value(value, window, cx));
             }
         }
+    }
+
+    pub fn editor_toggle_field_math_mode(
+        &mut self,
+        target: MathFieldTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editor.math_mode_fields.contains(&target) {
+            // Sync latest WYSIWYG AST back to text input before exiting math mode
+            if let Some(doc) = self.editor.math_docs.get(&target).cloned() {
+                self.editor_write_field_value(target, doc.to_latex(), window, cx);
+            }
+            self.editor.math_mode_fields.remove(&target);
+            if self.editor.math_active_target == Some(target) {
+                self.editor.math_active_target = None;
+                self.editor.math_keypad_open = false;
+            }
+        } else {
+            let current = self.editor_read_field_value(target, cx);
+            let doc = MathEditorDoc::from_latex(&current);
+            self.editor.math_docs.insert(target, doc);
+            self.editor.math_mode_fields.insert(target);
+            self.editor.math_inline_inserter = None;
+            self.editor.math_active_target = Some(target);
+            let fh = self.editor.math_focus_handle_for(target).clone();
+            window.focus(&fh, cx);
+        }
         cx.notify();
+    }
+
+    pub fn editor_open_inline_inserter(
+        &mut self,
+        target: MathFieldTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .editor
+            .math_inline_inserter
+            .as_ref()
+            .is_some_and(|(t, _)| *t == target)
+        {
+            self.editor.math_inline_inserter = None;
+            self.editor.math_keypad_open = false;
+            cx.notify();
+            return;
+        }
+        self.editor.math_inline_inserter = Some((target, MathEditorDoc::new()));
+        self.editor.math_active_target = Some(target);
+        let fh = self.editor.inline_math_focus_handle.clone();
+        window.focus(&fh, cx);
+        cx.notify();
+    }
+
+    pub fn editor_close_inline_inserter(&mut self, cx: &mut Context<Self>) {
+        self.editor.math_inline_inserter = None;
+        self.editor.math_keypad_open = false;
+        cx.notify();
+    }
+
+    pub fn editor_commit_inline_equation(
+        &mut self,
+        target: MathFieldTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((ins_target, mut doc)) = self.editor.math_inline_inserter.take() else {
+            return;
+        };
+        if ins_target != target {
+            self.editor.math_inline_inserter = Some((ins_target, doc));
+            return;
+        }
+        doc.commit_cmd_if_any();
+        let latex = doc.to_latex();
+        if !latex.is_empty() {
+            let existing = self.editor_read_field_value(target, cx);
+            let next = if existing.is_empty() || existing.ends_with(char::is_whitespace) {
+                format!("{existing}${latex}$")
+            } else {
+                format!("{existing} ${latex}$")
+            };
+            self.editor_write_field_value(target, next, window, cx);
+        }
+        self.editor.math_keypad_open = false;
+        cx.notify();
+    }
+
+    fn editor_focus_handle_for_active(&self, target: MathFieldTarget) -> FocusHandle {
+        if self
+            .editor
+            .math_inline_inserter
+            .as_ref()
+            .is_some_and(|(ins_t, _)| *ins_t == target)
+        {
+            self.editor.inline_math_focus_handle.clone()
+        } else {
+            self.editor.math_focus_handle_for(target).clone()
+        }
+    }
+
+    pub fn editor_focus_math_target(
+        &mut self,
+        target: MathFieldTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor.math_active_target = Some(target);
+        let fh = self.editor_focus_handle_for_active(target);
+        window.focus(&fh, cx);
+        cx.notify();
+    }
+
+    pub fn editor_toggle_math_keypad(
+        &mut self,
+        target: MathFieldTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editor.math_keypad_open && self.editor.math_active_target == Some(target) {
+            self.editor.math_keypad_open = false;
+        } else {
+            self.editor.math_active_target = Some(target);
+            self.editor.math_keypad_open = true;
+            let fh = self.editor_focus_handle_for_active(target);
+            window.focus(&fh, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn editor_click_math_slot(
+        &mut self,
+        target: MathFieldTarget,
+        path: Vec<PathStep>,
+        offset: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor.math_active_target = Some(target);
+        let fh = self.editor_focus_handle_for_active(target);
+        window.focus(&fh, cx);
+        if let Some((ins_t, ref mut doc)) = self.editor.math_inline_inserter {
+            if ins_t == target {
+                doc.set_cursor(path, offset);
+                cx.notify();
+                return;
+            }
+        }
+        if let Some(doc) = self.editor.math_docs.get_mut(&target) {
+            doc.set_cursor(path, offset);
+        }
+        cx.notify();
+    }
+
+    pub fn editor_handle_math_key(
+        &mut self,
+        target: MathFieldTarget,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Inline equation inserter Enter commits when not completing a `\command`
+        if let Some((ins_t, ref mut doc)) = self.editor.math_inline_inserter {
+            if ins_t == target {
+                if ev.keystroke.key == "escape" {
+                    self.editor.math_inline_inserter = None;
+                    self.editor.math_keypad_open = false;
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
+                if ev.keystroke.key == "enter" && doc.cmd_buf.is_none() && !doc.is_empty() {
+                    self.editor_commit_inline_equation(target, window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                if handle_math_key_down(doc, ev, cx) {
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+                return;
+            }
+        }
+
+        if let Some(doc) = self.editor.math_docs.get_mut(&target) {
+            if handle_math_key_down(doc, ev, cx) {
+                let updated = doc.to_latex();
+                self.editor_write_field_value(target, updated, window, cx);
+                cx.stop_propagation();
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn editor_apply_keypad(
+        &mut self,
+        action: KeypadAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(action, KeypadAction::ToggleAbc) {
+            self.editor.math_keypad_abc = !self.editor.math_keypad_abc;
+            cx.notify();
+            return;
+        }
+        if matches!(action, KeypadAction::ToggleShift) {
+            self.editor.math_keypad_shift = !self.editor.math_keypad_shift;
+            cx.notify();
+            return;
+        }
+        let Some(target) = self.editor.math_active_target else {
+            return;
+        };
+        let fh = self.editor_focus_handle_for_active(target);
+        window.focus(&fh, cx);
+
+        if let Some((ins_t, ref mut doc)) = self.editor.math_inline_inserter {
+            if ins_t == target {
+                if matches!(action, KeypadAction::EnterOrDone)
+                    && doc.cmd_buf.is_none()
+                    && !doc.is_empty()
+                {
+                    self.editor_commit_inline_equation(target, window, cx);
+                    return;
+                }
+                apply_keypad_action(doc, action);
+                cx.notify();
+                return;
+            }
+        }
+
+        if let Some(doc) = self.editor.math_docs.get_mut(&target) {
+            apply_keypad_action(doc, action);
+            let updated = doc.to_latex();
+            self.editor_write_field_value(target, updated, window, cx);
+            cx.notify();
+        }
     }
 
     fn editor_save_deck(&mut self, cx: &mut Context<Self>) {
@@ -1216,333 +1584,6 @@ impl EcEngineApp {
         .detach();
     }
 
-    fn render_math_toolbar(&self, card_type: String, cx: &mut Context<Self>) -> impl IntoElement {
-        const CATEGORIES: &[(&str, &[(&str, &str)])] = &[
-            (
-                "Basic",
-                &[
-                    ("a/b", r"\frac{a}{b}"),
-                    ("√x", r"\sqrt{x}"),
-                    ("ⁿ√x", r"\sqrt[n]{x}"),
-                    ("x²", "^{2}"),
-                    ("xⁿ", "^{n}"),
-                    ("xᵢ", "_{i}"),
-                    ("xᵢⁿ", "_{i}^{n}"),
-                    ("±", r"\pm "),
-                    ("∓", r"\mp "),
-                    ("·", r"\cdot "),
-                    ("×", r"\times "),
-                    ("÷", r"\div "),
-                    ("( )", r"\left( x \right)"),
-                    ("[ ]", r"\left[ x \right]"),
-                    ("{ }", r"\left\{ x \right\}"),
-                    ("|x|", r"\left| x \right|"),
-                    ("‖x‖", r"\left\| x \right\|"),
-                    ("⌊x⌋", r"\lfloor x \rfloor"),
-                    ("⌈x⌉", r"\lceil x \rceil"),
-                    ("°", r"^{\circ}"),
-                ],
-            ),
-            (
-                "Relations & Sets",
-                &[
-                    ("=", "="),
-                    ("≠", r"\neq "),
-                    ("≈", r"\approx "),
-                    ("≡", r"\equiv "),
-                    ("∝", r"\propto "),
-                    ("≤", r"\leq "),
-                    ("≥", r"\geq "),
-                    ("≪", r"\ll "),
-                    ("≫", r"\gg "),
-                    ("∈", r"\in "),
-                    ("∉", r"\notin "),
-                    ("⊂", r"\subset "),
-                    ("⊆", r"\subseteq "),
-                    ("∪", r"\cup "),
-                    ("∩", r"\cap "),
-                    ("∅", r"\emptyset "),
-                    ("∀", r"\forall "),
-                    ("∃", r"\exists "),
-                    ("∴", r"\therefore "),
-                    ("∵", r"\because "),
-                    ("⇒", r"\Rightarrow "),
-                    ("⇔", r"\Leftrightarrow "),
-                    ("ℝ", r"\mathbb{R}"),
-                    ("ℂ", r"\mathbb{C}"),
-                ],
-            ),
-            (
-                "Calculus",
-                &[
-                    ("∫", r"\int f(x)\,dx"),
-                    ("∫ₐᵇ", r"\int_{a}^{b} f(x)\,dx"),
-                    ("∬", r"\iint_{D} f(x,y)\,dA"),
-                    ("∭", r"\iiint_{V} f\,dV"),
-                    ("∮", r"\oint_{C} \vec{F}\cdot d\vec{r}"),
-                    ("d/dx", r"\frac{d}{dx}"),
-                    ("d²/dx²", r"\frac{d^{2}}{dx^{2}}"),
-                    ("∂/∂x", r"\frac{\partial}{\partial x}"),
-                    ("∑", r"\sum_{i=1}^{n} "),
-                    ("∏", r"\prod_{i=1}^{n} "),
-                    ("lim₀", r"\lim_{x \to 0} "),
-                    ("lim∞", r"\lim_{x \to \infty} "),
-                    ("∇", r"\nabla "),
-                    ("∞", r"\infty "),
-                    ("→", r"\to "),
-                    ("ℒ{f}", r"\mathcal{L}\{f(t)\}"),
-                    ("ℱ{f}", r"\mathcal{F}\{f(t)\}"),
-                ],
-            ),
-            (
-                "Trig & Log",
-                &[
-                    ("sin", r"\sin(x)"),
-                    ("cos", r"\cos(x)"),
-                    ("tan", r"\tan(x)"),
-                    ("cot", r"\cot(x)"),
-                    ("sec", r"\sec(x)"),
-                    ("csc", r"\csc(x)"),
-                    ("arcsin", r"\arcsin(x)"),
-                    ("arccos", r"\arccos(x)"),
-                    ("arctan", r"\arctan(x)"),
-                    ("sinh", r"\sinh(x)"),
-                    ("cosh", r"\cosh(x)"),
-                    ("tanh", r"\tanh(x)"),
-                    ("log", r"\log(x)"),
-                    ("log₁₀", r"\log_{10}(x)"),
-                    ("log₂", r"\log_{2}(x)"),
-                    ("ln", r"\ln(x)"),
-                    ("exp", r"\exp(x)"),
-                    ("eˣ", "e^{x}"),
-                    ("10ˣ", "10^{x}"),
-                ],
-            ),
-            (
-                "Matrices & Cases",
-                &[
-                    ("2×2 ( )", r"\begin{pmatrix} a & b \\ c & d \end{pmatrix}"),
-                    ("2×2 [ ]", r"\begin{bmatrix} a & b \\ c & d \end{bmatrix}"),
-                    ("2×2 | |", r"\begin{vmatrix} a & b \\ c & d \end{vmatrix}"),
-                    ("3×3 ( )", r"\begin{pmatrix} a & b & c \\ d & e & f \\ g & h & i \end{pmatrix}"),
-                    ("Cases", r"\begin{cases} x, & x \ge 0 \\ -x, & x < 0 \end{cases}"),
-                    ("Aligned", r"\begin{aligned} y &= mx + b \\ m &= \frac{\Delta y}{\Delta x} \end{aligned}"),
-                    ("nCr", r"\binom{n}{k}"),
-                    ("v⃗", r"\vec{v}"),
-                    ("â", r"\hat{a}"),
-                    ("x̄", r"\overline{x}"),
-                    ("ẋ", r"\dot{x}"),
-                    ("ẍ", r"\ddot{x}"),
-                    ("Text", r"\text{ text }"),
-                ],
-            ),
-            (
-                "ECE & Units",
-                &[
-                    ("Ω", r"\Omega"),
-                    ("∠", r"\angle "),
-                    ("Z₀", "Z_{0}"),
-                    ("f_c", "f_{c}"),
-                    ("jω", r"j\omega "),
-                    ("1/2π√LC", r"\frac{1}{2\pi\sqrt{LC}}"),
-                    ("V_rms", r"V_{\text{rms}}"),
-                    ("I_rms", r"I_{\text{rms}}"),
-                    ("ε₀", r"\varepsilon_{0}"),
-                    ("μ₀", r"\mu_{0}"),
-                    ("ρ", r"\rho"),
-                    ("Φ", r"\Phi"),
-                    ("Γ", r"\Gamma"),
-                    ("∥", r"\parallel "),
-                    ("⊥", r"\perp "),
-                    ("dB", r"\text{ dB}"),
-                    ("Hz", r"\text{ Hz}"),
-                    ("kHz", r"\text{ kHz}"),
-                    ("MHz", r"\text{ MHz}"),
-                    ("mA", r"\text{ mA}"),
-                    ("μF", r"\text{ }\mu\text{F}"),
-                ],
-            ),
-            (
-                "Greek",
-                &[
-                    ("α", r"\alpha"),
-                    ("β", r"\beta"),
-                    ("γ", r"\gamma"),
-                    ("δ", r"\delta"),
-                    ("ε", r"\varepsilon"),
-                    ("ζ", r"\zeta"),
-                    ("η", r"\eta"),
-                    ("θ", r"\theta"),
-                    ("ι", r"\iota"),
-                    ("κ", r"\kappa"),
-                    ("λ", r"\lambda"),
-                    ("μ", r"\mu"),
-                    ("ν", r"\nu"),
-                    ("ξ", r"\xi"),
-                    ("π", r"\pi"),
-                    ("ρ", r"\rho"),
-                    ("σ", r"\sigma"),
-                    ("τ", r"\tau"),
-                    ("υ", r"\upsilon"),
-                    ("φ", r"\phi"),
-                    ("χ", r"\chi"),
-                    ("ψ", r"\psi"),
-                    ("ω", r"\omega"),
-                    ("Γ", r"\Gamma"),
-                    ("Δ", r"\Delta"),
-                    ("Θ", r"\Theta"),
-                    ("Λ", r"\Lambda"),
-                    ("Ξ", r"\Xi"),
-                    ("Π", r"\Pi"),
-                    ("Σ", r"\Sigma"),
-                    ("Φ", r"\Phi"),
-                    ("Ψ", r"\Psi"),
-                    ("Ω", r"\Omega"),
-                ],
-            ),
-        ];
-        let _ = MATH_PALETTE;
-
-        let active_tab = self.editor.math_palette_tab.min(CATEGORIES.len() - 1);
-        let mut tab_bar = div().flex().items_center().flex_wrap().gap(px(4.0));
-        for (ti, &(cat_name, _)) in CATEGORIES.iter().enumerate() {
-            let is_on = ti == active_tab;
-            tab_bar = tab_bar.child(
-                div()
-                    .id(("math-cat-tab", ti))
-                    .px(px(9.0))
-                    .py(px(3.5))
-                    .rounded(px(6.0))
-                    .bg(if is_on {
-                        c(ACCENT_TINT)
-                    } else {
-                        c(BG_BUTTON_DARK)
-                    })
-                    .border_1()
-                    .border_color(if is_on {
-                        c(ACCENT)
-                    } else {
-                        c(BORDER_SUBTLE)
-                    })
-                    .text_size(px(10.5))
-                    .font_family(FONT_MONO)
-                    .font_weight(if is_on {
-                        FontWeight::BOLD
-                    } else {
-                        FontWeight::MEDIUM
-                    })
-                    .text_color(if is_on { c(ACCENT) } else { c(TEXT_SECONDARY) })
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.editor.math_palette_tab = ti;
-                        cx.notify();
-                    }))
-                    .child(cat_name),
-            );
-        }
-
-        let symbols = CATEGORIES[active_tab].1;
-        let mut pills = div().flex().flex_wrap().gap(px(5.0));
-        for (i, &(label, snippet)) in symbols.iter().enumerate() {
-            let ct = card_type.clone();
-            pills = pills.child(
-                div()
-                    .id(("math-sym", active_tab * 64 + i))
-                    .px(px(9.5))
-                    .py(px(5.0))
-                    .rounded(px(6.0))
-                    .bg(c(BG_BUTTON_DARK))
-                    .border_1()
-                    .border_color(c(BORDER_DEFAULT))
-                    .text_xs()
-                    .font_family(FONT_MONO)
-                    .text_color(c(TEXT_PRIMARY))
-                    .cursor_pointer()
-                    .hover(|s| {
-                        s.bg(c(ACCENT_TINT))
-                            .border_color(c(ACCENT))
-                            .text_color(c(ACCENT))
-                    })
-                    .active(|s| s.opacity(0.8))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.editor_insert_math_snippet(snippet, &ct, window, cx);
-                    }))
-                    .child(label),
-            );
-        }
-
-        // Live Typst SVG Preview strip directly inside the equation editor
-        let preview_raw = match card_type.as_str() {
-            "formula" => self.editor.latex_input.read(cx).value().to_string(),
-            "mcq" => self.editor.question_input.read(cx).value().to_string(),
-            _ => self.editor.front_input.read(cx).value().to_string(),
-        };
-        let preview_block = if !preview_raw.trim().is_empty() {
-            let rendered: AnyElement = if card_type == "formula" {
-                typst_math_view(&preview_raw, 17.0, 560.0, "#00FF41")
-            } else {
-                crate::components::rich_text_block(&preview_raw, 13.5, c(TEXT_PRIMARY))
-            };
-            Some(
-                div()
-                    .w_full()
-                    .p(px(10.0))
-                    .rounded(px(7.0))
-                    .bg(c(BG_BUTTON_DARK))
-                    .border_1()
-                    .border_color(c(BORDER_ACCENT))
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .text_size(px(9.5))
-                            .font_family(FONT_MONO)
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(c(ACCENT))
-                            .child("LIVE EQUATION PREVIEW"),
-                    )
-                    .child(rendered),
-            )
-        } else {
-            None
-        };
-
-        div()
-            .w_full()
-            .p(px(12.0))
-            .rounded(px(9.0))
-            .bg(c(BG_SURFACE_ALT))
-            .border_1()
-            .border_color(c(BORDER_DEFAULT))
-            .flex()
-            .flex_col()
-            .gap(px(9.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .text_xs()
-                            .font_family(FONT_MONO)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c(ACCENT))
-                            .child(icon("sigma", 13.0, c(ACCENT)))
-                            .child("Equation Editor"),
-                    )
-                    .child(tab_bar),
-            )
-            .child(pills)
-            .when_some(preview_block, |d, p| d.child(p))
-    }
-
     fn render_formatting_guide_modal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.editor.show_formatting_guide {
             return None;
@@ -1634,6 +1675,7 @@ impl EcEngineApp {
                 .id("formatting-guide-backdrop")
                 .absolute()
                 .inset_0()
+                .occlude()
                 .bg(rgba(0x000000_CC))
                 .flex()
                 .items_center()
@@ -2309,6 +2351,7 @@ impl EcEngineApp {
                 .id("paste-import-backdrop")
                 .absolute()
                 .inset_0()
+                .occlude()
                 .bg(rgba(0x000000_CC))
                 .flex()
                 .items_center()
@@ -2600,7 +2643,6 @@ impl EcEngineApp {
         let current_latex = self.editor.latex_input.read(cx).value().to_string();
         let title_len = self.editor.title_input.read(cx).value().chars().count();
         let folder_dropdown_open = self.editor.folder_dropdown_open;
-        let math_palette_open = self.editor.math_palette_open;
         let set_mode = self.editor.set_mode;
 
         // 1. Top Header Bar (exact Screenshot 3: Cancel, Format Guide, ADD DECKS, JSON/TXT, Save Deck)
@@ -2709,6 +2751,33 @@ impl EcEngineApp {
                         BtnVariant::Secondary,
                         cx.listener(|this, _, _, cx| this.editor_export_txt(cx)),
                     ))
+                    .when(is_editing, |this| {
+                        this.child(lab_button(
+                            "ed-export-apkg",
+                            ".apkg",
+                            Some("download"),
+                            BtnVariant::Secondary,
+                            cx.listener(|this, _, _, cx| {
+                                let Some(deck_id) = this.editor.edit_deck_id.clone() else {
+                                    this.set_toast("Save the deck first before exporting.", true, cx);
+                                    return;
+                                };
+                                let title = this.editor.title_input.read(cx).value().trim().to_string();
+                                let suggested = if title.is_empty() {
+                                    "ecengine-deck".to_string()
+                                } else {
+                                    title
+                                };
+                                this.anki_export_decks_picker(
+                                    Some(vec![deck_id]),
+                                    None,
+                                    suggested,
+                                    false,
+                                    cx,
+                                );
+                            }),
+                        ))
+                    })
                     .when(is_editing, |this| {
                         let armed = self.editor.delete_armed;
                         this.child(lab_button(
@@ -2945,7 +3014,7 @@ impl EcEngineApp {
         let mut default_tos_menu = div()
             .w_full()
             .max_h(px(220.0))
-            .overflow_y_scrollbar()
+            .overflow_y_scrollbar_isolated()
             .p(px(6.0))
             .rounded(px(7.0))
             .bg(c(BG_BUTTON_DARK))
@@ -3586,11 +3655,10 @@ impl EcEngineApp {
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation()
                                     })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                    .on_click(cx.listener(move |this, _, window, cx| {
                                         cx.stop_propagation();
-                                        if idx > 0 && idx < this.editor.cards.len() {
-                                            this.editor.cards.swap(idx, idx - 1);
-                                            cx.notify();
+                                        if idx > 0 {
+                                            this.editor_move_card(idx, idx - 1, window, cx);
                                         }
                                     }))
                                     .child("↑"),
@@ -3612,11 +3680,10 @@ impl EcEngineApp {
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation()
                                     })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                    .on_click(cx.listener(move |this, _, window, cx| {
                                         cx.stop_propagation();
                                         if idx + 1 < this.editor.cards.len() {
-                                            this.editor.cards.swap(idx, idx + 1);
-                                            cx.notify();
+                                            this.editor_move_card(idx, idx + 1, window, cx);
                                         }
                                     }))
                                     .child("↓"),
@@ -3747,7 +3814,7 @@ impl EcEngineApp {
                 let mut tos_list = div()
                     .w_full()
                     .max_h(px(210.0))
-                    .overflow_y_scrollbar()
+                    .overflow_y_scrollbar_isolated()
                     .flex()
                     .flex_col()
                     .gap(px(2.0));
@@ -3819,19 +3886,20 @@ impl EcEngineApp {
                     .flex_col()
                     .gap(px(14.0));
 
-                let math_btn = icon_button(
-                    "ed-toggle-math",
-                    "sigma",
-                    math_palette_open,
-                    c(ACCENT),
-                    cx.listener(|this, _, _, cx| {
-                        this.editor.math_palette_open = !this.editor.math_palette_open;
-                        cx.notify();
-                    }),
-                );
+                let keypad_open = self.editor.math_keypad_open;
+                let show_latex = self.editor.math_show_latex;
+                let active_math_target = self.editor.math_active_target;
+                let inline_inserter = self.editor.math_inline_inserter.as_ref();
+                let empty_doc = MathEditorDoc::new();
 
                 match card.card_type.as_str() {
                     "mcq" => {
+                        let q_math = self
+                            .editor
+                            .math_mode_fields
+                            .contains(&MathFieldTarget::Question);
+                        let q_inserting = inline_inserter
+                            .is_some_and(|(t, _)| *t == MathFieldTarget::Question);
                         form_body = form_body
                             .child(
                                 div()
@@ -3851,18 +3919,46 @@ impl EcEngineApp {
                                                     .text_color(c(ACCENT))
                                                     .child("QUESTION"),
                                             )
-                                            .child(math_btn),
+                                            .child(field_math_controls(
+                                                "q",
+                                                MathFieldTarget::Question,
+                                                q_math,
+                                                q_inserting,
+                                                true,
+                                                cx,
+                                            )),
                                     )
                                     .child(
                                         div()
                                             .flex()
                                             .items_stretch()
                                             .gap(px(10.0))
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .child(Textarea::new(&self.editor.question_input).h(px(96.0))),
-                                            )
+                                            .child(div().flex_1().child(if q_math {
+                                                let doc = self
+                                                    .editor
+                                                    .math_docs
+                                                    .get(&MathFieldTarget::Question)
+                                                    .unwrap_or(&empty_doc);
+                                                render_wysiwyg_math_field(
+                                                    "mcq-q",
+                                                    MathFieldTarget::Question,
+                                                    doc,
+                                                    active_math_target
+                                                        == Some(MathFieldTarget::Question),
+                                                    keypad_open,
+                                                    show_latex,
+                                                    self.editor.math_focus_handle_for(
+                                                        MathFieldTarget::Question,
+                                                    ),
+                                                    86.0,
+                                                    "Type live math question (e.g. 3/5 + x^2)...",
+                                                    cx,
+                                                )
+                                            } else {
+                                                Textarea::new(&self.editor.question_input)
+                                                    .h(px(96.0))
+                                                    .into_any_element()
+                                            }))
                                             .child(
                                                 div()
                                                     .id("ed-add-q-img")
@@ -3906,16 +4002,32 @@ impl EcEngineApp {
                                                             }),
                                                     ),
                                             ),
+                                    )
+                                    .when_some(
+                                        inline_inserter
+                                            .filter(|(t, _)| *t == MathFieldTarget::Question),
+                                        |this, (_, doc)| {
+                                            this.child(render_inline_equation_inserter(
+                                                MathFieldTarget::Question,
+                                                doc,
+                                                keypad_open,
+                                                show_latex,
+                                                &self.editor.inline_math_focus_handle,
+                                                cx,
+                                            ))
+                                        },
                                     ),
                             )
-                            .when(math_palette_open, |this| {
-                                this.child(self.render_math_toolbar("mcq".into(), cx))
-                            })
                             .child({
                                 let letters = ["A", "B", "C", "D"];
+                                let slugs = ["c0", "c1", "c2", "c3"];
                                 let mut choices_wrap = div().flex().flex_col().gap(px(8.0));
                                 for i in 0..4 {
                                     let is_ans = card.answer_index == i;
+                                    let target = MathFieldTarget::Choice(i);
+                                    let c_math = self.editor.math_mode_fields.contains(&target);
+                                    let c_ins =
+                                        inline_inserter.is_some_and(|(t, _)| *t == target);
                                     choices_wrap = choices_wrap.child(
                                         div()
                                             .flex()
@@ -3923,15 +4035,24 @@ impl EcEngineApp {
                                             .gap(px(4.0))
                                             .child(
                                                 div()
-                                                    .text_size(px(10.5))
-                                                    .font_family(FONT_MONO)
-                                                    .font_weight(FontWeight::BOLD)
-                                                    .text_color(if is_ans {
-                                                        c(ACCENT)
-                                                    } else {
-                                                        c(TEXT_MUTED)
-                                                    })
-                                                    .child(format!("CHOICE {}", letters[i])),
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(10.5))
+                                                            .font_family(FONT_MONO)
+                                                            .font_weight(FontWeight::BOLD)
+                                                            .text_color(if is_ans {
+                                                                c(ACCENT)
+                                                            } else {
+                                                                c(TEXT_MUTED)
+                                                            })
+                                                            .child(format!("CHOICE {}", letters[i])),
+                                                    )
+                                                    .child(field_math_controls(
+                                                        slugs[i], target, c_math, c_ins, true, cx,
+                                                    )),
                                             )
                                             .child(
                                                 div()
@@ -3981,9 +4102,41 @@ impl EcEngineApp {
                                                                 )
                                                             }),
                                                     )
-                                                    .child(div().flex_1().child(Input::new(
-                                                        &self.editor.choice_inputs[i],
-                                                    ))),
+                                                    .child(div().flex_1().child(if c_math {
+                                                        let doc = self
+                                                            .editor
+                                                            .math_docs
+                                                            .get(&target)
+                                                            .unwrap_or(&empty_doc);
+                                                        render_wysiwyg_math_field(
+                                                            slugs[i],
+                                                            target,
+                                                            doc,
+                                                            active_math_target == Some(target),
+                                                            keypad_open,
+                                                            show_latex,
+                                                            self.editor.math_focus_handle_for(target),
+                                                            58.0,
+                                                            "Type live math choice...",
+                                                            cx,
+                                                        )
+                                                    } else {
+                                                        Input::new(&self.editor.choice_inputs[i])
+                                                            .into_any_element()
+                                                    })),
+                                            )
+                                            .when_some(
+                                                inline_inserter.filter(|(t, _)| *t == target),
+                                                |this, (_, doc)| {
+                                                    this.child(render_inline_equation_inserter(
+                                                        target,
+                                                        doc,
+                                                        keypad_open,
+                                                        show_latex,
+                                                        &self.editor.inline_math_focus_handle,
+                                                        cx,
+                                                    ))
+                                                },
                                             ),
                                     );
                                 }
@@ -3997,6 +4150,17 @@ impl EcEngineApp {
                             .get(self.editor.selected_idx)
                             .map(|c| c.back_is_plain_text)
                             .unwrap_or(false);
+                        let fname_math = self
+                            .editor
+                            .math_mode_fields
+                            .contains(&MathFieldTarget::Front);
+                        let fname_ins =
+                            inline_inserter.is_some_and(|(t, _)| *t == MathFieldTarget::Front);
+                        let flatex_math = !back_plain
+                            && self
+                                .editor
+                                .math_mode_fields
+                                .contains(&MathFieldTarget::FormulaLatex);
                         form_body = form_body
                             .child(
                                 div()
@@ -4005,13 +4169,65 @@ impl EcEngineApp {
                                     .gap(px(6.0))
                                     .child(
                                         div()
-                                            .text_xs()
-                                            .font_family(FONT_MONO)
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(c(ACCENT))
-                                            .child("FORMULA NAME"),
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_family(FONT_MONO)
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(c(ACCENT))
+                                                    .child("FORMULA NAME"),
+                                            )
+                                            .child(field_math_controls(
+                                                "f-front",
+                                                MathFieldTarget::Front,
+                                                fname_math,
+                                                fname_ins,
+                                                true,
+                                                cx,
+                                            )),
                                     )
-                                    .child(Textarea::new(&self.editor.front_input).h(px(62.0))),
+                                    .child(if fname_math {
+                                        let doc = self
+                                            .editor
+                                            .math_docs
+                                            .get(&MathFieldTarget::Front)
+                                            .unwrap_or(&empty_doc);
+                                        render_wysiwyg_math_field(
+                                            "f-front",
+                                            MathFieldTarget::Front,
+                                            doc,
+                                            active_math_target == Some(MathFieldTarget::Front),
+                                            keypad_open,
+                                            show_latex,
+                                            self.editor.math_focus_handle_for(
+                                                MathFieldTarget::Front,
+                                            ),
+                                            62.0,
+                                            "Formula name or symbol...",
+                                            cx,
+                                        )
+                                    } else {
+                                        Textarea::new(&self.editor.front_input)
+                                            .h(px(62.0))
+                                            .into_any_element()
+                                    })
+                                    .when_some(
+                                        inline_inserter
+                                            .filter(|(t, _)| *t == MathFieldTarget::Front),
+                                        |this, (_, doc)| {
+                                            this.child(render_inline_equation_inserter(
+                                                MathFieldTarget::Front,
+                                                doc,
+                                                keypad_open,
+                                                show_latex,
+                                                &self.editor.inline_math_focus_handle,
+                                                cx,
+                                            ))
+                                        },
+                                    ),
                             )
                             .child(
                                 div()
@@ -4033,7 +4249,7 @@ impl EcEngineApp {
                                                     .child(if back_plain {
                                                         "PLAIN TEXT BACK (MULTI-LINE)"
                                                     } else {
-                                                        "LATEX EQUATION"
+                                                        "FORMULA EQUATION"
                                                     }),
                                             )
                                             .child(
@@ -4054,25 +4270,91 @@ impl EcEngineApp {
                                                         } else {
                                                             BtnVariant::Secondary
                                                         },
-                                                        cx.listener(|this, _, _, cx| {
+                                                        cx.listener(|this, _, window, cx| {
                                                             let idx = this.editor.selected_idx;
+                                                            let mut next_plain = false;
                                                             if let Some(card) =
                                                                 this.editor.cards.get_mut(idx)
                                                             {
                                                                 card.back_is_plain_text =
                                                                     !card.back_is_plain_text;
+                                                                next_plain =
+                                                                    card.back_is_plain_text;
+                                                            }
+                                                            if next_plain {
+                                                                this.editor
+                                                                    .math_mode_fields
+                                                                    .remove(&MathFieldTarget::FormulaLatex);
+                                                                if this.editor.math_active_target
+                                                                    == Some(MathFieldTarget::FormulaLatex)
+                                                                {
+                                                                    this.editor.math_active_target = None;
+                                                                    this.editor.math_keypad_open = false;
+                                                                }
+                                                            } else {
+                                                                let cur = this
+                                                                    .editor
+                                                                    .latex_input
+                                                                    .read(cx)
+                                                                    .value()
+                                                                    .to_string();
+                                                                this.editor.math_docs.insert(
+                                                                    MathFieldTarget::FormulaLatex,
+                                                                    MathEditorDoc::from_latex(&cur),
+                                                                );
+                                                                this.editor
+                                                                    .math_mode_fields
+                                                                    .insert(MathFieldTarget::FormulaLatex);
+                                                                this.editor.math_active_target =
+                                                                    Some(MathFieldTarget::FormulaLatex);
+                                                                let fh = this
+                                                                    .editor
+                                                                    .math_focus_handle_for(
+                                                                        MathFieldTarget::FormulaLatex,
+                                                                    )
+                                                                    .clone();
+                                                                window.focus(&fh, cx);
                                                             }
                                                             cx.notify();
                                                         }),
                                                     ))
-                                                    .child(math_btn),
+                                                    .when(!back_plain, |this| {
+                                                        this.child(field_math_controls(
+                                                            "f-latex",
+                                                            MathFieldTarget::FormulaLatex,
+                                                            flatex_math,
+                                                            false,
+                                                            false,
+                                                            cx,
+                                                        ))
+                                                    }),
                                             ),
                                     )
-                                    .child(Input::new(&self.editor.latex_input)),
+                                    .child(if flatex_math {
+                                        let doc = self
+                                            .editor
+                                            .math_docs
+                                            .get(&MathFieldTarget::FormulaLatex)
+                                            .unwrap_or(&empty_doc);
+                                        render_wysiwyg_math_field(
+                                            "f-latex",
+                                            MathFieldTarget::FormulaLatex,
+                                            doc,
+                                            active_math_target
+                                                == Some(MathFieldTarget::FormulaLatex),
+                                            keypad_open,
+                                            show_latex,
+                                            self.editor.math_focus_handle_for(
+                                                MathFieldTarget::FormulaLatex,
+                                            ),
+                                            76.0,
+                                            "Type live formula — try R=\\rho L/A, x^2, \\sqrt, or Keypad...",
+                                            cx,
+                                        )
+                                    } else {
+                                        Input::new(&self.editor.latex_input).into_any_element()
+                                    }),
                             )
-                            .when(math_palette_open, |this| {
-                                this.child(self.render_math_toolbar("formula".into(), cx))
-                            })
                             .when(!current_latex.trim().is_empty(), |this| {
                                 this.child(
                                     div()
@@ -4107,7 +4389,7 @@ impl EcEngineApp {
                                         } else {
                                             typst_math_view(
                                                 &current_latex,
-                                                24.0,
+                                                22.0,
                                                 680.0,
                                                 "#E8E8E8",
                                             )
@@ -4131,6 +4413,18 @@ impl EcEngineApp {
                             );
                     }
                     _ => {
+                        let front_math = self
+                            .editor
+                            .math_mode_fields
+                            .contains(&MathFieldTarget::Front);
+                        let front_ins =
+                            inline_inserter.is_some_and(|(t, _)| *t == MathFieldTarget::Front);
+                        let back_math = self
+                            .editor
+                            .math_mode_fields
+                            .contains(&MathFieldTarget::Back);
+                        let back_ins =
+                            inline_inserter.is_some_and(|(t, _)| *t == MathFieldTarget::Back);
                         form_body = form_body
                             .child(
                                 div()
@@ -4150,13 +4444,55 @@ impl EcEngineApp {
                                                     .text_color(c(ACCENT))
                                                     .child("FRONT (TERM / PROMPT)"),
                                             )
-                                            .child(math_btn),
+                                            .child(field_math_controls(
+                                                "fc-front",
+                                                MathFieldTarget::Front,
+                                                front_math,
+                                                front_ins,
+                                                true,
+                                                cx,
+                                            )),
                                     )
-                                    .child(Textarea::new(&self.editor.front_input).h(px(82.0))),
+                                    .child(if front_math {
+                                        let doc = self
+                                            .editor
+                                            .math_docs
+                                            .get(&MathFieldTarget::Front)
+                                            .unwrap_or(&empty_doc);
+                                        render_wysiwyg_math_field(
+                                            "fc-front",
+                                            MathFieldTarget::Front,
+                                            doc,
+                                            active_math_target == Some(MathFieldTarget::Front),
+                                            keypad_open,
+                                            show_latex,
+                                            self.editor.math_focus_handle_for(
+                                                MathFieldTarget::Front,
+                                            ),
+                                            76.0,
+                                            "Type live math front...",
+                                            cx,
+                                        )
+                                    } else {
+                                        Textarea::new(&self.editor.front_input)
+                                            .h(px(82.0))
+                                            .into_any_element()
+                                    })
+                                    .when_some(
+                                        inline_inserter
+                                            .filter(|(t, _)| *t == MathFieldTarget::Front),
+                                        |this, (_, doc)| {
+                                            this.child(render_inline_equation_inserter(
+                                                MathFieldTarget::Front,
+                                                doc,
+                                                keypad_open,
+                                                show_latex,
+                                                &self.editor.inline_math_focus_handle,
+                                                cx,
+                                            ))
+                                        },
+                                    ),
                             )
-                            .when(math_palette_open, |this| {
-                                this.child(self.render_math_toolbar("flashcard".into(), cx))
-                            })
                             .child(
                                 div()
                                     .flex()
@@ -4164,13 +4500,65 @@ impl EcEngineApp {
                                     .gap(px(6.0))
                                     .child(
                                         div()
-                                            .text_xs()
-                                            .font_family(FONT_MONO)
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(c(ACCENT))
-                                            .child("BACK (DEFINITION / ANSWER)"),
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_family(FONT_MONO)
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(c(ACCENT))
+                                                    .child("BACK (DEFINITION / ANSWER)"),
+                                            )
+                                            .child(field_math_controls(
+                                                "fc-back",
+                                                MathFieldTarget::Back,
+                                                back_math,
+                                                back_ins,
+                                                true,
+                                                cx,
+                                            )),
                                     )
-                                    .child(Textarea::new(&self.editor.back_input).h(px(108.0))),
+                                    .child(if back_math {
+                                        let doc = self
+                                            .editor
+                                            .math_docs
+                                            .get(&MathFieldTarget::Back)
+                                            .unwrap_or(&empty_doc);
+                                        render_wysiwyg_math_field(
+                                            "fc-back",
+                                            MathFieldTarget::Back,
+                                            doc,
+                                            active_math_target == Some(MathFieldTarget::Back),
+                                            keypad_open,
+                                            show_latex,
+                                            self.editor.math_focus_handle_for(
+                                                MathFieldTarget::Back,
+                                            ),
+                                            86.0,
+                                            "Type live math answer...",
+                                            cx,
+                                        )
+                                    } else {
+                                        Textarea::new(&self.editor.back_input)
+                                            .h(px(108.0))
+                                            .into_any_element()
+                                    })
+                                    .when_some(
+                                        inline_inserter
+                                            .filter(|(t, _)| *t == MathFieldTarget::Back),
+                                        |this, (_, doc)| {
+                                            this.child(render_inline_equation_inserter(
+                                                MathFieldTarget::Back,
+                                                doc,
+                                                keypad_open,
+                                                show_latex,
+                                                &self.editor.inline_math_focus_handle,
+                                                cx,
+                                            ))
+                                        },
+                                    ),
                             );
                     }
                 }
@@ -4184,6 +4572,13 @@ impl EcEngineApp {
                     .as_deref()
                     .and_then(|p| self.services.resolve_image(p));
 
+                let expl_math = self
+                    .editor
+                    .math_mode_fields
+                    .contains(&MathFieldTarget::Explanation);
+                let expl_ins =
+                    inline_inserter.is_some_and(|(t, _)| *t == MathFieldTarget::Explanation);
+
                 form_body = form_body
                     .child(
                         div()
@@ -4192,13 +4587,65 @@ impl EcEngineApp {
                             .gap(px(6.0))
                             .child(
                                 div()
-                                    .text_xs()
-                                    .font_family(FONT_MONO)
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(c(TEXT_SECONDARY))
-                                    .child("EXPLANATION OR DERIVATION (optional)"),
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_family(FONT_MONO)
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(c(TEXT_SECONDARY))
+                                            .child("EXPLANATION OR DERIVATION (optional)"),
+                                    )
+                                    .child(field_math_controls(
+                                        "expl",
+                                        MathFieldTarget::Explanation,
+                                        expl_math,
+                                        expl_ins,
+                                        true,
+                                        cx,
+                                    )),
                             )
-                            .child(Textarea::new(&self.editor.explanation_input).h(px(84.0))),
+                            .child(if expl_math {
+                                let doc = self
+                                    .editor
+                                    .math_docs
+                                    .get(&MathFieldTarget::Explanation)
+                                    .unwrap_or(&empty_doc);
+                                render_wysiwyg_math_field(
+                                    "expl",
+                                    MathFieldTarget::Explanation,
+                                    doc,
+                                    active_math_target == Some(MathFieldTarget::Explanation),
+                                    keypad_open,
+                                    show_latex,
+                                    self.editor.math_focus_handle_for(
+                                        MathFieldTarget::Explanation,
+                                    ),
+                                    78.0,
+                                    "Type live math derivation...",
+                                    cx,
+                                )
+                            } else {
+                                Textarea::new(&self.editor.explanation_input)
+                                    .h(px(84.0))
+                                    .into_any_element()
+                            })
+                            .when_some(
+                                inline_inserter
+                                    .filter(|(t, _)| *t == MathFieldTarget::Explanation),
+                                |this, (_, doc)| {
+                                    this.child(render_inline_equation_inserter(
+                                        MathFieldTarget::Explanation,
+                                        doc,
+                                        keypad_open,
+                                        show_latex,
+                                        &self.editor.inline_math_focus_handle,
+                                        cx,
+                                    ))
+                                },
+                            ),
                     )
                     .child(
                         div()
@@ -4333,6 +4780,7 @@ impl EcEngineApp {
             .child(
                 div()
                     .flex_1()
+                    .min_h_0()
                     .w_full()
                     .overflow_hidden()
                     .flex()
@@ -4352,6 +4800,21 @@ impl EcEngineApp {
                             .child(cards_stack),
                     ),
             );
+
+        if self.editor.math_keypad_open {
+            let target_lbl = self
+                .editor
+                .math_active_target
+                .map(|t| t.label())
+                .unwrap_or("Equation");
+            root = root.child(render_virtual_math_keyboard(
+                self.editor.math_keypad_tab,
+                self.editor.math_keypad_abc,
+                self.editor.math_keypad_shift,
+                target_lbl,
+                cx,
+            ));
+        }
 
         if let Some(modal) = self.render_paste_import_modal(cx) {
             root = root.child(modal);

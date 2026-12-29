@@ -1171,6 +1171,7 @@ impl EcEngineApp {
                 .id("fc-settings-backdrop")
                 .absolute()
                 .inset_0()
+                .occlude()
                 .bg(rgba(0x000000_CC))
                 .flex()
                 .items_center()
@@ -1252,34 +1253,60 @@ impl EcEngineApp {
                                 .border_color(c(BORDER_SUBTLE))
                                 .flex()
                                 .items_center()
-                                .justify_end()
+                                .justify_between()
                                 .gap(px(10.0))
-                                .child(lab_button(
-                                    "fcm-cancel",
-                                    "Cancel",
-                                    None,
-                                    BtnVariant::Secondary,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.flashcards.settings_modal_deck = None;
-                                        cx.notify();
-                                    }),
-                                ))
-                                .child(lab_button(
-                                    "fcm-start",
-                                    "Start Session",
-                                    Some("play"),
-                                    BtnVariant::SolidAccent,
-                                    cx.listener(move |this, _, _, cx| {
-                                        let cfg = this.flashcards.modal_settings.clone();
-                                        this.flashcards_start_deck_with_settings(
-                                            &deck_id,
-                                            deck_name.clone(),
-                                            cfg,
-                                            false,
-                                            cx,
-                                        );
-                                    }),
-                                )),
+                                .child({
+                                    let exp_id = deck_id.clone();
+                                    let exp_name = deck_name.clone();
+                                    lab_button(
+                                        "fcm-export-apkg",
+                                        "Export .apkg",
+                                        Some("download"),
+                                        BtnVariant::Secondary,
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.flashcards.settings_modal_deck = None;
+                                            this.anki_export_decks_picker(
+                                                Some(vec![exp_id.clone()]),
+                                                None,
+                                                exp_name.clone(),
+                                                false,
+                                                cx,
+                                            );
+                                        }),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(10.0))
+                                        .child(lab_button(
+                                            "fcm-cancel",
+                                            "Cancel",
+                                            None,
+                                            BtnVariant::Secondary,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.flashcards.settings_modal_deck = None;
+                                                cx.notify();
+                                            }),
+                                        ))
+                                        .child(lab_button(
+                                            "fcm-start",
+                                            "Start Session",
+                                            Some("play"),
+                                            BtnVariant::SolidAccent,
+                                            cx.listener(move |this, _, _, cx| {
+                                                let cfg = this.flashcards.modal_settings.clone();
+                                                this.flashcards_start_deck_with_settings(
+                                                    &deck_id,
+                                                    deck_name.clone(),
+                                                    cfg,
+                                                    false,
+                                                    cx,
+                                                );
+                                            }),
+                                        )),
+                                ),
                         ),
                 )
                 .into_any_element(),
@@ -1513,6 +1540,15 @@ impl EcEngineApp {
                                     }),
                                 ))
                             })
+                            .child(lab_button(
+                                "fc-import-anki",
+                                "Import .apkg",
+                                Some("upload"),
+                                BtnVariant::Secondary,
+                                cx.listener(|this, _, _, cx| {
+                                    this.anki_open_import_picker(cx);
+                                }),
+                            ))
                             .child(lab_button(
                                 "fc-add-deck",
                                 if formulas_mode {
@@ -2091,6 +2127,7 @@ impl EcEngineApp {
                                             Some("arrow-left"),
                                             BtnVariant::Secondary,
                                             cx.listener(|this, _, _, cx| {
+                                                this.sound.stop_media();
                                                 this.flashcards.session = None;
                                                 cx.notify();
                                             }),
@@ -2230,6 +2267,7 @@ impl EcEngineApp {
                                 c(TEXT_PRIMARY),
                                 cx.listener(|this, _, _, cx| {
                                     this.services.tts.kill_all();
+                                    this.sound.stop_media();
                                     this.flashcards.session = None;
                                     this.reload_library();
                                     cx.notify();
@@ -2340,14 +2378,32 @@ impl EcEngineApp {
             )
             .child(study_progress_bar(progress));
 
-        let img_opt = if showing_back {
-            card.image_back.as_deref()
+        let resolved_images: Vec<std::path::PathBuf> = if showing_back {
+            &card.images_back
         } else {
-            card.image_front.as_deref()
+            &card.images_front
         }
-        .and_then(|p| self.services.resolve_image(p));
+        .iter()
+        .filter_map(|p| self.services.resolve_image(p))
+        .collect();
+
+        let resolved_audio: Vec<(String, std::path::PathBuf)> = if showing_back {
+            &card.audio_back
+        } else {
+            &card.audio_front
+        }
+        .iter()
+        .filter_map(|fname| {
+            self.services
+                .resolve_audio_media(fname)
+                .map(|path| (fname.clone(), path))
+        })
+        .collect();
 
         let is_animating_flip = sess.flip_phase != FlipPhase::Idle;
+        let has_rich_markup = |s: &str| {
+            s.contains('$') || s.contains("**") || s.contains('*') || s.contains('`') || s.contains('\n')
+        };
 
         let mut center_body = div()
             .flex_1()
@@ -2398,31 +2454,50 @@ impl EcEngineApp {
                 );
             }
             if !card.back.trim().is_empty() {
-                center_body = center_body.child(
-                    div()
-                        .w_full()
-                        .max_w(px(640.0))
-                        .min_w_0()
-                        .px(px(12.0))
-                        .text_center()
-                        .text_size(if card.latex.is_some() {
-                            px(15.0)
-                        } else {
-                            px(21.0)
-                        })
-                        .font_weight(if card.latex.is_some() {
-                            FontWeight::NORMAL
-                        } else {
-                            FontWeight::SEMIBOLD
-                        })
-                        .line_height(relative(1.5))
-                        .text_color(if card.latex.is_some() {
-                            c(TEXT_SECONDARY)
-                        } else {
-                            c(TEXT_PRIMARY)
-                        })
-                        .child(format_rich_text(&card.back)),
-                );
+                if has_rich_markup(&card.back) {
+                    center_body = center_body.child(
+                        div()
+                            .w_full()
+                            .max_w(px(640.0))
+                            .min_w_0()
+                            .px(px(12.0))
+                            .child(rich_text_block(
+                                &card.back,
+                                if card.latex.is_some() { 15.0 } else { 19.0 },
+                                if card.latex.is_some() {
+                                    c(TEXT_SECONDARY)
+                                } else {
+                                    c(TEXT_PRIMARY)
+                                },
+                            )),
+                    );
+                } else {
+                    center_body = center_body.child(
+                        div()
+                            .w_full()
+                            .max_w(px(640.0))
+                            .min_w_0()
+                            .px(px(12.0))
+                            .text_center()
+                            .text_size(if card.latex.is_some() {
+                                px(15.0)
+                            } else {
+                                px(21.0)
+                            })
+                            .font_weight(if card.latex.is_some() {
+                                FontWeight::NORMAL
+                            } else {
+                                FontWeight::SEMIBOLD
+                            })
+                            .line_height(relative(1.5))
+                            .text_color(if card.latex.is_some() {
+                                c(TEXT_SECONDARY)
+                            } else {
+                                c(TEXT_PRIMARY)
+                            })
+                            .child(format_rich_text(&card.back)),
+                    );
+                }
             }
             if !card.explanation.trim().is_empty() {
                 center_body = center_body.child(
@@ -2439,6 +2514,15 @@ impl EcEngineApp {
                         .child(rich_text_block(&card.explanation, 13.5, c(TEXT_SECONDARY))),
                 );
             }
+        } else if has_rich_markup(&card.front) {
+            center_body = center_body.child(
+                div()
+                    .w_full()
+                    .max_w(px(640.0))
+                    .min_w_0()
+                    .px(px(12.0))
+                    .child(rich_text_block(&card.front, 20.0, c(TEXT_PRIMARY))),
+            );
         } else {
             center_body = center_body.child(
                 div()
@@ -2455,27 +2539,83 @@ impl EcEngineApp {
             );
         }
 
-        if let Some(p) = img_opt {
-            let zoom_p = p.clone();
-            center_body = center_body.child(
-                div()
-                    .w_full()
-                    .max_w(px(640.0))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+        if !resolved_images.is_empty() {
+            let mut img_row = div()
+                .w_full()
+                .max_w(px(640.0))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_center()
+                .gap(px(10.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                });
+            let max_w = if resolved_images.len() == 1 { 580.0 } else { 290.0 };
+            for (ii, p) in resolved_images.into_iter().enumerate() {
+                let zoom_p = p.clone();
+                img_row = img_row.child(constrained_image(
+                    format!("flip-card-img-{ii}"),
+                    p,
+                    max_w,
+                    220.0,
+                    cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                    })
-                    .child(constrained_image(
-                        "flip-card-img",
-                        p,
-                        580.0,
-                        220.0,
-                        cx.listener(move |this, _, _, cx| {
+                        this.lightbox_image = Some(zoom_p.clone());
+                        cx.notify();
+                    }),
+                ));
+            }
+            center_body = center_body.child(img_row);
+        }
+
+        if !resolved_audio.is_empty() {
+            let mut aud_row = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_center()
+                .gap(px(8.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                });
+            for (ai, (_fname, path)) in resolved_audio.into_iter().enumerate() {
+                let label = if ai == 0 {
+                    "Play Audio".to_string()
+                } else {
+                    format!("Audio {}", ai + 1)
+                };
+                aud_row = aud_row.child(
+                    div()
+                        .id(gpui::SharedString::from(format!(
+                            "fc-play-audio-{}-{}",
+                            if showing_back { "b" } else { "f" },
+                            ai
+                        )))
+                        .px(px(12.0))
+                        .py(px(6.0))
+                        .rounded(px(7.0))
+                        .bg(c(ACCENT_TINT))
+                        .border_1()
+                        .border_color(c(BORDER_ACCENT))
+                        .cursor_pointer()
+                        .hover(|s| s.opacity(0.9))
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            this.lightbox_image = Some(zoom_p.clone());
-                            cx.notify();
-                        }),
-                    )),
-            );
+                            this.sound.play_media_file(path.clone());
+                        }))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .font_family(crate::theme::font_ui())
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(c(ACCENT))
+                        .child(icon("volume", 13.0, c(ACCENT)))
+                        .child(label),
+                );
+            }
+            center_body = center_body.child(aud_row);
         }
 
         let mut inner_face = div()

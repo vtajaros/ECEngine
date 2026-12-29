@@ -110,11 +110,9 @@ fn parse_choice_line(line: &str) -> Option<(char, &str)> {
 }
 
 fn strip_ci_prefix<'a>(line: &'a str, prefix: &str) -> Option<&'a str> {
-    if line.len() >= prefix.len() && line[..prefix.len()].eq_ignore_ascii_case(prefix) {
-        Some(line[prefix.len()..].trim_start())
-    } else {
-        None
-    }
+    line.get(..prefix.len())
+        .filter(|head| head.eq_ignore_ascii_case(prefix))
+        .map(|_| line[prefix.len()..].trim_start())
 }
 
 fn answer_letter_to_index(letter: char) -> Option<usize> {
@@ -644,5 +642,19 @@ A: Only choice";
         let parsed = parse_imported_mcqs(&conv.ec_engine_text);
         assert_eq!(parsed.cards.len(), 2);
         assert_eq!(parsed.cards[0].answer, 2);
+    }
+
+    #[test]
+    fn unicode_multibyte_prefixes_never_panic() {
+        // Non-ASCII lines straddling byte indices 2 and 4 must never panic strip_ci_prefix
+        let raw_bullet = "• What is 5°C in Kelvin?\n5°C\n10 Ω\n“Quote”";
+        let _ = parse_imported_mcqs(raw_bullet);
+        let _ = parse_imported_flashcards(raw_bullet);
+        let _ = auto_fix_mcq_text(raw_bullet);
+
+        let valid = "Q: • What is 5°C in Kelvin?\nA: 10 Ω\nB: “278.15 K”\nC: 0 K\nD: 100 K\nANS: B";
+        let res = parse_imported_mcqs(valid);
+        assert_eq!(res.cards.len(), 1);
+        assert_eq!(res.cards[0].answer, 1);
     }
 }

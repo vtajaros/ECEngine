@@ -4,11 +4,11 @@
   <p><strong>Native Rust offline-first study command center for the Philippine Electronics Engineering (ECE) &amp; ECT Licensure Exams.</strong></p>
 
   <p>
-    <img src="https://img.shields.io/badge/version-1.0.0-00FF41.svg?style=flat-square" alt="version 1.0.0" />
+    <img src="https://img.shields.io/badge/version-1.0.2-00FF41.svg?style=flat-square" alt="version 1.0.2" />
     <img src="https://img.shields.io/badge/Rust-Pure%20Native-DEA584.svg?style=flat-square&logo=rust" alt="Rust" />
     <img src="https://img.shields.io/badge/UI-GPUI%200.3-00FF41.svg?style=flat-square" alt="GPUI 0.3" />
     <img src="https://img.shields.io/badge/Math%20%26%20PDF-Typst%200.15%20%2B%20MiTeX-239DAD.svg?style=flat-square" alt="Typst + MiTeX" />
-    <img src="https://img.shields.io/badge/SQLite-Local--First%20(v18)-003B57.svg?style=flat-square&logo=sqlite" alt="SQLite" />
+    <img src="https://img.shields.io/badge/SQLite-Local--First%20(v19)-003B57.svg?style=flat-square&logo=sqlite" alt="SQLite" />
     <img src="https://img.shields.io/badge/license-MIT-00FF41.svg?style=flat-square" alt="MIT License" />
   </p>
 
@@ -24,13 +24,13 @@
 
 ---
 
-**ECEngine `v1.0.0`** is a ground-up **pure-Rust + GPUI** native desktop application for ECE &amp; ECT licensure exam preparation—unifying multiple-choice drills (**LooksFam**), SM-2 spaced-repetition **Flashcards &amp; Formulas**, a competitive Elo speed-run arena (**Gauntlet**), **Analytics &amp; Statistical EDA**, the official **2022 PRC EELE ToS &amp; Weighted Checklist**, a **7-tab KaTeX/LaTeX Equation Editor** with Typst math rendering and in-process A4 PDF export, **Multi-Deck JSON Export/Import**, **Workspace Profiles**, **BYOK Multi-Provider AI**, and a built-in **Focus Timer &amp; Pomodoro Drawer** in a single self-contained native binary.
+**ECEngine `v1.0.2`** is a ground-up **pure-Rust + GPUI** native desktop application for ECE &amp; ECT licensure exam preparation—unifying multiple-choice drills (**LooksFam**), SM-2 spaced-repetition **Flashcards &amp; Formulas**, **Full Anki `.apkg` Import &amp; Export**, a competitive Elo speed-run arena (**Gauntlet**), **Analytics, Card Search &amp; Statistical EDA**, the official **2022 PRC EELE ToS &amp; Weighted Checklist**, a live **WYSIWYG Math Editor &amp; Split-Grid Virtual Keyboard** with Typst math rendering and in-process A4 PDF export, **Multi-Deck JSON Export/Import**, **Workspace Profiles**, **BYOK Multi-Provider AI**, an **In-App Self-Updater**, and a built-in **Focus Timer &amp; Pomodoro Drawer** in a single self-contained native binary.
 
-All decks, diagrams, ratings, and study logs live locally in **SQLite (schema v18)**—backward-compatible with existing `v0.1.x` databases and the **[ECEngine Companion Mobile App](https://github.com/vtajaros/ECEngine-companion-app)**.
+All decks, diagrams, audio clips, ratings, and study logs live locally in **SQLite (schema v19)**—backward-compatible with existing `v0.1.x` / `v1.0.x` databases and the **[ECEngine Companion Mobile App](https://github.com/vtajaros/ECEngine-companion-app)**.
 
-![ECEngine v1.0.0 Rust GPUI Dashboard](resources/screenshots/rust/dashboard.png)
+![ECEngine v1.0.2 Rust GPUI Dashboard](resources/screenshots/rust/dashboard.png)
 
-> **Release Note (Unsigned Binaries &amp; Building from Source):** ECEngine `v1.0.0` is a self-contained Rust workspace with zero Node.js/Electron/Chromium runtime dependencies. Follow [Building from Source](#building-from-source) below to compile natively on Linux, Windows, or macOS. When prebuilt binaries are distributed, Windows SmartScreen and macOS Gatekeeper may show an unsigned-app prompt on first launch because community builds are currently unsigned.
+> **Downloads &amp; Releases:** Prebuilt binaries for **Linux (`x86_64` `.tar.gz`)**, **Windows (`x86_64` `ECEngine-v1.0.2.exe` / `.zip`)**, and **macOS (`arm64` `.dmg`)** with `SHA256SUMS.txt` are published on **[GitHub Releases](https://github.com/vtajaros/ECEngine/releases)**, or you can compile natively via [Building from Source](#building-from-source). Windows SmartScreen and macOS Gatekeeper may display an unsigned-app prompt on first launch because community builds are currently unsigned.
 
 ---
 
@@ -64,7 +64,17 @@ All decks, diagrams, ratings, and study logs live locally in **SQLite (schema v1
     </td>
     <td width="50%" align="center">
       <img src="resources/screenshots/rust/analytics-tos.png" alt="Analytics and PRC ToS Matrix" /><br />
-      <sub><b>Analytics &amp; EDA</b> — PRC ToS Coverage Matrix (181/181 subtopics) &amp; card inspector</sub>
+      <sub><b>Analytics &amp; EDA</b> — PRC ToS Coverage Matrix, Full-Text Card Search &amp; card inspector</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="resources/screenshots/rust/math-editor.png" alt="Live WYSIWYG Math Editor and Virtual Keyboard" /><br />
+      <sub><b>WYSIWYG Math Editor</b> — Live structural equations &amp; split-grid virtual keyboard</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="resources/screenshots/rust/anki-import.png" alt="Anki .apkg Import Preview Modal" /><br />
+      <sub><b>Anki `.apkg` Import &amp; Export</b> — Legacy &amp; modern Zstd/protobuf decks, cloze &amp; media</sub>
     </td>
   </tr>
   <tr>
@@ -117,8 +127,8 @@ All decks, diagrams, ratings, and study logs live locally in **SQLite (schema v1
 - **Smart 24-Hour Cooldown Sampler**: Stratified question sampling blends weak, unseen, and spaced-review cards across built-in and custom subjects while enforcing a 24-hour cooldown to prevent repetitive memorization.
 - **Multi-Topic ToS Filter & Post-Run Review**: Target specific PRC ToS subtopics, enjoy adaptive `rodio` background music with independent volume control, and inspect every answer in a 2-column post-run review screen.
 
-#### 5. Analytics & Statistical EDA
-- **PRC ToS Coverage Matrix**: Maps your entire card library across all **34 PRC topics / 181 subtopics**, highlighting coverage percentages, unclassified items, and per-subtopic accuracy with an inline **Card Inspector**.
+#### 5. Analytics, Card Search & Statistical EDA
+- **PRC ToS Coverage Matrix & Card Search**: Maps your entire card library across all **34 PRC topics / 181 subtopics**, highlighting coverage percentages, unclassified items, per-subtopic accuracy, an inline **Card Inspector**, and a **Card Search** view with subject, card-type, and classification filters.
 - **Mastery Analytics**: Track subject-by-subject mastery, Elo progression, and **Speed vs. Par** response timing.
 - **Built-In Statistical EDA**: Run data-science diagnostics directly on your study history—including **Chi-Square answer-position bias** checks, distribution statistics, stem-length and response-time histograms, and endurance/failure-mode curves.
 
@@ -126,30 +136,35 @@ All decks, diagrams, ratings, and study logs live locally in **SQLite (schema v1
 - **Complete 2022 Syllabus Blueprint**: Browse all 4 ECE board subjects, 34 topics, and 181 subtopics with official PRC item counts and Bloom cognitive difficulty breakdowns (*Easy / Moderate / Difficult*).
 - **Weighted Readiness Tracker**: Track your board exam preparation using a 3-stage weighted formula—**Review (10%)**, **Refresher (20%)**, and **Self-Review (70%)**—with per-subject progress bars, instant search, and batch *Check All* controls.
 
-#### 7. 7-Tab KaTeX/LaTeX Equation Editor & Typst Math Rendering
+#### 7. Live WYSIWYG Math Editor, Split-Grid Virtual Keyboard & Typst Rendering
+- **Interactive Structural Math AST (`Σ Math`)**: Type fractions (`/`), superscripts (`^`), subscripts (`_`), roots, definite/indefinite integrals, logs with custom bases, and resizable matrices directly in live Computer Modern Math typography—with inline `\command` completion and a **Mathway-inspired split-grid virtual keyboard** (*Basic*, *Trigo*, *Calculus*, *Matrix*, *Greek*, and *abc* QWERTY).
 - **In-Process MiTeX + Typst 0.15**: Renders crisp, transparent SVG math natively with zero browser engine—supporting matrices, `cases`, `aligned` blocks, ECE phasors &amp; SI units (`\phase{}`, `\SI{}{}`, `\ang{}`), and automatic currency `$` protection.
 - **Configurable Typography**: Tune math scale (`0.8×–2.5×`) and bold rendering (`katex_scale` / `katex_bold`) in Settings.
-- **7-Tab Visual Equation Editor**: Insert complex LaTeX templates with a live Typst SVG preview across *Basic*, *Relations &amp; Sets*, *Calculus*, *Trig &amp; Log*, *Matrices &amp; Cases*, *ECE &amp; Units*, and *Greek* tabs.
 
-#### 8. Test Paper View (PrintView) & 1:1 A4 PDF Export
-- **Floating Exam Sheet Window**: Open any deck in a dedicated native Test Paper window with **`Light` / `Sepia` / `Dark`** themes, **`Glossary` / `Table` / `Q&A`** layouts, toggleable **`ANS` / `SOLN` / `KEY`** overlays, zoom controls, `Ctrl+F` inline search, and an image lightbox.
-- **In-Process Typst A4 PDF Export**: Generate print-ready A4 exam papers with full LaTeX math and diagrams in under half a second—no external LaTeX installation required.
+#### 8. Full Anki `.apkg` Import & Export
+- **Universal `.apkg` Importer**: Supports both legacy (`collection.anki2` / `anki21`) and modern Zstd + protobuf (`collection.anki21b`) Anki packages with a live **Import Preview Modal**, nested `Parent::Child` folder hierarchy creation, cloze deletion expansion, local image &amp; audio media storage, duplicate policies (`Skip` / `Update` / `Copy`), and optional SM-2 scheduling import tracked via `anki_import_map`.
+- **Universal `.apkg` Exporter**: Export selected ECEngine flashcards, formulas, and MCQs (with embedded images/audio and optional SM-2 scheduling) to Anki 2.1 `.apkg` packages compatible with Anki Desktop, AnkiDroid, and AnkiMobile.
 
-#### 9. Built-In Focus Timer & Pomodoro Drawer (`Ctrl+T`)
+#### 9. Test Paper View (PrintView) & 1:1 A4 PDF Export
+- **Floating Exam Sheet Window**: Open any deck in a dedicated native Test Paper window with **`Light` / `Sepia` / `Dark`** themes, **`Glossary` / `Table` / `Q&A`** layouts, toggleable **`ANS` / `SOLN` / `KEY`** overlays, zoom controls, `Ctrl+F`/`Cmd+F` inline search, and an image lightbox.
+- **In-Process Typst A4 PDF Export**: Generate print-ready A4 exam papers with full LaTeX math and diagrams (including native `.webp`, `.png`, `.jpg`, `.gif`, and `.svg` images) in under half a second—no external LaTeX installation required.
+
+#### 10. Built-In Focus Timer & Pomodoro Drawer (`Ctrl+T`)
 - **Classic & Progressive Pomodoro**: Run standard work/break intervals or **Progressive** sessions with chunk checkpoints and soft caps, plus visual `HR:MIN:SEC` custom timers and quick sprint presets.
 - **Opt-In Quick Command Bar**: Type natural shortcuts like `25m math`, `1h30m mock`, `pomo 50/10`, or `pomo prog 10/30/5` directly into the drawer to launch sessions instantly.
 - **Zero-Overhead Architecture**: Isolated `FocusDrawerView` and sidebar `FocusDockView` entities keep idle CPU near 0%, with gentle `rodio` chimes and daily focus totals persisted in `ui_state.json`.
 
-#### 10. Workspace Profiles, BYOK Multi-Provider AI & Safe Backups
-- **Workspace Profiles & Custom Subjects**: Start with 5 default subjects (**`MATH`**, **`GEAS`**, **`ELECS`**, **`EST`**, **`ECT`**), rename titles, pick custom hex colors via the native square ColorPicker, add custom subjects, hide/remove built-in slots, and manage per-profile **Source Tags** (`Textbook`, `Self-Made`, `Lab Notes`, etc.).
+#### 11. Workspace Profiles, BYOK Multi-Provider AI, Self-Updater & Safe Backups
+- **Workspace Profiles & Custom Subjects**: Start with 5 default subjects (**`MATH`**, **`GEAS`**, **`ELECS`**, **`EST`**, **`ECT`**), rename titles, pick custom hex colors via the native square ColorPicker, add custom subjects, hide/remove built-in slots, and manage per-profile **Source Tags** (`Textbook`, `Self-Made`, `Lab Notes`, `Practice`, `Formula Sheet`, etc.).
 - **BYOK Multi-Provider AI**: Bring your own API key for **Groq**, **Google Gemini**, **OpenAI**, **OpenRouter**, or **Anthropic** (auto-detected by key prefix and stored in `0o600` `config.json`) for on-demand step-by-step math explanations and bulk PRC ToS classification with pause/resume/cancel and free-tier pacing.
+- **In-App Self-Updater & Custom Dark Titlebar**: Automatic startup update checks with a changelog preview modal, live download progress, fail-closed `SHA256SUMS.txt` verification, atomic binary replacement, plus a custom dark titlebar (auto-hidden on Hyprland/tiling WMs) and `Alt+Enter` / `F11` window shortcuts.
 - **Multi-Deck JSON Transfer & WAL-Safe Backups**: Export or import selective multi-deck JSON bundles with conflict resolution (`New` / `Identical` / `Conflict` → `Overwrite` or `Copy`) while preserving ToS tags, or create full online WAL-safe `ecengine.sqlite` + `ece-images.zip` backups for the Companion Mobile App.
 
 ---
 
 ## Tutorial: Creating & Importing Decks
 
-ECEngine gives you **three fast ways** to build your study library: manual authoring in the **Add Decks** editor, bulk plain-text paste (with automatic **Quizlet** conversion), or multi-deck **JSON** import.
+ECEngine gives you **four fast ways** to build your study library: manual authoring in the **Add Decks** editor, bulk plain-text paste (with automatic **Quizlet** conversion), **Anki `.apkg` import**, or multi-deck **JSON** import.
 
 ![ECEngine Add Decks & Deck Editor](resources/screenshots/rust/editor.png)
 
@@ -169,7 +184,7 @@ At the top of the right pane, select the card format for your deck:
 ### Step 3 — Author Cards with Rich Text, LaTeX Math & Diagrams
 - Click **`+ Add MCQ`** (or **`+ Add Flashcard`** / **`+ Add Formula`**) to append cards.
 - **Inline Formatting**: Use `Ctrl+B` (`**bold**`), `Ctrl+I` (`*italic*`), `Ctrl+U` (`__underline__`), or click **Format Guide** in the top bar for a quick cheatsheet.
-- **Equation Editor (`Σ`)**: Click the **`Σ`** button on any question or card field to open the **7-Tab Equation Editor** with a live Typst SVG preview, or type LaTeX directly (`$P_t = P_c(1 + m^2/2)$`, `$$Z_0 = \sqrt{\frac{L}{C}}$$`, `\phase{30}`, `\SI{10}{k\Omega}`).
+- **WYSIWYG Math Mode (`Σ Math`) &amp; Inline Inserter (`+ Equation`)**: Click **`Σ Math`** on any question, choice, flashcard, or formula field to type live visual equations with the split-grid virtual keyboard, click **`+ Equation`** to insert inline `$...$` expressions into prose, or type LaTeX directly (`$P_t = P_c(1 + m^2/2)$`, `$$Z_0 = \sqrt{\frac{L}{C}}$$`, `\phase{30}`, `\SI{10}{k\Omega}`).
 - **Attach Diagrams**: Click **`ADD IMAGE`** on the question or **`Attach solution/back image`** at the bottom of a card to embed circuit schematics, Smith charts, or handwritten derivations (stored locally in `ece-images/`).
 - **Per-Card ToS Tagging**: Override the PRC ToS subtopic on individual cards using the `No ToS` / ToS badge in the card header.
 
@@ -208,16 +223,16 @@ A: Loop gain magnitude $|A\beta| = 1$ and total phase shift $\angle A\beta = 0^\
 3. **Automatic Quizlet Detection**: If you paste raw Quizlet-exported text (tab-separated or numbered Q&amp;A), ECEngine automatically detects it and displays a one-click **`Convert Quizlet`** banner that converts the items and fixes common math symbols before importing them straight into your draft.
 4. Click **Import** to populate all parsed cards into the editor, review them, and hit **`Save Deck`** in the top-right corner!
 
-### Step 5 — Multi-Deck JSON Import & Sharing
-- To import a `.json` deck bundle shared by a study group or exported from another machine, click **`Import JSON`** in the top bar of **Add Decks** (or open **Settings → Deck Transfer**).
-- ECEngine inspects every deck in the bundle and classifies it as **`New`**, **`Identical`**, or **`Conflict`**—letting you choose **`Overwrite`** or **`Copy`** per deck while preserving all PRC ToS mappings.
-- You can also export any deck directly from the editor as **`.json`** (full fidelity) or **`.txt`** (plain-text MCQ format).
+### Step 5 — Anki `.apkg` & Multi-Deck JSON Import / Export
+- **Import Anki `.apkg`:** Click **`Import .apkg`** in **Flashcards**, **Formulas**, or **Settings → Deck Transfer** to preview any legacy or modern `.apkg` archive, choose the target subject, set the duplicate policy (`Skip Existing` / `Update Content` / `Import as Copy`), and optionally import SM-2 scheduling alongside images and audio.
+- **Import / Export JSON:** Click **`Import JSON`** in the top bar of **Add Decks** (or open **Settings → Deck Transfer**) to inspect multi-deck `.json` bundles (`New` / `Identical` / `Conflict` → `Overwrite` or `Copy`) while preserving PRC ToS mappings.
+- You can also export any deck directly from the editor as **`.json`** (full fidelity), **`.apkg`** (universal Anki 2.1 package), or **`.txt`** (plain-text MCQ format).
 
 ---
 
 ## Building from Source
 
-ECEngine `v1.0.0` is a two-crate Rust workspace (`crates/ecengine-core` + `crates/ecengine-app`) with fonts, icons, audio, SQLite, Typst, and MiTeX statically bundled.
+ECEngine `v1.0.2` is a two-crate Rust workspace (`crates/ecengine-core` + `crates/ecengine-app`) with fonts, icons, audio, SQLite, Typst, and MiTeX statically bundled.
 
 ### Prerequisites
 
@@ -254,7 +269,7 @@ Clone, verify, and build:
 git clone https://github.com/vtajaros/ECEngine.git
 cd ECEngine
 
-# Run the full Rust workspace test suite (37 tests: 25 unit + 12 parity)
+# Run the full Rust workspace test suite (60 tests: 42 unit + 5 Anki + 13 parity)
 cargo test --workspace
 
 # Fast development launch
@@ -320,23 +335,23 @@ Compiles natively using GPUI's Metal backend, native CoreAudio (`rodio`), and bu
 
 ## Local-First Storage & Compatibility
 
-On first launch, ECEngine initializes a fresh **SQLite v18** database (WAL mode) and local config files in your OS application data directory—no personal study data is bundled and no cloud account is required:
+On first launch, ECEngine initializes a fresh **SQLite v19** database (WAL mode) and local config files in your OS application data directory—no personal study data is bundled and no cloud account is required:
 
 | OS | Data Directory | Contents |
 |---|---|---|
-| **Linux** | `~/.config/ECEngine/` | `ecengine.sqlite`, `config.json` (`0o600`), `ui_state.json`, `ece-images/` |
-| **Windows** | `%APPDATA%\ECEngine\` | `ecengine.sqlite`, `config.json`, `ui_state.json`, `ece-images/` |
-| **macOS** | `~/Library/Application Support/ECEngine/` | `ecengine.sqlite`, `config.json`, `ui_state.json`, `ece-images/` |
+| **Linux** | `~/.config/ECEngine/` | `ecengine.sqlite`, `config.json` (`0o600`), `ui_state.json`, `ece-images/`, `ece-media/audio/` |
+| **Windows** | `%APPDATA%\ECEngine\` | `ecengine.sqlite`, `config.json`, `ui_state.json`, `ece-images/`, `ece-media/audio/` |
+| **macOS** | `~/Library/Application Support/ECEngine/` | `ecengine.sqlite`, `config.json`, `ui_state.json`, `ece-images/`, `ece-media/audio/` |
 
-- **Seamless Upgrades:** Existing `v0.1.x` SQLite databases in these directories are automatically detected and migrated transactionally to schema v18 with zero data loss.
-- **Safe Persistence:** `config.json` (which stores optional BYOK API keys) and `ui_state.json` use atomic temp-file + rename writes, `0o600` Unix permissions on `config.json`, and automatic corrupt-file backup before recovery.
+- **Seamless Upgrades:** Existing `v0.1.x` / `v1.0.x` SQLite databases in these directories are automatically detected and migrated transactionally to schema v19 with zero data loss.
+- **Safe Persistence:** `config.json` (which stores optional BYOK API keys) and `ui_state.json` use atomic temp-file + `sync_all` + rename writes, `0o600` Unix permissions on `config.json`, automatic corrupt-file backup before recovery, and crash logging to `crash.log`.
 - **Platform Support Matrix:**
 
 | Platform | UI Backend | Audio &amp; BGM (`rodio`) | Local TTS | Status |
 |---|---|---|---|---|
-| **Linux (Wayland / X11)** | GPUI Vulkan | ALSA / PipeWire / PulseAudio | Piper + `aplay` | Primary verified platform |
-| **Windows (x86_64)** | GPUI DirectX 12 | WASAPI | Windows SAPI | Build from source |
-| **macOS (arm64 / x86_64)** | GPUI Metal | CoreAudio | macOS `say` | Build from source |
+| **Linux (Wayland / X11)** | GPUI Vulkan | ALSA / PipeWire / PulseAudio | Piper + `aplay` | Primary verified platform (`.tar.gz`) |
+| **Windows (x86_64)** | GPUI DirectX 12 | WASAPI | Windows SAPI | Prebuilt `ECEngine-v1.0.2.exe` / `.zip` (CI) |
+| **macOS (arm64)** | GPUI Metal | CoreAudio | macOS `say` | Prebuilt `.dmg` (CI) |
 
 ---
 
@@ -344,7 +359,7 @@ On first launch, ECEngine initializes a fresh **SQLite v18** database (WAL mode)
 
 Measured against a real study database (**293 decks / 11,405 cards**) on Linux (Wayland / Hyprland):
 
-| Metric | Native Rust GPUI (`v1.0.0`) |
+| Metric | Native Rust GPUI (`v1.0.2`) |
 |---|---|
 | **Release Binary** | ~104 MB single stripped executable (0 MB external runtime) |
 | **Cold Start to Live Frame** | ~0.43 s |
@@ -363,6 +378,7 @@ Measured against a real study database (**293 decks / 11,405 cards**) on Linux (
 | Key | Scope | Action |
 |---|---|---|
 | `Ctrl+T` / `Cmd+T` | Global | Toggle floating Focus Timer &amp; Pomodoro Drawer |
+| `Alt+Enter` / `F11` | Global | Toggle Maximize / Fullscreen |
 | `Esc` | Global | Close Focus Drawer, modal, lightbox, or pause Gauntlet |
 | `Space` / `↑` / `↓` | Flashcards | Flip Card (Front / Back) |
 | `1` / `2` / `3` / `4` | Flashcards / MCQ | SM-2 Rating (`Again`/`Hard`/`Good`/`Easy`) or Select Choice (`A`–`D`) |
@@ -397,10 +413,10 @@ flowchart LR
         Audio["rodio SFX & Adaptive BGM"]
     end
     subgraph Core ["ecengine-core (Pure Rust Engine)"]
-        DB["DbWorker (rusqlite v18, WAL)"]
-        Math["MiTeX + Typst 0.15\n(SVG Math & A4 PDF)"]
-        Engines["SM-2, Gauntlet Elo, EDA,\nFocus Timer, Deck Transfer"]
-        Integrations["Multi-Provider BYOK AI (reqwest/rustls),\nCross-Platform TTS, ZIP Backup"]
+        DB["DbWorker (rusqlite v19, WAL)"]
+        Math["Math AST + MiTeX + Typst 0.15\n(SVG Math & A4 PDF)"]
+        Engines["SM-2, Gauntlet Elo, EDA,\nFocus Timer, Anki & Deck Transfer"]
+        Integrations["Multi-Provider BYOK AI (reqwest/rustls),\nSelf-Updater (SHA-256), TTS, ZIP Backup"]
     end
     Screens --> DB --> SQLite[("ecengine.sqlite")]
     Screens --> Math
@@ -412,12 +428,12 @@ flowchart LR
 
 ```text
 ecengine/
-├── Cargo.toml                  # Rust workspace manifest (v1.0.0) & dev/release profiles
+├── Cargo.toml                  # Rust workspace manifest (v1.0.2) & dev/release profiles
 ├── Cargo.lock                  # Reproducible dependency lockfile
 ├── crates/
-│   ├── ecengine-core/          # Pure-Rust backend: SQLite v18, SM-2, Gauntlet, EDA, Focus Timer, MiTeX+Typst PDF, Multi-Provider AI, Cross-Platform TTS
-│   └── ecengine-app/           # Native GPUI 0.3 desktop UI: screens, Focus Drawer, Obsidian folder panel, theme, embedded fonts/icons/audio
-├── resources/                  # App icon & Rust UI screenshots
+│   ├── ecengine-core/          # Pure-Rust backend: SQLite v19, Anki .apkg import/export, Math AST + MiTeX+Typst PDF, SM-2, Gauntlet, EDA, Focus Timer, Self-Updater, BYOK AI, TTS
+│   └── ecengine-app/           # Native GPUI 0.3 desktop UI: screens, WYSIWYG Math Editor, Anki Import modal, Focus Drawer, Obsidian folder panel, custom titlebar, embedded fonts/icons/audio
+├── resources/                  # App icons & Rust UI screenshots
 ├── CHANGELOG.md
 ├── LICENSE
 └── README.md

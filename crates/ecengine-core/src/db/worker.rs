@@ -36,7 +36,15 @@ impl DbWorker {
                     }
                 };
                 while let Ok(job) = rx.recv() {
-                    job(&mut conn);
+                    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        job(&mut conn);
+                    }));
+                    if res.is_err() {
+                        eprintln!("[ecengine-sqlite] recovered from panic inside DB job");
+                    }
+                    if !conn.is_autocommit() {
+                        let _ = conn.execute_batch("ROLLBACK");
+                    }
                 }
             })
             .map_err(CoreError::Io)?;
@@ -69,7 +77,15 @@ impl DbWorker {
                     }
                 };
                 while let Ok(job) = rx.recv() {
-                    job(&mut conn);
+                    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        job(&mut conn);
+                    }));
+                    if res.is_err() {
+                        eprintln!("[ecengine-sqlite] recovered from panic inside DB job");
+                    }
+                    if !conn.is_autocommit() {
+                        let _ = conn.execute_batch("ROLLBACK");
+                    }
                 }
             })
             .map_err(CoreError::Io)?;

@@ -48,6 +48,11 @@ jobs:
             TAG="v$(grep -m1 '^version = ' Cargo.toml | sed 's/version = "\(.*\)"/\1/')"
           fi
           VERSION="${TAG#v}"
+          CARGO_VER="$(grep -m1 '^version = ' Cargo.toml | sed 's/version = "\(.*\)"/\1/')"
+          if [[ "${GITHUB_REF}" == refs/tags/v* && "${CARGO_VER}" != "${VERSION}" ]]; then
+            echo "ERROR: Tag version (${VERSION}) does not match Cargo.toml version (${CARGO_VER})" >&2
+            exit 1
+          fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
@@ -78,8 +83,7 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
 
-      - name: Run clippy (Linux)
-        if: matrix.platform == 'linux'
+      - name: Run clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Run workspace tests
@@ -116,14 +120,16 @@ jobs:
           EOF
           tar -czf "dist/ECEngine-${VERSION}-linux-x86_64.tar.gz" -C dist "ECEngine-${VERSION}-linux-x86_64"
 
-      - name: Package Windows (.zip)
+      - name: Package Windows (.zip + standalone versioned .exe)
         if: matrix.platform == 'windows'
         shell: pwsh
         run: |
           $version = "${{ steps.meta.outputs.version }}"
+          $exeName = "ECEngine-v$version.exe"
           $stage = "dist\ECEngine-$version-windows-x86_64"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item "target\release\ecengine-app.exe" "$stage\ECEngine.exe"
+          Copy-Item "target\release\ecengine-app.exe" "$stage\$exeName"
+          Copy-Item "target\release\ecengine-app.exe" "dist\$exeName"
           Copy-Item "LICENSE", "README.md", "CHANGELOG.md" $stage
           Compress-Archive -Path "$stage\*" -DestinationPath "dist\ECEngine-$version-windows-x86_64.zip" -Force
 
@@ -186,6 +192,7 @@ jobs:
           path: |
             dist/*.tar.gz
             dist/*.zip
+            dist/*.exe
             dist/*.dmg
           if-no-files-found: error
 
@@ -209,7 +216,7 @@ jobs:
         shell: bash
         run: |
           cd release-artifacts
-          sha256sum ECEngine-* > SHA256SUMS.txt
+          sha256sum ECEngine* > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Build release notes from CHANGELOG.md
@@ -240,12 +247,12 @@ jobs:
               "",
               "### Downloads",
               f"- **Linux (x86_64):** `ECEngine-{version}-linux-x86_64.tar.gz` (extract and run `./ecengine`)",
-              f"- **Windows (x86_64):** `ECEngine-{version}-windows-x86_64.zip` (extract and run `ECEngine.exe`)",
+              f"- **Windows (x86_64):** `ECEngine-v{version}.exe` (standalone) or `ECEngine-{version}-windows-x86_64.zip` (extract and run `ECEngine-v{version}.exe`)",
               f"- **macOS (Apple Silicon):** `ECEngine-{version}-macos-arm64.dmg` (drag `ECEngine.app` to Applications)",
               "- **Checksums:** `SHA256SUMS.txt`",
               "",
               "### Notes",
-              "- **Fresh Install & Seamless Upgrades:** Starts with a clean local SQLite v18 database (`ecengine.sqlite`) — no personal study data is bundled. Existing `v0.1.x` databases in your OS data folder are automatically detected and migrated in place.",
+              "- **Fresh Install & Seamless Upgrades:** Starts with a clean local SQLite v19 database (`ecengine.sqlite`) — no personal study data is bundled. Existing `v0.1.x` / `v1.0.x` databases in your OS data folder are automatically detected and migrated in place.",
               "- **Unsigned Binaries:** Windows SmartScreen and macOS Gatekeeper may display a warning on first launch because these community builds are currently unsigned (on macOS, right-click → Open or run `xattr -cr /Applications/ECEngine.app`).",
               "- **Platform Support:** Linux (Wayland/X11) is verified locally; Windows (DirectX 12 + WASAPI + SAPI) and macOS (Metal + CoreAudio + `say`) binaries are compiled via GitHub Actions. Offline Piper neural TTS is Linux-only; Windows and macOS use native OS voices.",
           ])
@@ -260,5 +267,5 @@ jobs:
           body_path: release-body.md
           generate_release_notes: true
           files: |
-            release-artifacts/ECEngine-*
+            release-artifacts/ECEngine*
             release-artifacts/SHA256SUMS.txt

@@ -9,7 +9,8 @@ fn main() {
             "FileDescription",
             "ECEngine — Offline-first ECE & ECT Licensure Exam Study Command Center",
         );
-        res.set("OriginalFilename", "ECEngine.exe");
+        let version = env!("CARGO_PKG_VERSION");
+        res.set("OriginalFilename", &format!("ECEngine-v{version}.exe"));
         res.set("LegalCopyright", "Copyright (c) vtajaros — MIT License");
         res.compile()
             .expect("Failed to compile Windows icon & version resource");

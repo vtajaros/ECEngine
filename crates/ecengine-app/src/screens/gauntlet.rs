@@ -41,9 +41,9 @@ use crate::audio::{survival_music_region, timed_music_region, MusicRegion, Sound
 use crate::components::{
     accent_left_card, ai_explanation_panel, animate_badge_pop, animate_mcq_correct,
     animate_mcq_wrong_shake, build_text_explanation_prompt, build_visual_breakdown_prompt,
-    constrained_image, get_context_split_button, icon, icon_button, lab_button, math_or_text_view,
-    rich_text_block, should_stack_choices, study_progress_bar, subject_badge, toggle_switch_row,
-    BtnVariant, ContextPromptData,
+    constrained_image, get_context_split_button, icon, icon_button, kbd_cap, lab_button,
+    math_or_text_view, rich_text_block, should_stack_choices, study_progress_bar, subject_badge,
+    toggle_switch_row, BtnVariant, ContextPromptData, IsolatedScrollExt,
 };
 use crate::screens::analytics::AnalyticsTab;
 use crate::theme::{
@@ -68,7 +68,15 @@ pub enum GauntletPhase {
     Setup,
     Countdown,
     Playing,
+    GameOver,
     Summary,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordsModeFilter {
+    All,
+    Survival,
+    Timed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -331,6 +339,7 @@ pub struct GauntletState {
     pub top_up_in_flight: bool,
     pub show_tos_modal: bool,
     pub tos_modal_subject: String,
+    pub records_mode_filter: RecordsModeFilter,
 }
 
 impl Default for GauntletState {
@@ -364,6 +373,7 @@ impl GauntletState {
             top_up_in_flight: false,
             show_tos_modal: false,
             tos_modal_subject: "MATH".to_string(),
+            records_mode_filter: RecordsModeFilter::All,
         }
     }
 
@@ -641,9 +651,12 @@ impl EcEngineApp {
         }
     }
 
-    /// Returns `true` only while an active Gauntlet run is in progress.
+    /// Returns `true` while an active Gauntlet countdown or run is in progress.
     pub fn gauntlet_is_active_run(&self) -> bool {
-        self.gauntlet.phase == GauntletPhase::Playing
+        matches!(
+            self.gauntlet.phase,
+            GauntletPhase::Countdown | GauntletPhase::Playing
+        )
     }
 
     /// Cleanly cancels any active run timer, clears run state, and returns to the Hub.
@@ -667,7 +680,25 @@ impl EcEngineApp {
         }
         if self.gauntlet.phase == GauntletPhase::Setup {
             if lower == "escape" {
-                self.gauntlet.phase = GauntletPhase::Hub;
+                if self.gauntlet.show_tos_modal {
+                    self.gauntlet.show_tos_modal = false;
+                } else {
+                    self.gauntlet.phase = GauntletPhase::Hub;
+                }
+                cx.notify();
+            }
+            return;
+        }
+        if self.gauntlet.phase == GauntletPhase::Countdown {
+            if lower == "escape" {
+                self.gauntlet_abort_run();
+                cx.notify();
+            }
+            return;
+        }
+        if self.gauntlet.phase == GauntletPhase::GameOver {
+            if matches!(lower.as_str(), "enter" | "space" | " " | "escape") {
+                self.gauntlet.phase = GauntletPhase::Summary;
                 cx.notify();
             }
             return;
@@ -995,9 +1026,37 @@ impl EcEngineApp {
     }
 
     fn gauntlet_toggle_pause(&mut self, cx: &mut Context<Self>) {
+        let mut reschedule_advance: Option<(u64, u64)> = None;
         if let Some(ref mut run) = self.gauntlet.run {
             run.paused = !run.paused;
             run.last_tick_instant = Instant::now();
+            // If unpausing while post-answer feedback linger is displayed, reschedule auto-advance
+            // so the run never soft-locks after the original timer exited while paused.
+            if !run.paused && run.feedback.is_some() {
+                run.feedback_nonce = run.feedback_nonce.wrapping_add(1);
+                reschedule_advance = Some((self.gauntlet.run_generation, run.feedback_nonce));
+            }
+        }
+        if let Some((generation, nonce)) = reschedule_advance {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(FEEDBACK_DELAY_MS))
+                    .await;
+                let _ = this.update(cx, |app, cx| {
+                    let still_matches = app.gauntlet.phase == GauntletPhase::Playing
+                        && app.gauntlet.run_generation == generation
+                        && app
+                            .gauntlet
+                            .run
+                            .as_ref()
+                            .map(|r| !r.paused && r.feedback.is_some() && r.feedback_nonce == nonce)
+                            .unwrap_or(false);
+                    if still_matches {
+                        app.gauntlet_advance(cx);
+                    }
+                });
+            })
+            .detach();
         }
         cx.notify();
     }
@@ -1294,10 +1353,10 @@ impl EcEngineApp {
                 .await
                 .unwrap_or_default();
             let _ = this.update(cx, |app, _cx| {
-                app.gauntlet.top_up_in_flight = false;
                 if app.gauntlet.run_generation != generation {
                     return;
                 }
+                app.gauntlet.top_up_in_flight = false;
                 if let Some(ref mut run) = app.gauntlet.run {
                     for q in extra {
                         if run.seen_ids.insert(q.id.clone()) {
@@ -1475,10 +1534,27 @@ impl EcEngineApp {
             answers: run.answers,
             saved_ok,
         });
-        self.gauntlet.phase = GauntletPhase::Summary;
+        self.gauntlet.phase = GauntletPhase::GameOver;
         self.gauntlet_refresh();
         self.reload_library();
         cx.notify();
+
+        // Auto-advance from Game Over splash to Review Summary after ~2.4s (skippable via click/Space/Enter)
+        let gen = self.gauntlet.run_generation;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(2400))
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.gauntlet.phase == GauntletPhase::GameOver
+                    && app.gauntlet.run_generation == gen
+                {
+                    app.gauntlet.phase = GauntletPhase::Summary;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn render_gauntlet(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1494,8 +1570,197 @@ impl EcEngineApp {
                 .into_any_element(),
             GauntletPhase::Countdown => self.render_gauntlet_countdown().into_any_element(),
             GauntletPhase::Playing => self.render_gauntlet_playing(cx).into_any_element(),
+            GauntletPhase::GameOver => self.render_gauntlet_game_over(cx).into_any_element(),
             GauntletPhase::Summary => self.render_gauntlet_summary(cx).into_any_element(),
         }
+    }
+
+    fn render_gauntlet_game_over(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(ref sum) = self.gauntlet.summary else {
+            return div().into_any_element();
+        };
+
+        let is_survival = sum.mode == GauntletMode::Survival;
+        let (headline, subtitle, accent_col, glow_shadow) = match sum.end_reason.as_str() {
+            "lives_depleted" | "out_of_lives" => (
+                "GAME OVER",
+                "ALL LIVES DEPLETED · SURVIVAL ARENA",
+                DANGER,
+                danger_glow_shadow(),
+            ),
+            "time_up" | "time_expired" => (
+                "TIME'S UP",
+                "CLOCK EXPIRED · TIME TRIAL",
+                WARN,
+                card_shadows(),
+            ),
+            "completed" | "target_reached" | "pool_exhausted" => (
+                "RUN COMPLETE",
+                if is_survival {
+                    "ARENA CLEARED · SURVIVAL"
+                } else {
+                    "TARGET CLEARED · TIME TRIAL"
+                },
+                ACCENT,
+                accent_glow_shadow(),
+            ),
+            _ => (
+                "GAME OVER",
+                if is_survival {
+                    "RUN ENDED · SURVIVAL"
+                } else {
+                    "RUN ENDED · TIME TRIAL"
+                },
+                if is_survival { DANGER } else { ACCENT },
+                card_shadows(),
+            ),
+        };
+
+        let accuracy = if sum.answered > 0 {
+            ((sum.correct as f64 / sum.answered as f64) * 100.0).round() as i64
+        } else {
+            0
+        };
+
+        let mut net_elo_delta = 0.0f64;
+        for &code in &SUBJECT_CODES {
+            let b = sum
+                .ratings_before
+                .get(code)
+                .map(|r| r.rating)
+                .unwrap_or(DEFAULT_ELO);
+            let a = sum
+                .ratings_after
+                .get(code)
+                .map(|r| r.rating)
+                .unwrap_or(DEFAULT_ELO);
+            net_elo_delta += a - b;
+        }
+        let elo_str = if net_elo_delta.abs() < 0.05 {
+            "0.0 Elo".to_string()
+        } else if net_elo_delta > 0.0 {
+            format!("+{:.1} Elo", net_elo_delta)
+        } else {
+            format!("{:.1} Elo", net_elo_delta)
+        };
+        let elo_col = if net_elo_delta > 0.05 {
+            ACCENT
+        } else if net_elo_delta < -0.05 {
+            DANGER
+        } else {
+            TEXT_MUTED
+        };
+
+        let pill = |lbl: &'static str, val: String, col: u32| {
+            div()
+                .min_w(px(126.0))
+                .px(px(16.0))
+                .py(px(12.0))
+                .rounded(px(10.0))
+                .bg(c(BG_SURFACE))
+                .border_1()
+                .border_color(c(BORDER_DEFAULT))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .font_family(font_display())
+                        .text_xl()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(c(col))
+                        .child(val),
+                )
+                .child(
+                    div()
+                        .font_family(font_ui())
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(c(TEXT_MUTED))
+                        .child(lbl),
+                )
+        };
+
+        let aura_bg = rgba((accent_col & 0xFFFFFF00) | 0x12);
+        div()
+            .id("g-gameover-splash")
+            .size_full()
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.gauntlet.phase = GauntletPhase::Summary;
+                cx.notify();
+            }))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .p(px(32.0))
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(620.0))
+                    .p(px(34.0))
+                    .rounded(px(18.0))
+                    .bg(aura_bg)
+                    .border_1()
+                    .border_color(c(accent_col))
+                    .shadow(glow_shadow)
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(20.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .font_family(font_display())
+                                    .text_size(px(56.0))
+                                    .font_weight(FontWeight::BLACK)
+                                    .text_color(c(accent_col))
+                                    .child(headline),
+                            )
+                            .child(
+                                div()
+                                    .font_family(font_ui())
+                                    .text_sm()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child(subtitle),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(10.0))
+                            .child(pill("FINAL SCORE", format!("{}", sum.score), TEXT_WHITE))
+                            .child(pill("ACCURACY", format!("{accuracy}%"), ACCENT))
+                            .child(pill("BEST STREAK", format!("{}", sum.best_streak), WARN))
+                            .child(pill("ELO DELTA", elo_str, elo_col)),
+                    )
+                    .child(
+                        div()
+                            .pt(px(6.0))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .font_family(font_ui())
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(TEXT_MUTED))
+                            .child("Proceeding to debrief…")
+                            .child(kbd_cap("Space", true))
+                            .child("or click to continue"),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn render_gauntlet_countdown(&self) -> impl IntoElement {
@@ -2128,25 +2393,110 @@ impl EcEngineApp {
 
         let body: AnyElement = match modal {
             GauntletHubModal::Ranks => self.render_ranks_modal_body().into_any_element(),
-            GauntletHubModal::Records => div()
-                .flex()
-                .flex_col()
-                .gap(px(14.0))
-                .child(self.render_bests_card())
-                .child(self.render_recent_runs_card())
-                .into_any_element(),
+            GauntletHubModal::Records => {
+                let cur_f = self.gauntlet.records_mode_filter;
+                let filter_pill = |id: &'static str,
+                                   lbl: &'static str,
+                                   target_f: RecordsModeFilter,
+                                   accent: u32,
+                                   cx: &mut Context<Self>| {
+                    let active = cur_f == target_f;
+                    let tint = rgba((accent & 0xFFFFFF00) | 0x22);
+                    div()
+                        .id(id)
+                        .px(px(12.0))
+                        .py(px(5.0))
+                        .rounded(px(7.0))
+                        .bg(if active { tint } else { rgba(0x000000_00) })
+                        .border_1()
+                        .border_color(if active {
+                            c(accent)
+                        } else {
+                            rgba(0x000000_00).into()
+                        })
+                        .cursor_pointer()
+                        .font_family(font_ui())
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(if active { c(accent) } else { c(TEXT_MUTED) })
+                        .when(!active, |d| {
+                            d.hover(|s| s.bg(c(BG_SURFACE_HOVER)).text_color(c(TEXT_PRIMARY)))
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.gauntlet.records_mode_filter = target_f;
+                            cx.notify();
+                        }))
+                        .child(lbl)
+                };
+
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .p(px(3.0))
+                                    .rounded(px(9.0))
+                                    .bg(c(BG_BUTTON_DARK))
+                                    .border_1()
+                                    .border_color(c(BORDER_SUBTLE))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(3.0))
+                                    .child(filter_pill(
+                                        "g-rec-all",
+                                        "All Runs",
+                                        RecordsModeFilter::All,
+                                        ACCENT,
+                                        cx,
+                                    ))
+                                    .child(filter_pill(
+                                        "g-rec-surv",
+                                        "Survival",
+                                        RecordsModeFilter::Survival,
+                                        DANGER,
+                                        cx,
+                                    ))
+                                    .child(filter_pill(
+                                        "g-rec-timed",
+                                        "Time Trial",
+                                        RecordsModeFilter::Timed,
+                                        INFO,
+                                        cx,
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_xs()
+                                    .text_color(c(TEXT_MUTED))
+                                    .child("Click a Personal Best to filter"),
+                            ),
+                    )
+                    .child(self.render_bests_card(cx))
+                    .child(self.render_recent_runs_card())
+                    .into_any_element()
+            }
             GauntletHubModal::WeakAreas => self.render_weak_topics_card(cx).into_any_element(),
             GauntletHubModal::Faq => self.render_faq_modal_body().into_any_element(),
         };
 
-        let modal_max_w = if modal == GauntletHubModal::Ranks {
-            860.0
-        } else {
-            640.0
+        let modal_max_w = match modal {
+            GauntletHubModal::Ranks => 680.0,
+            GauntletHubModal::Faq => 740.0,
+            GauntletHubModal::Records => 720.0,
+            GauntletHubModal::WeakAreas => 640.0,
         };
         div()
             .absolute()
             .inset_0()
+            .occlude()
             .bg(rgba(0x000000_B8))
             .flex()
             .items_center()
@@ -2202,7 +2552,7 @@ impl EcEngineApp {
                     .child(
                         div()
                             .flex_1()
-                            .overflow_y_scrollbar()
+                            .overflow_y_scrollbar_isolated()
                             .p(px(18.0))
                             .child(body),
                     ),
@@ -2307,113 +2657,162 @@ impl EcEngineApp {
                     ),
             );
 
-        let build_tier_card = |r: &ecengine_core::gauntlet_engine::GauntletRank| {
+        // Vertical Ranked Ladder (Apex QUANTUM VII down to INSULATOR I) — balanced hierarchy, no lone orphan card
+        let numerals = ["I", "II", "III", "IV", "V", "VI", "VII"];
+        let mut ladder = div().w_full().flex().flex_col().gap(px(7.0));
+        for (idx_from_bottom, r) in GAUNTLET_RANKS.iter().enumerate().rev() {
             let is_current = r.name == current_rank.name;
             let is_unlocked = overall >= r.min_elo as f64;
+            let is_apex = r.next_elo.is_none();
             let range_label = match r.next_elo {
                 Some(hi) => format!("{}–{}", r.min_elo, hi - 1),
                 None => format!("{}+", r.min_elo),
             };
-            let current_tint = rgba((r.color_hex & 0xFFFFFF00) | 0x1A);
-            div()
-                .px(px(14.0))
-                .py(px(12.0))
-                .rounded(px(10.0))
-                .bg(if is_current {
-                    current_tint
-                } else {
-                    c(BG_SURFACE_ALT).into()
-                })
-                .border_1()
-                .border_color(if is_current {
-                    c(r.color_hex)
-                } else {
-                    c(BORDER_SUBTLE)
-                })
-                .border_l_4()
-                .when(is_current, |d| d.shadow(card_shadows()))
-                .when(!is_unlocked && !is_current, |d| d.opacity(0.62))
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(div().size(px(10.0)).rounded_full().bg(c(r.color_hex)))
-                                .child(
-                                    div()
-                                        .font_family(font_display())
-                                        .text_sm()
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(c(r.color_hex))
-                                        .child(r.name),
-                                )
-                                .when(is_current, |this| {
-                                    this.child(
-                                        div()
-                                            .px(px(6.0))
-                                            .py(px(1.5))
-                                            .rounded(px(4.0))
-                                            .bg(c(r.color_hex))
-                                            .text_size(px(9.0))
-                                            .font_family(FONT_MONO)
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(c(TEXT_ON_LIGHT))
-                                            .child("YOU"),
-                                    )
-                                })
-                                .when(is_unlocked && !is_current, |this| {
-                                    this.child(icon("check", 12.0, c(ACCENT)))
-                                }),
-                        )
-                        .child(
-                            div()
-                                .px(px(7.0))
-                                .py(px(2.0))
-                                .rounded(px(4.0))
-                                .bg(c(BG_BUTTON_DARK))
-                                .text_size(px(10.0))
-                                .font_family(FONT_MONO)
-                                .text_color(c(TEXT_SECONDARY))
-                                .child(range_label),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .line_height(relative(1.4))
-                        .text_color(if is_current {
-                            c(TEXT_PRIMARY)
-                        } else {
-                            c(TEXT_MUTED)
-                        })
-                        .child(r.description),
-                )
-        };
+            let tier_num = numerals.get(idx_from_bottom).copied().unwrap_or("");
+            let row_tint = rgba((r.color_hex & 0xFFFFFF00) | if is_current { 0x1C } else { 0x0C });
 
-        // Showcase apex tier (QUANTUM) full-width above the balanced 2×3 grid of the other 6 tiers
-        let mut rev_ranks = GAUNTLET_RANKS.iter().rev();
-        let apex_card = rev_ranks.next().map(build_tier_card);
-        let mut tiers_grid = div().w_full().grid().grid_cols(2).gap(px(10.0));
-        for r in rev_ranks {
-            tiers_grid = tiers_grid.child(build_tier_card(r));
+            ladder = ladder.child(
+                div()
+                    .w_full()
+                    .px(px(14.0))
+                    .py(px(10.0))
+                    .rounded(px(10.0))
+                    .bg(if is_current || is_apex {
+                        row_tint
+                    } else {
+                        c(BG_SURFACE_ALT).into()
+                    })
+                    .border_1()
+                    .border_color(if is_current {
+                        c(r.color_hex)
+                    } else if is_apex {
+                        rgba((r.color_hex & 0xFFFFFF00) | 0x55).into()
+                    } else {
+                        c(BORDER_SUBTLE)
+                    })
+                    .border_l_4()
+                    .when(is_current, |d| d.shadow(card_shadows()))
+                    .when(!is_unlocked && !is_current && !is_apex, |d| d.opacity(0.65))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    // Left tier numeral badge
+                    .child(
+                        div()
+                            .w(px(30.0))
+                            .h(px(30.0))
+                            .rounded(px(7.0))
+                            .bg(rgba((r.color_hex & 0xFFFFFF00) | 0x20))
+                            .border_1()
+                            .border_color(rgba((r.color_hex & 0xFFFFFF00) | 0x66))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .font_family(font_display())
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(c(r.color_hex))
+                            .child(tier_num),
+                    )
+                    // Center name + description
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(7.0))
+                                    .child(
+                                        div()
+                                            .font_family(font_display())
+                                            .text_sm()
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(c(r.color_hex))
+                                            .child(r.name),
+                                    )
+                                    .when(is_apex, |this| {
+                                        this.child(
+                                            div()
+                                                .px(px(6.0))
+                                                .py(px(1.0))
+                                                .rounded(px(4.0))
+                                                .bg(rgba((r.color_hex & 0xFFFFFF00) | 0x28))
+                                                .border_1()
+                                                .border_color(rgba((r.color_hex & 0xFFFFFF00) | 0x77))
+                                                .font_family(font_ui())
+                                                .text_size(px(10.0))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(c(r.color_hex))
+                                                .child("APEX"),
+                                        )
+                                    })
+                                    .when(is_current, |this| {
+                                        this.child(
+                                            div()
+                                                .px(px(6.0))
+                                                .py(px(1.0))
+                                                .rounded(px(4.0))
+                                                .bg(c(r.color_hex))
+                                                .font_family(font_ui())
+                                                .text_size(px(10.0))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(c(TEXT_ON_LIGHT))
+                                                .child("CURRENT"),
+                                        )
+                                    })
+                                    .when(is_unlocked && !is_current, |this| {
+                                        this.child(icon("check", 12.0, c(ACCENT)))
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .line_height(relative(1.35))
+                                    .text_color(if is_current {
+                                        c(TEXT_PRIMARY)
+                                    } else {
+                                        c(TEXT_MUTED)
+                                    })
+                                    .child(r.description),
+                            ),
+                    )
+                    // Right Elo range badge
+                    .child(
+                        div()
+                            .px(px(9.0))
+                            .py(px(4.0))
+                            .rounded(px(6.0))
+                            .bg(c(BG_BUTTON_DARK))
+                            .border_1()
+                            .border_color(if is_current {
+                                c(r.color_hex)
+                            } else {
+                                c(BORDER_SUBTLE)
+                            })
+                            .text_xs()
+                            .font_family(FONT_MONO)
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(if is_current {
+                                c(r.color_hex)
+                            } else {
+                                c(TEXT_SECONDARY)
+                            })
+                            .child(range_label),
+                    ),
+            );
         }
 
         let list = div()
             .flex()
             .flex_col()
-            .gap(px(10.0))
+            .gap(px(12.0))
             .child(hero_banner)
-            .when_some(apex_card, |d, card| d.child(card))
-            .child(tiers_grid);
+            .child(ladder);
 
         list.child(
             div()
@@ -2433,61 +2832,179 @@ impl EcEngineApp {
     }
 
     fn render_faq_modal_body(&self) -> impl IntoElement {
-        let rule_row = |title: &'static str, body: &'static str, color: u32| {
-            accent_left_card(
-                c(color),
-                c(BG_SURFACE_ALT),
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_family(FONT_MONO)
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(c(color))
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .line_height(relative(1.45))
-                            .text_color(c(TEXT_SECONDARY))
-                            .child(body),
-                    ),
-            )
+        let manual_card = |icon_name: &'static str,
+                           badge: &'static str,
+                           title: &'static str,
+                           body: &'static str,
+                           color: u32| {
+            let tint = rgba((color & 0xFFFFFF00) | 0x1A);
+            let border = rgba((color & 0xFFFFFF00) | 0x48);
+            div()
+                .p(px(14.0))
+                .rounded(px(11.0))
+                .bg(c(BG_SURFACE_ALT))
+                .border_1()
+                .border_color(c(BORDER_SUBTLE))
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(7.0))
+                                .child(
+                                    div()
+                                        .w(px(26.0))
+                                        .h(px(26.0))
+                                        .rounded(px(7.0))
+                                        .bg(tint)
+                                        .border_1()
+                                        .border_color(border)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(icon(icon_name, 13.5, c(color))),
+                                )
+                                .child(
+                                    div()
+                                        .font_family(font_ui())
+                                        .text_sm()
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(c(TEXT_PRIMARY))
+                                        .child(title),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .px(px(6.5))
+                                .py(px(2.0))
+                                .rounded(px(5.0))
+                                .bg(tint)
+                                .font_family(FONT_MONO)
+                                .text_size(px(10.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(c(color))
+                                .child(badge),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .line_height(relative(1.45))
+                        .text_color(c(TEXT_SECONDARY))
+                        .child(body),
+                )
+        };
+
+        let key_hint = |k: &'static str, label: &'static str| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .child(kbd_cap(k, false))
+                .child(
+                    div()
+                        .font_family(font_ui())
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(c(TEXT_SECONDARY))
+                        .child(label),
+                )
         };
 
         div()
             .flex()
             .flex_col()
-            .gap(px(10.0))
-            .child(rule_row(
-                "SPEED PAR SCORING",
-                "Each question estimates a par time based on stem length, choice complexity, and diagrams. Answering faster than par earns a speed bonus.",
-                ACCENT,
-            ))
-            .child(rule_row(
-                "STREAK BONUS",
-                "Consecutive correct answers build your streak multiplier. Keeping a streak alive dramatically boosts total run score.",
-                WARN,
-            ))
-            .child(rule_row(
-                "FAST-WRONG PENALTY",
-                "Guessing wildly and answering wrong very quickly triggers a 1.5x point penalty. Accuracy under pressure matters.",
-                DANGER,
-            ))
-            .child(rule_row(
-                "BONUS LIVES & SKIPS",
-                "In Survival mode, reach a 10-streak or hit 20 total correct answers to earn +1 life and extra skip credits.",
-                INFO,
-            ))
-            .child(rule_row(
-                "SUBJECT ELO RATINGS",
-                "Each subject (MATH, GEAS, ELECS, EST) maintains an independent Elo rating starting at 500. Under 30 answers is marked provisional (PROV).",
-                ACCENT,
-            ))
+            .gap(px(12.0))
+            .child(
+                div()
+                    .w_full()
+                    .grid()
+                    .grid_cols(2)
+                    .gap(px(10.0))
+                    .child(manual_card(
+                        "zap",
+                        "PAR BONUS",
+                        "Speed Par Scoring",
+                        "Each question estimates a par time from length, choices, and diagrams. Beat par to stack speed bonus points.",
+                        ACCENT,
+                    ))
+                    .child(manual_card(
+                        "flame",
+                        "STREAK ×",
+                        "Streak Multiplier",
+                        "Consecutive correct answers amplify your point multiplier. Protecting your streak drives top personal bests.",
+                        WARN,
+                    ))
+                    .child(manual_card(
+                        "alert-triangle",
+                        "1.5× PENALTY",
+                        "Fast-Wrong Penalty",
+                        "Guessing recklessly and missing far below par triggers a 1.5× point penalty. Precision under pressure wins.",
+                        DANGER,
+                    ))
+                    .child(manual_card(
+                        "heart",
+                        "+1 ♥ / 10-STRK",
+                        "Bonus Lives & Skips",
+                        "In Survival, hit a 10-streak or 20 total correct answers to earn +1 extra life and bonus skip credits.",
+                        INFO,
+                    ))
+                    .child(manual_card(
+                        "award",
+                        "500 BASE",
+                        "Independent Subject Elo",
+                        "MATH, GEAS, ELECS, and EST each maintain their own Elo starting at 500. Under 30 answers shows PROV.",
+                        ACCENT,
+                    ))
+                    .child(manual_card(
+                        "clock",
+                        "2 MODES",
+                        "Time Trial vs Survival",
+                        "Time Trial races the clock (Unlimited or 25-Q Target). Survival tests endurance with limited lives & shot clock.",
+                        WARN,
+                    )),
+            )
+            .child(
+                div()
+                    .px(px(14.0))
+                    .py(px(10.0))
+                    .rounded(px(10.0))
+                    .bg(c(BG_BUTTON_DARK))
+                    .border_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .font_family(font_ui())
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(c(TEXT_MUTED))
+                            .child("ARENA CONTROLS"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(12.0))
+                            .child(key_hint("1–4 / A–D", "Answer"))
+                            .child(key_hint("S", "Skip"))
+                            .child(key_hint("P / Esc", "Pause"))
+                            .child(key_hint("Space", "Next")),
+                    ),
+            )
     }
 
     fn render_gauntlet_setup(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2649,7 +3166,97 @@ impl EcEngineApp {
             );
         }
 
+        let mode_accent = if is_timed { ACCENT } else { DANGER };
+        let mode_tint = rgba((mode_accent & 0xFFFFFF00) | 0x1A);
+        let mode_border = rgba((mode_accent & 0xFFFFFF00) | 0x66);
+
+        type ClickCb = Box<dyn Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static>;
+        let arcade_tile = |id: (&'static str, usize),
+                           primary: String,
+                           sub: Option<&'static str>,
+                           active: bool,
+                           accent: u32,
+                           on_click: ClickCb| {
+            let tint = rgba((accent & 0xFFFFFF00) | 0x22);
+            div()
+                .id(id)
+                .flex_1()
+                .min_w(px(64.0))
+                .px(px(12.0))
+                .py(px(10.0))
+                .rounded(px(9.0))
+                .bg(if active { tint } else { c(BG_SURFACE_ALT).into() })
+                .border_1()
+                .border_color(if active { c(accent) } else { c(BORDER_SUBTLE) })
+                .cursor_pointer()
+                .hover(move |s| s.border_color(c(accent)))
+                .on_click(on_click)
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .font_family(font_display())
+                        .text_sm()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(if active { c(accent) } else { c(TEXT_PRIMARY) })
+                        .child(primary),
+                )
+                .when_some(sub, |d, s_txt| {
+                    d.child(
+                        div()
+                            .font_family(font_ui())
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(if active {
+                                c(TEXT_PRIMARY)
+                            } else {
+                                c(TEXT_MUTED)
+                            })
+                            .child(s_txt),
+                    )
+                })
+        };
+
         let mode_specific = if is_timed {
+            let format_card = |id: &'static str,
+                               title: &'static str,
+                               desc: &'static str,
+                               active: bool,
+                               on_click: ClickCb| {
+                div()
+                    .id(id)
+                    .flex_1()
+                    .p(px(12.0))
+                    .rounded(px(10.0))
+                    .bg(if active { mode_tint } else { c(BG_SURFACE_ALT).into() })
+                    .border_1()
+                    .border_color(if active { c(ACCENT) } else { c(BORDER_SUBTLE) })
+                    .cursor_pointer()
+                    .hover(|s| s.border_color(c(ACCENT)))
+                    .on_click(on_click)
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.0))
+                    .child(
+                        div()
+                            .font_family(font_display())
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(if active { c(ACCENT) } else { c(TEXT_PRIMARY) })
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .font_family(font_ui())
+                            .text_xs()
+                            .text_color(c(TEXT_MUTED))
+                            .child(desc),
+                    )
+            };
+
             div()
                 .flex()
                 .flex_col()
@@ -2658,32 +3265,34 @@ impl EcEngineApp {
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(6.0))
+                        .gap(px(7.0))
                         .child(section_label("TIME LIMIT"))
                         .child(
                             div()
+                                .w_full()
                                 .flex()
                                 .flex_wrap()
-                                .items_center()
-                                .gap(px(6.0))
+                                .gap(px(8.0))
                                 .children(
                                     [
-                                        (180, "3m"),
-                                        (300, "5m"),
-                                        (600, "10m"),
-                                        (900, "15m"),
-                                        (1500, "25m"),
+                                        (180, "3m", Some("Blitz")),
+                                        (300, "5m", Some("Standard")),
+                                        (600, "10m", Some("Extended")),
+                                        (900, "15m", Some("Endurance")),
+                                        (1500, "25m", Some("Marathon")),
                                     ]
                                     .into_iter()
-                                    .map(|(val, label)| {
-                                        self.config_chip(
+                                    .map(|(val, label, sub)| {
+                                        arcade_tile(
                                             ("g-ttimer", val as usize),
-                                            label,
+                                            label.to_string(),
+                                            sub,
                                             cfg.total_duration_sec == val,
-                                            cx.listener(move |this, _, _, cx| {
+                                            ACCENT,
+                                            Box::new(cx.listener(move |this, _, _, cx| {
                                                 this.gauntlet.config.total_duration_sec = val;
                                                 cx.notify();
-                                            }),
+                                            })),
                                         )
                                     }),
                                 ),
@@ -2693,31 +3302,32 @@ impl EcEngineApp {
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(6.0))
+                        .gap(px(7.0))
                         .child(section_label("SPRINT FORMAT"))
                         .child(
                             div()
+                                .w_full()
                                 .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap(px(6.0))
-                                .child(self.config_chip(
+                                .gap(px(10.0))
+                                .child(format_card(
                                     "g-sprint-unlim",
                                     "UNLIMITED SPRINT",
+                                    "Answer as many as possible before the clock hits zero",
                                     cfg.timed_target_questions.is_none(),
-                                    cx.listener(|this, _, _, cx| {
+                                    Box::new(cx.listener(|this, _, _, cx| {
                                         this.gauntlet.config.timed_target_questions = None;
                                         cx.notify();
-                                    }),
+                                    })),
                                 ))
-                                .child(self.config_chip(
+                                .child(format_card(
                                     "g-sprint-25",
-                                    "FIXED TARGET (25 Qs)",
+                                    "FIXED TARGET · 25 Qs",
+                                    "Race to clear a 25-question sprint before time expires",
                                     cfg.timed_target_questions == Some(25),
-                                    cx.listener(|this, _, _, cx| {
+                                    Box::new(cx.listener(|this, _, _, cx| {
                                         this.gauntlet.config.timed_target_questions = Some(25);
                                         cx.notify();
-                                    }),
+                                    })),
                                 )),
                         ),
                 )
@@ -2730,27 +3340,33 @@ impl EcEngineApp {
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(6.0))
-                        .child(section_label("LIVES"))
+                        .gap(px(7.0))
+                        .child(section_label("STARTING LIVES"))
                         .child(
                             div()
+                                .w_full()
                                 .flex()
-                                .items_center()
-                                .gap(px(6.0))
+                                .gap(px(8.0))
                                 .children(
-                                    [(3, "3"), (5, "5"), (0, "∞")]
-                                        .into_iter()
-                                        .map(|(val, label)| {
-                                            self.config_chip(
-                                                ("g-lives", val as usize),
-                                                label,
-                                                cfg.lives == val,
-                                                cx.listener(move |this, _, _, cx| {
-                                                    this.gauntlet.config.lives = val;
-                                                    cx.notify();
-                                                }),
-                                            )
-                                        }),
+                                    [
+                                        (3, "♥♥♥", Some("3 Lives · Hardcore")),
+                                        (5, "♥♥♥♥♥", Some("5 Lives · Standard")),
+                                        (0, "∞", Some("Endless · Practice")),
+                                    ]
+                                    .into_iter()
+                                    .map(|(val, label, sub)| {
+                                        arcade_tile(
+                                            ("g-lives", val as usize),
+                                            label.to_string(),
+                                            sub,
+                                            cfg.lives == val,
+                                            DANGER,
+                                            Box::new(cx.listener(move |this, _, _, cx| {
+                                                this.gauntlet.config.lives = val;
+                                                cx.notify();
+                                            })),
+                                        )
+                                    }),
                                 ),
                         ),
                 )
@@ -2758,13 +3374,13 @@ impl EcEngineApp {
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(6.0))
-                        .child(section_label("PER-QUESTION TIMER"))
+                        .gap(px(7.0))
+                        .child(section_label("PER-QUESTION SHOT CLOCK"))
                         .child(
                             div()
+                                .w_full()
                                 .flex()
                                 .flex_wrap()
-                                .items_center()
                                 .gap(px(6.0))
                                 .children(
                                     [
@@ -2778,14 +3394,16 @@ impl EcEngineApp {
                                     ]
                                     .into_iter()
                                     .map(|(val, label)| {
-                                        self.config_chip(
+                                        arcade_tile(
                                             ("g-qtimer", val as usize),
-                                            label,
+                                            label.to_string(),
+                                            None,
                                             cfg.per_question_sec == val,
-                                            cx.listener(move |this, _, _, cx| {
+                                            DANGER,
+                                            Box::new(cx.listener(move |this, _, _, cx| {
                                                 this.gauntlet.config.per_question_sec = val;
                                                 cx.notify();
-                                            }),
+                                            })),
                                         )
                                     }),
                                 ),
@@ -2794,96 +3412,80 @@ impl EcEngineApp {
         };
 
         let mode_title = if is_timed {
-            "TIME TRIAL SETUP"
+            "TIME TRIAL"
         } else {
-            "SURVIVAL SETUP"
+            "SURVIVAL"
         };
-        let mode_accent = if is_timed { ACCENT } else { DANGER };
+        let mode_subtitle = if is_timed {
+            "SPEED RUN LOADOUT"
+        } else {
+            "SUDDEN DEATH LOADOUT"
+        };
 
-        let setup_card = div()
-            .w_full()
-            .max_w(px(760.0))
-            .p(px(26.0))
-            .rounded(px(16.0))
-            .bg(c(BG_SURFACE))
-            .border_1()
-            .border_color(c(BORDER_DEFAULT))
-            .shadow(card_shadows())
+        let rules_summary = if is_timed {
+            let mins = cfg.total_duration_sec / 60;
+            match cfg.timed_target_questions {
+                Some(q) => format!("{mins} min · {q} Qs Target"),
+                None => format!("{mins} min · Unlimited Sprint"),
+            }
+        } else {
+            let lives_txt = if cfg.lives == 0 {
+                "∞ Lives".to_string()
+            } else {
+                format!("{} Lives", cfg.lives)
+            };
+            let clock_txt = if cfg.per_question_sec == 0 {
+                "No Clock".to_string()
+            } else {
+                format!("{}s / Q", cfg.per_question_sec)
+            };
+            format!("{lives_txt} · {clock_txt}")
+        };
+        let alloc_summary = if cfg.tos_topic_filter.is_some() {
+            "Weak ToS Focus"
+        } else if !cfg.tos_topic_ids.is_empty() {
+            "Custom ToS Filter"
+        } else {
+            match cfg.allocation {
+                GauntletAllocation::PrcTos => "PRC ToS Weighted",
+                GauntletAllocation::EvenSplit => "Even Split",
+                GauntletAllocation::SingleSubject => "Single Subject",
+            }
+        };
+
+        let briefing_row = |k: &'static str, v: String, col: u32| {
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .py(px(5.0))
+                .border_b_1()
+                .border_color(c(BORDER_SUBTLE))
+                .child(
+                    div()
+                        .font_family(font_ui())
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(c(TEXT_MUTED))
+                        .child(k),
+                )
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_xs()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(c(col))
+                        .child(v),
+                )
+        };
+
+        let left_cockpit = div()
+            .flex_1()
+            .min_w_0()
             .flex()
             .flex_col()
             .gap(px(18.0))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(12.0))
-                            .child(lab_button(
-                                "g-setup-back",
-                                "Back",
-                                Some("arrow-left"),
-                                BtnVariant::Secondary,
-                                cx.listener(|this, _, _, cx| {
-                                    this.gauntlet.phase = GauntletPhase::Hub;
-                                    this.gauntlet_refresh();
-                                    cx.notify();
-                                }),
-                            ))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .child(icon(
-                                        if is_timed { "clock" } else { "flame" },
-                                        18.0,
-                                        c(mode_accent),
-                                    ))
-                                    .child(
-                                        div()
-                                            .text_base()
-                                            .font_family(FONT_MONO)
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(c(TEXT_PRIMARY))
-                                            .child(mode_title),
-                                    ),
-                            ),
-                    )
-                    // Top-right selected subject Elo pill
-                    .child(
-                        div()
-                            .px(px(10.0))
-                            .py(px(5.0))
-                            .rounded(px(999.0))
-                            .bg(c(BG_SURFACE_ALT))
-                            .border_1()
-                            .border_color(c(sel_rank.color_hex))
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .text_size(px(10.0))
-                                    .font_family(FONT_MONO)
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(c(TEXT_MUTED))
-                                    .child(sel_elo_label),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_family(FONT_MONO)
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(c(sel_rank.color_hex))
-                                    .child(format!("{} Elo", sel_elo.round() as i64)),
-                            ),
-                    ),
-            )
             .child(
                 div()
                     .flex()
@@ -2901,11 +3503,11 @@ impl EcEngineApp {
                                     .flex()
                                     .items_center()
                                     .gap(px(8.0))
-                                    .child(section_label("SELECT SUBJECTS"))
+                                    .child(section_label("SUBJECT LOADOUT"))
                                     .child(
                                         div()
-                                            .text_size(px(10.0))
-                                            .font_family(FONT_MONO)
+                                            .text_size(px(10.5))
+                                            .font_family(font_ui())
                                             .text_color(c(TEXT_MUTED))
                                             .child("Click to isolate · Shift+click to combine"),
                                     ),
@@ -3010,39 +3612,149 @@ impl EcEngineApp {
                     })
                     .child(subject_cards),
             )
-            .child(mode_specific)
+            .child(mode_specific);
+
+        let right_dock = div()
+            .w(px(300.0))
+            .flex_shrink_0()
+            .p(px(18.0))
+            .rounded(px(14.0))
+            .bg(c(BG_SURFACE_ALT))
+            .border_1()
+            .border_color(mode_border)
+            .flex()
+            .flex_col()
+            .justify_between()
+            .gap(px(16.0))
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(8.0))
-                    .child(toggle_switch_row(
-                        "g-ranked-toggle",
-                        "RANKED (counts toward Elo)",
-                        "award",
-                        cfg.ranked,
-                        cx.listener(|this, _, _, cx| {
-                            this.gauntlet.config.ranked = !this.gauntlet.config.ranked;
-                            cx.notify();
-                        }),
-                    ))
-                    .child(toggle_switch_row(
-                        "g-allow-sol",
-                        "Include Problem-Solving",
-                        "zap",
-                        cfg.allow_solutions,
-                        cx.listener(|this, _, _, cx| {
-                            this.gauntlet.config.allow_solutions =
-                                !this.gauntlet.config.allow_solutions;
-                            this.gauntlet_refresh();
-                            cx.notify();
-                        }),
-                    )),
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .font_family(font_display())
+                                    .text_xs()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(c(mode_accent))
+                                    .child("MISSION BRIEFING"),
+                            )
+                            .child(
+                                div()
+                                    .px(px(7.0))
+                                    .py(px(2.0))
+                                    .rounded(px(5.0))
+                                    .bg(rgba((sel_rank.color_hex & 0xFFFFFF00) | 0x20))
+                                    .border_1()
+                                    .border_color(c(sel_rank.color_hex))
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(10.5))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(c(sel_rank.color_hex))
+                                    .child(format!("{} · {}", sel_elo_label, sel_elo.round() as i64)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(briefing_row(
+                                "Mode",
+                                mode_title.to_string(),
+                                mode_accent,
+                            ))
+                            .child(briefing_row("Rules", rules_summary, TEXT_PRIMARY))
+                            .child(briefing_row(
+                                "Allocation",
+                                alloc_summary.to_string(),
+                                TEXT_SECONDARY,
+                            ))
+                            .child(briefing_row(
+                                "Eligible Pool",
+                                format!("{pool_total} MCQs"),
+                                if pool_total > 0 { ACCENT } else { DANGER },
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.0))
+                            .child(toggle_switch_row(
+                                "g-ranked-toggle",
+                                "RANKED (Elo)",
+                                "award",
+                                cfg.ranked,
+                                cx.listener(|this, _, _, cx| {
+                                    this.gauntlet.config.ranked = !this.gauntlet.config.ranked;
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(toggle_switch_row(
+                                "g-allow-sol",
+                                "Problem-Solving",
+                                "zap",
+                                cfg.allow_solutions,
+                                cx.listener(|this, _, _, cx| {
+                                    this.gauntlet.config.allow_solutions =
+                                        !this.gauntlet.config.allow_solutions;
+                                    this.gauntlet_refresh();
+                                    cx.notify();
+                                }),
+                            )),
+                    ),
             )
             .child(
                 div()
-                    .pt(px(14.0))
-                    .border_t_1()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(lab_button(
+                        "g-launch-btn",
+                        "LAUNCH RUN",
+                        Some("play"),
+                        BtnVariant::SolidAccent,
+                        cx.listener(|this, _, _, cx| {
+                            this.gauntlet_start_run(cx);
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .text_center()
+                            .font_family(font_ui())
+                            .text_size(px(11.0))
+                            .text_color(c(TEXT_MUTED))
+                            .child(if cfg.ranked {
+                                "Ranked match · Elo updates on completion"
+                            } else {
+                                "Unranked practice · Elo unaffected"
+                            }),
+                    ),
+            );
+
+        let setup_card = div()
+            .w_full()
+            .max_w(px(1020.0))
+            .p(px(24.0))
+            .rounded(px(16.0))
+            .bg(c(BG_SURFACE))
+            .border_1()
+            .border_color(mode_border)
+            .shadow(card_shadows())
+            .flex()
+            .flex_col()
+            .gap(px(20.0))
+            // Mode-accented arcade cockpit header
+            .child(
+                div()
+                    .pb(px(14.0))
+                    .border_b_1()
                     .border_color(c(BORDER_SUBTLE))
                     .flex()
                     .items_center()
@@ -3050,24 +3762,99 @@ impl EcEngineApp {
                     .gap(px(12.0))
                     .child(
                         div()
-                            .text_xs()
-                            .font_family(FONT_MONO)
-                            .text_color(c(TEXT_MUTED))
-                            .child(format!("Eligible pool: {pool_total} MCQ cards")),
+                            .flex()
+                            .items_center()
+                            .gap(px(14.0))
+                            .child(lab_button(
+                                "g-setup-back",
+                                "Back",
+                                Some("arrow-left"),
+                                BtnVariant::Secondary,
+                                cx.listener(|this, _, _, cx| {
+                                    this.gauntlet.phase = GauntletPhase::Hub;
+                                    this.gauntlet_refresh();
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(
+                                div()
+                                    .w(px(36.0))
+                                    .h(px(36.0))
+                                    .rounded(px(10.0))
+                                    .bg(mode_tint)
+                                    .border_1()
+                                    .border_color(c(mode_accent))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(icon(
+                                        if is_timed { "clock" } else { "flame" },
+                                        19.0,
+                                        c(mode_accent),
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(1.0))
+                                    .child(
+                                        div()
+                                            .font_family(font_display())
+                                            .text_lg()
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(c(TEXT_PRIMARY))
+                                            .child(mode_title),
+                                    )
+                                    .child(
+                                        div()
+                                            .font_family(font_ui())
+                                            .text_xs()
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(c(mode_accent))
+                                            .child(mode_subtitle),
+                                    ),
+                            ),
                     )
                     .child(
                         div()
-                            .min_w(px(220.0))
-                            .child(lab_button(
-                                "g-launch-btn",
-                                "START",
-                                Some("play"),
-                                BtnVariant::SolidAccent,
-                                cx.listener(|this, _, _, cx| {
-                                    this.gauntlet_start_run(cx);
-                                }),
-                            )),
+                            .px(px(11.0))
+                            .py(px(5.0))
+                            .rounded(px(999.0))
+                            .bg(c(BG_SURFACE_ALT))
+                            .border_1()
+                            .border_color(c(sel_rank.color_hex))
+                            .flex()
+                            .items_center()
+                            .gap(px(7.0))
+                            .child(div().size(px(8.0)).rounded_full().bg(c(sel_rank.color_hex)))
+                            .child(
+                                div()
+                                    .font_family(font_display())
+                                    .text_xs()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(c(sel_rank.color_hex))
+                                    .child(sel_rank.name),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_family(FONT_MONO)
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child(format!("{} Elo", sel_elo.round() as i64)),
+                            ),
                     ),
+            )
+            // 2-Column Cockpit Body
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_stretch()
+                    .gap(px(20.0))
+                    .child(left_cockpit)
+                    .child(right_dock),
             );
 
         div()
@@ -3078,7 +3865,7 @@ impl EcEngineApp {
                 div()
                     .w_full()
                     .min_h_full()
-                    .p(px(28.0))
+                    .p(px(24.0))
                     .flex()
                     .flex_col()
                     .items_center()
@@ -3087,85 +3874,108 @@ impl EcEngineApp {
             )
     }
 
-    fn render_bests_card(&self) -> impl IntoElement {
-        let mut list = div().flex().flex_col().gap(px(8.0));
-        if self.gauntlet.bests.is_empty() {
-            list = list.child(
-                div()
-                    .text_xs()
-                    .text_color(c(TEXT_MUTED))
-                    .child("Complete your first run to set personal bests."),
-            );
-        } else {
-            for b in &self.gauntlet.bests {
-                let mode_label = b.mode.to_uppercase();
-                list = list.child(
+    fn render_bests_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let cur_f = self.gauntlet.records_mode_filter;
+        let surv = self.gauntlet.best_for_mode("survival");
+        let timed = self.gauntlet.best_for_mode("timed");
+
+        let best_tile = |id: &'static str,
+                         title: &'static str,
+                         icon_name: &'static str,
+                         accent: u32,
+                         target_f: RecordsModeFilter,
+                         row: Option<&GauntletBestRow>,
+                         cx: &mut Context<Self>| {
+            let active = cur_f == target_f;
+            let tint = rgba((accent & 0xFFFFFF00) | if active { 0x1E } else { 0x0C });
+            div()
+                .id(id)
+                .p(px(14.0))
+                .rounded(px(11.0))
+                .bg(if active { tint } else { c(BG_SURFACE_ALT).into() })
+                .border_1()
+                .border_color(if active { c(accent) } else { c(BORDER_SUBTLE) })
+                .cursor_pointer()
+                .hover(move |s| s.border_color(c(accent)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.gauntlet.records_mode_filter = if this.gauntlet.records_mode_filter == target_f {
+                        RecordsModeFilter::All
+                    } else {
+                        target_f
+                    };
+                    cx.notify();
+                }))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .child(
                     div()
-                        .p(px(10.0))
-                        .rounded(px(8.0))
-                        .bg(c(BG_SURFACE_ALT))
-                        .border_1()
-                        .border_color(c(BORDER_SUBTLE))
                         .flex()
-                        .items_center()
-                        .justify_between()
+                        .flex_col()
+                        .gap(px(4.0))
                         .child(
                             div()
                                 .flex()
-                                .flex_col()
-                                .gap(px(2.0))
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(icon(icon_name, 14.0, c(accent)))
                                 .child(
                                     div()
+                                        .font_family(font_display())
                                         .text_xs()
-                                        .font_family(FONT_MONO)
                                         .font_weight(FontWeight::BOLD)
-                                        .text_color(c(ACCENT))
-                                        .child(mode_label),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.0))
-                                        .text_color(c(TEXT_MUTED))
-                                        .child(format!("{} runs  •  Best streak {}", b.runs, b.best_streak)),
+                                        .text_color(c(accent))
+                                        .child(title),
                                 ),
                         )
                         .child(
                             div()
-                                .text_lg()
                                 .font_family(FONT_MONO)
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(c(TEXT_PRIMARY))
-                                .child(format!("{}", b.best_score)),
+                                .text_size(px(11.0))
+                                .text_color(c(TEXT_MUTED))
+                                .child(match row {
+                                    Some(b) => format!("{} runs · Streak {}", b.runs, b.best_streak),
+                                    None => "No runs yet".to_string(),
+                                }),
                         ),
-                );
-            }
-        }
+                )
+                .child(
+                    div()
+                        .font_family(font_display())
+                        .text_xl()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(c(if row.is_some() { TEXT_PRIMARY } else { TEXT_MUTED }))
+                        .child(match row {
+                            Some(b) => format!("{}", b.best_score),
+                            None => "—".to_string(),
+                        }),
+                )
+        };
 
         div()
             .w_full()
-            .p(px(16.0))
-            .rounded(px(12.0))
-            .bg(c(BG_SURFACE))
-            .border_1()
-            .border_color(c(BORDER_DEFAULT))
-            .flex()
-            .flex_col()
+            .grid()
+            .grid_cols(2)
             .gap(px(10.0))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(icon("trophy", 15.0, c(WARN)))
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(c(TEXT_PRIMARY))
-                            .child("Personal Bests"),
-                    ),
-            )
-            .child(list)
+            .child(best_tile(
+                "g-best-surv",
+                "SURVIVAL BEST",
+                "flame",
+                DANGER,
+                RecordsModeFilter::Survival,
+                surv,
+                cx,
+            ))
+            .child(best_tile(
+                "g-best-timed",
+                "TIME TRIAL BEST",
+                "clock",
+                INFO,
+                RecordsModeFilter::Timed,
+                timed,
+                cx,
+            ))
     }
 
     fn render_weak_topics_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -3267,22 +4077,41 @@ impl EcEngineApp {
     }
 
     fn render_recent_runs_card(&self) -> impl IntoElement {
+        let filter = self.gauntlet.records_mode_filter;
+        let filtered_runs: Vec<&GauntletRunRow> = self
+            .gauntlet
+            .recent_runs
+            .iter()
+            .filter(|r| match filter {
+                RecordsModeFilter::All => true,
+                RecordsModeFilter::Survival => r.mode.eq_ignore_ascii_case("survival"),
+                RecordsModeFilter::Timed => r.mode.eq_ignore_ascii_case("timed"),
+            })
+            .collect();
+        let filtered_count = filtered_runs.len();
+
         let mut rows = div().flex().flex_col().gap(px(6.0));
-        if self.gauntlet.recent_runs.is_empty() {
+        if filtered_runs.is_empty() {
+            let empty_msg = match filter {
+                RecordsModeFilter::All => "No Gauntlet runs recorded yet.",
+                RecordsModeFilter::Survival => "No Survival runs recorded yet.",
+                RecordsModeFilter::Timed => "No Time Trial runs recorded yet.",
+            };
             rows = rows.child(
                 div()
-                    .py(px(10.0))
+                    .py(px(14.0))
                     .text_xs()
                     .text_color(c(TEXT_MUTED))
-                    .child("No Gauntlet runs recorded yet."),
+                    .child(empty_msg),
             );
         } else {
-            for r in self.gauntlet.recent_runs.iter().take(12) {
+            for r in filtered_runs.into_iter().take(25) {
                 let acc = if r.answered > 0 {
                     ((r.correct as f64 / r.answered as f64) * 100.0).round() as i64
                 } else {
                     0
                 };
+                let is_surv = r.mode.eq_ignore_ascii_case("survival");
                 rows = rows.child(
                     div()
                         .px(px(12.0))
@@ -3305,20 +4134,12 @@ impl EcEngineApp {
                                         .px(px(7.0))
                                         .py(px(2.0))
                                         .rounded(px(5.0))
-                                        .bg(c(if r.mode == "survival" {
-                                            DANGER_TINT
-                                        } else {
-                                            INFO_TINT
-                                        }))
+                                        .bg(c(if is_surv { DANGER_TINT } else { INFO_TINT }))
                                         .text_size(px(10.5))
-                                        .font_family(FONT_MONO)
+                                        .font_family(font_ui())
                                         .font_weight(FontWeight::BOLD)
-                                        .text_color(c(if r.mode == "survival" {
-                                            DANGER
-                                        } else {
-                                            INFO
-                                        }))
-                                        .child(r.mode.to_uppercase()),
+                                        .text_color(c(if is_surv { DANGER } else { INFO }))
+                                        .child(if is_surv { "SURVIVAL" } else { "TIME TRIAL" }),
                                 )
                                 .child(
                                     div()
@@ -3338,7 +4159,7 @@ impl EcEngineApp {
                                 .child(
                                     div()
                                         .font_weight(FontWeight::BOLD)
-                                        .text_color(c(ACCENT))
+                                        .text_color(c(if r.score >= 0 { ACCENT } else { DANGER }))
                                         .child(format!("{} pts", r.score)),
                                 )
                                 .child(
@@ -3375,14 +4196,21 @@ impl EcEngineApp {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
-                    .child(icon("clock", 15.0, c(TEXT_SECONDARY)))
+                    .justify_between()
                     .child(
                         div()
-                            .text_sm()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(c(TEXT_PRIMARY))
-                            .child("Recent Runs"),
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(icon("clock", 15.0, c(TEXT_SECONDARY)))
+                            .child(
+                                div()
+                                    .font_family(font_ui())
+                                    .text_sm()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child(format!("Recent Runs ({filtered_count})")),
+                            ),
                     ),
             )
             .child(rows)
@@ -4103,6 +4931,7 @@ impl EcEngineApp {
         div()
             .absolute()
             .inset_0()
+            .occlude()
             .bg(rgba(0x000000_B8))
             .flex()
             .items_center()
@@ -4127,10 +4956,11 @@ impl EcEngineApp {
                             .child(icon("pause", 18.0, c(ACCENT)))
                             .child(
                                 div()
+                                    .font_family(crate::theme::font_display())
                                     .text_lg()
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(c(TEXT_PRIMARY))
-                                    .child("Run Paused"),
+                                    .child("RUN PAUSED"),
                             ),
                     )
                     .child(
@@ -4207,24 +5037,44 @@ impl EcEngineApp {
         let missed_count = missed_mcqs.len();
         let all_count = all_mcqs.len();
 
+        let acc_frac = (accuracy as f32 / 100.0).clamp(0.0, 1.0);
+        let is_surv_sum = sum.mode == GauntletMode::Survival;
+        let sum_accent = if sum.end_reason == "completed" || sum.end_reason == "target_reached" {
+            ACCENT
+        } else if is_surv_sum {
+            DANGER
+        } else {
+            WARN
+        };
+        let sum_tint = rgba((sum_accent & 0xFFFFFF00) | 0x16);
+
         let stat_box = |label: &'static str, value: String, color: u32| {
             div()
-                .p(px(10.0))
+                .flex_1()
+                .p(px(9.0))
                 .rounded(px(8.0))
                 .bg(c(BG_SURFACE_ALT))
                 .border_1()
                 .border_color(c(BORDER_SUBTLE))
                 .flex()
                 .flex_col()
+                .items_center()
                 .gap(px(2.0))
-                .child(section_label(label))
                 .child(
                     div()
-                        .text_size(px(18.0))
-                        .font_family(FONT_MONO)
+                        .font_family(font_display())
+                        .text_size(px(16.0))
                         .font_weight(FontWeight::BOLD)
                         .text_color(c(color))
                         .child(value),
+                )
+                .child(
+                    div()
+                        .font_family(font_ui())
+                        .text_size(px(10.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(c(TEXT_MUTED))
+                        .child(label),
                 )
         };
 
@@ -4232,51 +5082,95 @@ impl EcEngineApp {
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(8.0))
+            .gap(px(10.0))
+            // Hero Score + Accuracy Progress Bar Card
             .child(
                 div()
                     .w_full()
-                    .grid()
-                    .grid_cols(2)
+                    .p(px(14.0))
+                    .rounded(px(11.0))
+                    .bg(sum_tint)
+                    .border_1()
+                    .border_color(rgba((sum_accent & 0xFFFFFF00) | 0x55))
+                    .flex()
+                    .flex_col()
                     .gap(px(8.0))
-                    .child(stat_box("SCORE", format!("{}", sum.score), ACCENT))
+                    .child(
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .font_family(font_ui())
+                                    .text_xs()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child("FINAL SCORE"),
+                            )
+                            .child(
+                                div()
+                                    .font_family(font_display())
+                                    .text_2xl()
+                                    .font_weight(FontWeight::BLACK)
+                                    .text_color(c(if sum.score >= 0 { ACCENT } else { DANGER }))
+                                    .child(format!("{}", sum.score)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(6.0))
+                            .rounded_full()
+                            .bg(c(BG_BUTTON_DARK))
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative(acc_frac))
+                                    .rounded_full()
+                                    .bg(c(ACCENT)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .text_size(px(11.0))
+                            .font_family(FONT_MONO)
+                            .font_weight(FontWeight::BOLD)
+                            .child(
+                                div()
+                                    .text_color(c(ACCENT))
+                                    .child(format!("✓ {} right", sum.correct)),
+                            )
+                            .child(
+                                div()
+                                    .text_color(c(DANGER))
+                                    .child(format!("✗ {} wrong", sum.wrong)),
+                            )
+                            .child(
+                                div()
+                                    .text_color(c(WARN))
+                                    .child(format!("↷ {} skip", sum.skipped)),
+                            ),
+                    ),
+            )
+            // Compact 3-pill Telemetry Strip
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .gap(px(7.0))
                     .child(stat_box("ACCURACY", format!("{accuracy}%"), TEXT_PRIMARY))
                     .child(stat_box("STREAK", format!("{}", sum.best_streak), WARN))
                     .child(stat_box(
                         "TIME",
                         format_duration_ms(sum.duration_ms),
-                        ACCENT,
+                        INFO,
                     )),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .rounded(px(7.0))
-                    .bg(c(BG_BUTTON_DARK))
-                    .border_1()
-                    .border_color(c(BORDER_SUBTLE))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .text_size(px(10.5))
-                    .font_family(FONT_MONO)
-                    .child(
-                        div()
-                            .text_color(c(ACCENT))
-                            .child(format!("✓ {}", sum.correct)),
-                    )
-                    .child(
-                        div()
-                            .text_color(c(DANGER))
-                            .child(format!("✗ {}", sum.wrong)),
-                    )
-                    .child(
-                        div()
-                            .text_color(c(WARN))
-                            .child(format!("↷ {}", sum.skipped)),
-                    ),
             );
 
         // Compact vertical Rating Changes list (Electron 2-col sidebar style)
@@ -5078,7 +5972,7 @@ impl EcEngineApp {
         let mut list = div()
             .w_full()
             .max_h(px(360.0))
-            .overflow_y_scrollbar()
+            .overflow_y_scrollbar_isolated()
             .flex()
             .flex_col()
             .gap(px(5.0));
@@ -5158,6 +6052,7 @@ impl EcEngineApp {
             .id("g-tos-modal-backdrop")
             .absolute()
             .inset_0()
+            .occlude()
             .bg(rgba(0x000000_B8))
             .flex()
             .items_center()

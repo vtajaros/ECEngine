@@ -136,6 +136,8 @@ pub struct AppConfig {
     pub window_controls_mode: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_check_updates: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skipped_update_version: Option<String>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub subject_labels: HashMap<String, String>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
@@ -255,6 +257,9 @@ pub struct SettingsPatch {
     pub sidebar_collapsed: Option<bool>,
     pub window_controls_mode: Option<String>,
     pub auto_check_updates: Option<bool>,
+    /// Double Option distinguishes omitted vs explicit null
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub skipped_update_version: Option<Option<String>>,
 }
 
 /// Validates a `YYYY-MM-DD` calendar date string.
@@ -364,6 +369,7 @@ impl ConfigStore {
         }
         tmp.write_all(json.as_bytes())?;
         tmp.flush()?;
+        tmp.as_file().sync_all()?;
         tmp.persist(self.config_path())
             .map_err(|e| CoreError::Io(e.error))?;
         Ok(())
@@ -541,13 +547,15 @@ impl ConfigStore {
         }
         let mut cfg = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ref v) = patch.exam_date {
-            cfg.exam_date = v.clone();
+            cfg.exam_date = v.as_deref().map(|s| s.trim().to_string());
         }
         if let Some(ref v) = patch.preboard_date {
-            cfg.preboard_date = v.clone();
+            cfg.preboard_date = v.as_deref().map(|s| s.trim().to_string());
         }
         if let Some(v) = patch.katex_scale {
-            cfg.katex_scale = Some(v);
+            if v.is_finite() {
+                cfg.katex_scale = Some(v.clamp(0.8, 2.5));
+            }
         }
         if let Some(v) = patch.katex_bold {
             cfg.katex_bold = Some(v);
@@ -556,10 +564,16 @@ impl ConfigStore {
             cfg.sidebar_collapsed = Some(v);
         }
         if let Some(ref v) = patch.window_controls_mode {
-            cfg.window_controls_mode = Some(v.clone());
+            let norm = v.trim().to_ascii_lowercase();
+            if matches!(norm.as_str(), "auto" | "show" | "hide") {
+                cfg.window_controls_mode = Some(norm);
+            }
         }
         if let Some(v) = patch.auto_check_updates {
             cfg.auto_check_updates = Some(v);
+        }
+        if let Some(ref v) = patch.skipped_update_version {
+            cfg.skipped_update_version = v.clone();
         }
         self.write_atomic(&cfg)
     }
@@ -579,6 +593,17 @@ impl ConfigStore {
             }
         }
         self.user_data_dir.join("ece-images")
+    }
+
+    /// Managed directory for imported audio clips (`.mp3`, `.wav`, `.ogg`, etc.).
+    pub fn resolve_audio_media_path(&self) -> PathBuf {
+        if let Ok(env_path) = std::env::var("ECE_AUDIO_MEDIA_PATH") {
+            let trimmed = env_path.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed);
+            }
+        }
+        self.user_data_dir.join("ece-media").join("audio")
     }
 
     pub fn set_images_path(&self, path: &str) -> Result<Option<String>> {

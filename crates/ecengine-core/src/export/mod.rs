@@ -1,3 +1,5 @@
+pub mod anki;
+
 use crate::error::{CoreError, Result};
 use crate::gauntlet::clear_gauntlet_data;
 use crate::mcq_serializer::serialize_mcq_card;
@@ -54,7 +56,9 @@ pub fn export_deck_to_text_content(conn: &Connection, topic_id: &str) -> Result<
 /// Online SQLite backup using `rusqlite::backup::Backup`.
 pub fn backup_sqlite_connection(conn: &Connection, dest_path: &Path) -> Result<()> {
     if let Some(parent) = dest_path.parent() {
-        std::fs::create_dir_all(parent)?;
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
     }
     let mut dst = Connection::open(dest_path)?;
     let backup = Backup::new(conn, &mut dst)?;

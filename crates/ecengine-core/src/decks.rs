@@ -560,7 +560,7 @@ pub fn update_deck_with_cards(conn: &mut Connection, payload: &UpdateDeckPayload
             "INSERT INTO cards (id, topic_id, type, data, difficulty, tags, order_index, tos_topic_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         )?;
         let mut update_card = tx.prepare(
-            "UPDATE cards SET type = ?, data = ?, order_index = ?, tos_topic_id = ? WHERE id = ?",
+            "UPDATE cards SET type = ?, data = ?, order_index = ?, tos_topic_id = ? WHERE id = ? AND topic_id = ?",
         )?;
         for (i, card) in payload.cards.iter().enumerate() {
             if card.is_new.unwrap_or(false) {
@@ -581,11 +581,24 @@ pub fn update_deck_with_cards(conn: &mut Connection, payload: &UpdateDeckPayload
                     i as i64,
                     card.tos_topic_id,
                     card.id,
+                    payload.deck_id,
                 ])?;
             }
         }
     }
-    delete_cards_with_progress(&tx, &payload.deleted_card_ids)?;
+    if !payload.deleted_card_ids.is_empty() {
+        let owned_deletes: Vec<String> = {
+            let mut st = tx.prepare("SELECT id FROM cards WHERE topic_id = ? AND id = ?")?;
+            let mut out = Vec::new();
+            for cid in &payload.deleted_card_ids {
+                if st.query_row(params![payload.deck_id, cid], |r| r.get::<_, String>(0)).optional()?.is_some() {
+                    out.push(cid.clone());
+                }
+            }
+            out
+        };
+        delete_cards_with_progress(&tx, &owned_deletes)?;
+    }
     tx.commit()?;
     Ok(())
 }

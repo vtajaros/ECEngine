@@ -2,7 +2,8 @@
 //! dynamic background music engine using `rodio 0.23`, matching Electron's
 //! `src/hooks/useSound.ts` and `src/hooks/useGauntletMusic.ts` 1:1.
 
-use std::io::Cursor;
+use std::io::{BufReader, Cursor};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
@@ -94,9 +95,11 @@ pub fn survival_music_region(lives_left: i64, starting_lives: i64) -> MusicRegio
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum AudioCommand {
     Sfx(SoundCue),
+    PlayMediaFile(PathBuf),
+    StopMedia,
     MusicRegion(MusicRegion),
     MusicLowHealth(bool),
     MusicVolume(f32),
@@ -405,6 +408,7 @@ impl SoundPlayer {
             .name("ecengine-audio".into())
             .spawn(move || {
                 let mut sink_handle = None;
+                let mut media_player: Option<rodio::Player> = None;
                 let mut music_shared: Option<(Arc<Mutex<MusicEngineShared>>, usize, usize, usize)> =
                     None;
                 let mut pending_volume: f32 = 1.0;
@@ -545,6 +549,24 @@ impl SoundPlayer {
                                 }
                             }
                         },
+                        AudioCommand::PlayMediaFile(path) => {
+                            if let Some(prev) = media_player.take() {
+                                prev.stop();
+                            }
+                            if let Ok(file) = std::fs::File::open(&path) {
+                                if let Ok(dec) = Decoder::new(BufReader::new(file)) {
+                                    let player = rodio::Player::connect_new(handle.mixer());
+                                    player.set_volume(0.9);
+                                    player.append(dec);
+                                    media_player = Some(player);
+                                }
+                            }
+                        }
+                        AudioCommand::StopMedia => {
+                            if let Some(prev) = media_player.take() {
+                                prev.stop();
+                            }
+                        }
                         AudioCommand::MusicRegion(region) => {
                             if music_shared.is_none() {
                                 if let Some(bg) = decode_mp3(MUSIC_GAUNTLET_BG) {
@@ -650,6 +672,16 @@ impl SoundPlayer {
         if self.enabled.load(Ordering::Relaxed) {
             let _ = self.tx.send(AudioCommand::Sfx(cue));
         }
+    }
+
+    /// Plays an imported flashcard audio clip (MP3, WAV, OGG Vorbis) non-blockingly,
+    /// stopping any previously playing clip first.
+    pub fn play_media_file(&self, path: PathBuf) {
+        let _ = self.tx.send(AudioCommand::PlayMediaFile(path));
+    }
+
+    pub fn stop_media(&self) {
+        let _ = self.tx.send(AudioCommand::StopMedia);
     }
 
     pub fn music_set_region(&self, region: MusicRegion) {

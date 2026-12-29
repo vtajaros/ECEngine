@@ -15,9 +15,12 @@ thiserror.workspace = true
 tokio.workspace = true
 tempfile.workspace = true
 directories.workspace = true
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 webp = "0.3"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+zstd = "0.13"
+flate2 = "1"
+sha2 = "0.11"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rusty-leveldb = "3"
 mitex = "0.2"

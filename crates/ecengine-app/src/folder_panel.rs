@@ -358,6 +358,7 @@ impl EcEngineApp {
 
     pub fn execute_delete_folder(&mut self, folder_id: String, name: String, cx: &mut Context<Self>) {
         let scope = self.current_folder_scope();
+        let deleted_id = folder_id.clone();
         let res = self
             .services
             .db
@@ -365,6 +366,22 @@ impl EcEngineApp {
         self.folder_delete_confirm = None;
         match res {
             Ok(_) => {
+                if self
+                    .looksfam
+                    .folder_filter
+                    .as_deref()
+                    .is_some_and(|sel| sel == deleted_id || sel == name)
+                {
+                    self.looksfam.folder_filter = None;
+                }
+                if self
+                    .flashcards
+                    .folder_filter
+                    .as_deref()
+                    .is_some_and(|sel| sel == deleted_id || sel == name)
+                {
+                    self.flashcards.folder_filter = None;
+                }
                 self.reload_library();
                 self.set_toast(
                     format!("Deleted \"{name}\" (decks moved to parent/Uncategorized)"),

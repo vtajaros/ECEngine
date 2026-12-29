@@ -46,10 +46,15 @@ pub struct GlobalStats {
 }
 
 fn resolve_lookback_days(lookback_or_start: Option<&Value>) -> i64 {
-    match lookback_or_start {
-        Some(Value::Number(n)) => n.as_i64().or_else(|| n.as_f64().map(|f| f.round() as i64)).unwrap_or(14),
+    const MAX_LOOKBACK_DAYS: i64 = 36_500;
+    let days = match lookback_or_start {
+        Some(Value::Number(n)) => n
+            .as_i64()
+            .or_else(|| n.as_f64().filter(|f| f.is_finite()).map(|f| f.round() as i64))
+            .unwrap_or(14),
         Some(Value::String(s)) => {
-            if let Ok(d) = NaiveDate::parse_from_str(&s[..s.len().min(10)], "%Y-%m-%d") {
+            let prefix: String = s.chars().take(10).collect();
+            if let Ok(d) = NaiveDate::parse_from_str(&prefix, "%Y-%m-%d") {
                 let today = Local::now().date_naive();
                 let diff = (today - d).num_days();
                 diff.max(14)
@@ -58,13 +63,17 @@ fn resolve_lookback_days(lookback_or_start: Option<&Value>) -> i64 {
             }
         }
         _ => 14,
-    }
+    };
+    days.clamp(1, MAX_LOOKBACK_DAYS)
 }
 
 fn subtract_days(anchor_day: &str, days: i64) -> String {
+    let clamped = days.clamp(0, 36_500);
     NaiveDate::parse_from_str(anchor_day, "%Y-%m-%d")
-        .map(|d| (d - Duration::days(days)).format("%Y-%m-%d").to_string())
-        .unwrap_or_else(|_| anchor_day.to_string())
+        .ok()
+        .and_then(|d| Duration::try_days(clamped).and_then(|dur| d.checked_sub_signed(dur)))
+        .map(|d| d.format("%Y-%m-%d").to_string())
+        .unwrap_or_else(|| anchor_day.to_string())
 }
 
 pub fn get_accuracy_trend_all(

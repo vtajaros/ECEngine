@@ -11,7 +11,7 @@ gpui = "0.3"
 gpui_platform = { version = "0.3", features = ["wayland", "x11"] }
 gpui-component = "1.1"
 gpui-kit-assets = "1.1"
-rodio = { version = "0.23", default-features = false, features = ["playback", "mp3", "wav"] }
+rodio = { version = "0.23", default-features = false, features = ["playback", "mp3", "wav", "vorbis"] }
 rand = "0.8"
 anyhow = "1"
 serde.workspace = true

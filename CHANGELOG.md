@@ -2,6 +2,35 @@
 
 All notable changes to ECEngine are documented in this file.
 
+## [v1.0.2] - 2026-12-29
+
+### Added
+- **Full Anki `.apkg` Import & Export (Schema v19)**:
+  - Import legacy (`collection.anki2` / `anki21`) and modern Zstd + protobuf (`collection.anki21b`) `.apkg` decks with live preview modal, nested folder creation (`Parent::Child`), cloze rendering, image & audio media management, duplicate policies (`Skip` / `Update` / `Copy`), and optional SM-2 scheduling import (`anki_import_map`).
+  - Export ECEngine flashcards, formulas, and MCQs (with media and optional scheduling) to universal Anki 2.1 `.apkg` packages.
+- **Interactive WYSIWYG Math Editor & Virtual Keyboard**:
+  - Live structural math AST editor (`math_ast.rs` + `math_editor.rs`) supporting fractions, superscripts/subscripts, roots, integrals, logs, matrices, inline `\command` completion, and a Mathway-style split-grid virtual keyboard inside Add/Edit Decks.
+- **In-App Self-Updater with Fail-Closed SHA-256 Verification**:
+  - Live download progress modal with release-notes viewer, skip-version option, cancellation support, fail-closed `SHA256SUMS.txt` verification, architecture-aware asset selection, atomic binary replacement, and spaceless Windows release executables (`ECEngine-v1.0.2.exe`).
+- **Analytics & Gauntlet Upgrades**:
+  - Full-text Card Search and expanded EDA visualizations inside Analytics, plus card-type and classification filters.
+
+### Fixed
+- **Security & Crash Hardening**:
+  - Fixed UTF-8 char-boundary panics in matrix LaTeX parsing, bulk text/Quizlet import parsing, Anki cloze rendering, and date parsing (`stats.rs` / `dashboard.rs`).
+  - Hardened untrusted `.apkg` SQLite inspection with defensive pragmas, `sqlite_master` real-table verification, `LIMIT` caps, and operation progress limits; blocked path traversal on Anki export and skipped persisting unsupported `MediaKind::Other` files.
+  - Enforced HTTPS-only + strict redirect allowlisting in the self-updater and AI clients, fixed the self-updater error poller modal trap & cancel/retry race, and added panic logging to `crash.log`.
+  - Protected `DbWorker` against panics and dangling transactions, capped SM-2 & Anki interval overflow, and made `images::save_image` convert grayscale/16-bit images cleanly via atomic writes.
+- **Data Integrity & Study Accuracy**:
+  - Fixed `attempt_log::log_attempt` dropping fractional `response_ms` values to `NULL`.
+  - Fixed `deck_transfer` Overwrite mode leaving stale cards behind or colliding across decks.
+  - Fixed Analytics `ECT` subject filter matching `ELECS` / `EST` cards via `LIKE '%ECT%'`, Dashboard displaying `"--"` for Test Mode dates, Flashcards "Include MCQ" letter answers, ToS search subtopic counts, and PDF export dropping `.webp` images.
+  - Fixed Deck Editor card reorder (`↑`/`↓`) data loss and per-field WYSIWYG math focus routing, PrintView Light/Sepia formula contrast & flashcard images, Gauntlet `Countdown` navigation leak & pause-during-linger soft-lock, and untimed Survival Elo floor scaling.
+
+**Full Diff:** [v1.0.1...v1.0.2](https://github.com/vtajaros/ECEngine/compare/v1.0.1...v1.0.2)
+
+---
+
 ## [v1.0.1] - 2026-12-27
 
 ### Added

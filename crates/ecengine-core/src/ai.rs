@@ -141,6 +141,40 @@ impl BulkTosControl {
     }
 }
 
+/// Sanitizes occasional LLM formatting artifacts in AI explanations:
+/// - Converts stray literal `\n` sequences (e.g. `Key Formula:\n` or `...\n2. `) into real newlines
+///   while preserving real LaTeX commands starting with `\n` (`\nabla`, `\neq`, `\nu`, `\natural`, `\not`).
+/// - Restores accidentally JSON-unescaped formfeed (`\x0c` -> `\f`) before `rac{` (`\frac{`).
+pub fn sanitize_ai_explanation_text(raw: &str) -> String {
+    let fixed_ff = raw.replace("\x0crac", r"\frac");
+    let chars: Vec<char> = fixed_ff.chars().collect();
+    let n = chars.len();
+    let mut out = String::with_capacity(fixed_ff.len());
+    let mut i = 0;
+    while i < n {
+        // Consume escaped LaTeX line-breaks `\\` first so `\\n` is never misparsed as `\n`.
+        if chars[i] == '\\' && i + 1 < n && chars[i + 1] == '\\' {
+            out.push('\\');
+            out.push('\\');
+            i += 2;
+            continue;
+        }
+        if chars[i] == '\\' && i + 1 < n && chars[i + 1] == 'n' {
+            let next = chars.get(i + 2).copied();
+            // If followed by an ASCII letter (like `\nabla`, `\neq`, `\nu`, `\newline`), keep as LaTeX!
+            let is_latex_cmd = next.is_some_and(|c| c.is_ascii_alphabetic());
+            if !is_latex_cmd {
+                out.push('\n');
+                i += 2;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
 #[derive(Clone)]
 pub struct AiClient {
     http: reqwest::Client,
@@ -156,6 +190,9 @@ impl AiClient {
     pub fn new(config: ConfigStore) -> Self {
         let http = reqwest::Client::builder()
             .user_agent("ECEngine-Rust")
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(10))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         Self {
@@ -638,11 +675,11 @@ STRICT FORMATTING RULES:\n\
    - **Explanation:** Always start with this header.\n\
      - Direct Answer Justification: The first sentence MUST explicitly mention the correct answer's text and explain its specific role or why it is correct (e.g., \"Hans Christian Oersted is correct because his 1820 experiment was the first to prove...\"). Do NOT just say \"The answer is D\".\n\
      - Ban Generic Filler: Strictly prohibit sentences like \"This is essential for ECE students\" or \"Marking a significant milestone.\" If a sentence doesn't contain a technical fact, delete it.\n\
-     - Enumerated Lists: If the Explanation body lists multiple items (e.g. the five forces, steps, components), place EACH numbered item on its OWN LINE using the format \"1. item\\n2. item\\n3. item\". Do NOT write them inline as \"(1) item, (2) item, (3) item\".\n\
+     - Enumerated Lists: If the Explanation body lists multiple items (e.g. the five forces, steps, components), place EACH numbered item on its OWN LINE (1. item, then a real line break, then 2. item). Do NOT write them inline as \"(1) item, (2) item\" and NEVER emit literal backslash-n characters.\n\
    - **Key Formula:** Include this section ONLY if a mathematical calculation or specific formula is required. If conceptual, skip entirely. Do not write \"N/A\".\n\
    - **Memory Tip:** Always end with this header. Provide a Mnemonic or Mental Hook (e.g., \"Oersted = Observed magnetism first\"). If a specific mnemonic isn't possible, provide a \"Quick Fact\" instead of generic advice.\n\
 2. LATEX: Wrap ALL mathematical formulas, equations, variables (like $V_{{gs}}$, $I_d$, or $\\mu$), and units in standard LaTeX delimiters ($ ... $ or $$ ... $$). ALWAYS use curly braces {{}} for multi-character subscripts and superscripts (e.g. write $H_{{products}}$ or $H_{{\\text{{products}}}}$, $V_{{gs}}$, $r^{{3}}$, NEVER $H_products$ or $V_gs$).\n\
-3. SEPARATION: Use exactly two newlines (\\n\\n) between sections.\n\
+3. SEPARATION: Put one blank line between sections.\n\
 4. CONSTRAINTS: Max 150 words. Ensure exponents ($r^3$) and subscripts ($V_{{gs}}$, $H_{{products}}$) render properly by enclosing multi-character subscripts/superscripts in braces {{}}.\n\
 5. LATEX REFERENCE:\n\
    - JFET: $g_m = \\frac{{\\Delta I_d}}{{\\Delta V_{{gs}}}}$\n\
@@ -652,8 +689,13 @@ STRICT FORMATTING RULES:\n\
         );
 
         let system_prompt = "You are a professional ECE (Electronics and Communications Engineering) tutor helping Filipino students prepare for the PRC board exam. Be concise, accurate, and practical.";
-        self.complete_tutor(Some(system_prompt), &user_prompt, None, None, 20)
-            .await
+        let mut resp = self
+            .complete_tutor(Some(system_prompt), &user_prompt, None, None, 20)
+            .await;
+        if let Some(ref mut t) = resp.text {
+            *t = sanitize_ai_explanation_text(t);
+        }
+        resp
     }
 
     pub async fn explain_flashcard(&self, payload: &ExplainFlashcardPayload) -> AiTextResponse {
@@ -671,8 +713,13 @@ STRICT FORMATTING RULES:\n\
             payload.term, payload.definition
         );
 
-        self.complete_tutor(None, &user_prompt, Some(800), Some(0.4), 25)
-            .await
+        let mut resp = self
+            .complete_tutor(None, &user_prompt, Some(800), Some(0.4), 25)
+            .await;
+        if let Some(ref mut t) = resp.text {
+            *t = sanitize_ai_explanation_text(t);
+        }
+        resp
     }
 
     pub async fn summarize_deck(&self, payload: &SummarizeDeckPayload) -> AiTextResponse {

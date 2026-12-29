@@ -9,7 +9,7 @@
 //! - Flashcard Bold Side (`Term`, `Definition`, `None`)
 //! - Inline Answer Highlighting, Solutions & Notes, and optional 4-column Answer Key page.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use rusqlite::Connection;
@@ -207,10 +207,36 @@ impl World for DocWorld {
     fn file(&self, id: FileId) -> FileResult<Bytes> {
         let rel = id.vpath().get_without_slash();
         if let Some(ref dir) = self.images_dir {
-            let candidate = dir.join(rel);
+            let rel_path = Path::new(rel);
+            if rel_path
+                .components()
+                .any(|c| !matches!(c, std::path::Component::Normal(_)))
+            {
+                return Err(FileError::AccessDenied);
+            }
+            let candidate = dir.join(rel_path);
             if candidate.is_file() {
-                if let Ok(bytes) = std::fs::read(&candidate) {
-                    return Ok(Bytes::new(bytes));
+                if let (Ok(canon_dir), Ok(canon_file)) =
+                    (std::fs::canonicalize(dir), std::fs::canonicalize(&candidate))
+                {
+                    if !canon_file.starts_with(&canon_dir) {
+                        return Err(FileError::AccessDenied);
+                    }
+                    if let Ok(bytes) = std::fs::read(&canon_file) {
+                        let is_webp = canon_file
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .is_some_and(|e| e.eq_ignore_ascii_case("webp"));
+                        if is_webp {
+                            if let Ok(img) = image::load_from_memory(&bytes) {
+                                let mut png_buf = std::io::Cursor::new(Vec::new());
+                                if img.write_to(&mut png_buf, image::ImageFormat::Png).is_ok() {
+                                    return Ok(Bytes::new(png_buf.into_inner()));
+                                }
+                            }
+                        }
+                        return Ok(Bytes::new(bytes));
+                    }
                 }
             }
         }
@@ -238,11 +264,25 @@ fn pdf_image_markup(images_dir: Option<&PathBuf>, filename: Option<&str>, max_w:
         return String::new();
     };
     let clean = fname.trim().trim_start_matches('/');
-    if clean.is_empty() || clean.contains("..") {
+    if clean.is_empty() || clean.contains('\0') || clean.contains("..") || clean.contains('\\') {
         return String::new();
     }
-    let full = dir.join(clean);
+    let rel = Path::new(clean);
+    if rel
+        .components()
+        .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return String::new();
+    }
+    let full = dir.join(rel);
     if !full.is_file() {
+        return String::new();
+    }
+    let (Ok(canon_dir), Ok(canon_file)) = (std::fs::canonicalize(dir), std::fs::canonicalize(&full))
+    else {
+        return String::new();
+    };
+    if !canon_file.starts_with(&canon_dir) {
         return String::new();
     }
     let ext = full
@@ -250,8 +290,8 @@ fn pdf_image_markup(images_dir: Option<&PathBuf>, filename: Option<&str>, max_w:
         .and_then(|e| e.to_str())
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
-    // Typst natively supports png, jpg/jpeg, gif, svg
-    if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "svg") {
+    // Native Typst formats + `.webp` (transcoded to PNG in DocWorld::file)
+    if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp") {
         return String::new();
     }
     let escaped = clean.replace('\\', "/").replace('"', "\\\"");

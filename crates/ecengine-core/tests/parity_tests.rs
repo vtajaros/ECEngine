@@ -1130,3 +1130,168 @@ fn v1_release_integrity_overwrite_fk_clear_all_and_elo_trajectory() {
     assert_eq!(flagged_left, 0);
     assert_eq!(daily_left, 0);
 }
+
+#[test]
+fn v102_regression_attempt_log_ect_filter_overwrite_webp_pdf_and_elo() {
+    use ecengine_core::analytics::{get_cards_by_tos_topic, GetCardsByTosTopicInput};
+    use ecengine_core::config::{ConfigStore, SettingsPatch};
+    use ecengine_core::db::{log_attempt, open_in_memory, AttemptInput};
+    use ecengine_core::deck_transfer::{
+        import_decks, DeckPayload, Resolution, TransferCardRow, TransferTopicRow,
+    };
+    use ecengine_core::gauntlet_engine::{
+        rank_for_elo, score_gauntlet_answer, survival_difficulty_multiplier, GauntletOutcome,
+    };
+    use ecengine_core::images::save_image;
+    use ecengine_core::pdf_export::{export_deck_to_a4_pdf, PdfExportOptions};
+    use std::collections::HashMap;
+
+    let mut conn = open_in_memory().unwrap();
+    conn.execute(
+        "INSERT INTO topics (id, name, subject, folder_name) VALUES
+          ('t-elecs', 'Diodes', 'Electronics Engineering', 'Uncategorized'),
+          ('t-est', 'Modulation', 'Electronics Systems & Technologies', 'Uncategorized'),
+          ('t-ect', 'Technician Basics', 'ECT', 'Uncategorized')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO cards (id, topic_id, type, data) VALUES
+          ('c-elecs', 't-elecs', 'flashcard', '{\"front\":\"Diode\",\"back\":\"PN\"}'),
+          ('c-est', 't-est', 'flashcard', '{\"front\":\"AM\",\"back\":\"Carrier\"}'),
+          ('c-ect', 't-ect', 'flashcard', '{\"front\":\"Soldering\",\"back\":\"Tin-lead\"}')",
+        [],
+    )
+    .unwrap();
+
+    // 1. Fractional response_ms (as passed by flashcards/looksfam) must be rounded, NOT dropped to NULL
+    log_attempt(
+        &conn,
+        &AttemptInput {
+            card_id: "c-ect",
+            mode: "flashcard",
+            correct: true,
+            quality: Some(3),
+            response_ms: Some(1523.4829),
+            answered_at: None,
+        },
+    )
+    .unwrap();
+    let recorded_ms: Option<i64> = conn
+        .query_row(
+            "SELECT response_ms FROM attempt_log WHERE card_id = 'c-ect'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(recorded_ms, Some(1523));
+
+    // 2. Analytics subject="ECT" must NOT match "Electronics Engineering" or "Electronics Systems & Technologies"
+    let ect_res = get_cards_by_tos_topic(
+        &conn,
+        &GetCardsByTosTopicInput {
+            subject: Some("ECT".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(ect_res.total, 1);
+    assert_eq!(ect_res.cards[0].id, "c-ect");
+
+    // 3. deck_transfer Overwrite must delete stale cards in the target deck
+    let overwrite_payload = DeckPayload {
+        version: 2,
+        topics: vec![TransferTopicRow {
+            id: "t-ect-new-id".into(),
+            name: "Technician Basics".into(),
+            subject: "ECT".into(),
+            created_at: None,
+            description: None,
+            folder_name: Some("Uncategorized".into()),
+            tags: None,
+            folder_id: None,
+            parent_id: None,
+            order_index: Some(0),
+            is_favorite: None,
+            default_tos_topic_id: None,
+        }],
+        cards: vec![TransferCardRow {
+            id: "c-ect-replacement".into(),
+            topic_id: "t-ect-new-id".into(),
+            card_type: "flashcard".into(),
+            data: r#"{"front":"Updated","back":"Card"}"#.into(),
+            difficulty: Some("medium".into()),
+            tags: Some("[]".into()),
+            is_custom: None,
+            created_at: None,
+            order_index: Some(0),
+            tos_topic_id: None,
+        }],
+    };
+    let mut res_map = HashMap::new();
+    res_map.insert("t-ect-new-id".to_string(), Resolution::Overwrite);
+    let (_, sum) = import_decks(&mut conn, &overwrite_payload, None, Some(&res_map)).unwrap();
+    assert_eq!(sum.overwritten, 1);
+    let count_after: i64 = conn
+        .query_row("SELECT COUNT(*) FROM cards WHERE topic_id = 't-ect'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count_after, 1);
+
+    // 4. SettingsPatch skippedUpdateVersion: null deserializes to Some(None) and clears field
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg_store = ConfigStore::new(tmp.path().to_path_buf());
+    cfg_store
+        .update_settings(&SettingsPatch {
+            skipped_update_version: Some(Some("1.0.2".into())),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        cfg_store.get_config().skipped_update_version.as_deref(),
+        Some("1.0.2")
+    );
+    let clear_patch: SettingsPatch =
+        serde_json::from_str(r#"{"skippedUpdateVersion": null}"#).unwrap();
+    assert_eq!(clear_patch.skipped_update_version, Some(None));
+    cfg_store.update_settings(&clear_patch).unwrap();
+    assert_eq!(cfg_store.get_config().skipped_update_version, None);
+
+    // 5. Grayscale PNG -> WebP save_image + PDF export with `.webp` image
+    let gray_png = tmp.path().join("schematic.png");
+    let gray_img = image::GrayImage::from_pixel(16, 16, image::Luma([128u8]));
+    gray_img.save(&gray_png).unwrap();
+    let imgs_dir = tmp.path().join("imgs");
+    let saved_webp = save_image(&gray_png, &imgs_dir, None).unwrap();
+    assert!(saved_webp.ends_with(".webp"));
+    assert!(imgs_dir.join(&saved_webp).is_file());
+
+    let mcq_json = serde_json::json!({
+        "question": "Identify the grayscale schematic.",
+        "choices": ["A", "B", "C", "D"],
+        "answer": 0,
+        "imagePath": saved_webp
+    })
+    .to_string();
+    conn.execute(
+        "INSERT INTO cards (id, topic_id, type, data) VALUES ('c-webp', 't-ect', 'mcq', ?)",
+        [mcq_json],
+    )
+    .unwrap();
+    let pdf = export_deck_to_a4_pdf(
+        &conn,
+        "t-ect",
+        &PdfExportOptions {
+            images_dir: Some(imgs_dir),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(pdf.starts_with(b"%PDF"));
+
+    // 6. Untimed Survival Elo floor scaled properly & NaN Elo returns INSULATOR
+    assert_eq!(rank_for_elo(f64::NAN).name, "INSULATOR");
+    let (_, elo_mult) = survival_difficulty_multiplier(0, 3);
+    let win = score_gauntlet_answer(GauntletOutcome::Correct, 5000, 6000, 0, 1, 2200.0, 50, 1.0, elo_mult);
+    let loss = score_gauntlet_answer(GauntletOutcome::Wrong, 5000, 6000, 0, 0, 2200.0, 50, 1.0, elo_mult);
+    assert!(win.elo_delta + loss.elo_delta < 0.0, "50% guessing at 2200 Elo in untimed mode must not farm Elo");
+}

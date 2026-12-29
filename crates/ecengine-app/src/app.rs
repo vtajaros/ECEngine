@@ -2,17 +2,21 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use ecengine_core::config::AppConfig;
+use ecengine_core::config::{AppConfig, SettingsPatch};
 use ecengine_core::decks::{
     get_bookmark_counts_by_topic, get_folders, get_formula_mastery, get_topics_with_card_counts,
     get_tos_subtopic_deck_stats, FolderRow,
 };
 use ecengine_core::ui_state::UiState;
+use ecengine_core::updater::{
+    download_and_install_update, format_bytes, open_folder_containing, parse_release_note_lines,
+    select_platform_asset, ReleaseNoteLine, UpdateCheckResult, UpdateHandle, UpdateStage,
+};
 use gpui::{
-    div, img, prelude::FluentBuilder, px, rgba, size, AppContext, Bounds, Context, Entity,
-    FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ObjectFit,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage,
-    Subscription, Window, WindowHandle, WindowKind,
+    div, img, prelude::FluentBuilder, px, relative, rgba, size, AppContext, Bounds, Context,
+    Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, ObjectFit, ParentElement, Render, SharedString, StatefulInteractiveElement,
+    Styled, StyledImage, Subscription, Window, WindowHandle, WindowKind,
 };
 use gpui_component::input::InputState;
 use gpui_component::scroll::ScrollableElement;
@@ -23,7 +27,8 @@ use crate::audio::{MusicRegion, SoundPlayer};
 use crate::focus_drawer::{FocusDockView, FocusDrawerState, FocusDrawerView};
 use crate::components::{
     ambient_glow_layer, app_window_options, handle_window_shortcuts, icon, icon_button, lab_button,
-    render_app_titlebar, should_show_titlebar, BackdropView, BtnVariant,
+    render_app_titlebar, rich_text_block, should_show_titlebar, BackdropView, BtnVariant,
+    IsolatedScrollExt,
 };
 use crate::models::DeckItem;
 use crate::screens::analytics::AnalyticsState;
@@ -134,6 +139,12 @@ pub struct EcEngineApp {
     pub toast_seq: u64,
     pub hovered_nav: Option<NavTab>,
     pub backdrop_view: Entity<BackdropView>,
+    pub update_modal_info: Option<UpdateCheckResult>,
+    pub update_modal_open: bool,
+    pub update_handle: Option<UpdateHandle>,
+    pub update_stage: UpdateStage,
+    pub update_seq: u64,
+    pub anki_modal: crate::anki_ui::AnkiModalState,
 }
 
 impl Focusable for EcEngineApp {
@@ -238,6 +249,12 @@ impl EcEngineApp {
             toast_seq: 0,
             hovered_nav: None,
             backdrop_view,
+            update_modal_info: None,
+            update_modal_open: false,
+            update_handle: None,
+            update_stage: UpdateStage::Idle,
+            update_seq: 0,
+            anki_modal: crate::anki_ui::AnkiModalState::default(),
         };
         crate::theme::apply_font_preset(cx, app.ui_state.use_electron_fonts);
         window.focus(&app.focus_handle, cx);
@@ -270,24 +287,37 @@ impl EcEngineApp {
             cx.spawn(async move |entity, cx| {
                 let res = rt
                     .spawn(async move {
-                        ecengine_core::updater::check_for_update(&current, false).await
+                        ecengine_core::updater::check_for_update(&current, true).await
                     })
                     .await;
                 let _ = entity.update(cx, |app, cx| {
                     if let Ok(info) = res {
                         if info.error.is_none() {
-                            let ver = info.latest_version.unwrap_or_else(|| "latest".into());
-                            app.settings.update_release_url = info.release_url;
+                            let ver = info
+                                .latest_version
+                                .clone()
+                                .unwrap_or_else(|| "latest".into());
+                            app.settings.update_release_url = if info.update_available {
+                                info.release_url.clone()
+                            } else {
+                                None
+                            };
                             if info.update_available {
                                 app.settings.update_status =
                                     Some(format!("Update available: v{ver}"));
-                                app.set_toast(
-                                    format!("Update available: v{ver} (see Settings → Updates)"),
-                                    false,
-                                    cx,
-                                );
+                                let skipped = app
+                                    .config
+                                    .skipped_update_version
+                                    .as_deref()
+                                    .is_some_and(|s| s == ver);
+                                app.update_modal_info = Some(info);
+                                if !skipped {
+                                    app.update_stage = UpdateStage::Idle;
+                                    app.update_modal_open = true;
+                                }
                             } else {
                                 app.settings.update_status = Some(format!("Up to date (v{ver})"));
+                                app.update_modal_info = None;
                             }
                             cx.notify();
                         }
@@ -342,10 +372,54 @@ impl EcEngineApp {
                 "tos" => app.perform_switch_nav(NavTab::Tos, cx),
                 "checklist" => app.perform_switch_nav(NavTab::Checklist, cx),
                 "editor" => app.perform_switch_nav(NavTab::Editor, cx),
+                "editor-math" => {
+                    app.perform_switch_nav(NavTab::Editor, cx);
+                    if let Some(d) = app
+                        .decks
+                        .iter()
+                        .find(|d| d.types.iter().any(|t| t == "formula"))
+                        .or_else(|| app.decks.first())
+                        .cloned()
+                    {
+                        app.editor_load_deck(&d.id, window, cx);
+                        app.editor.math_keypad_open = true;
+                        app.editor.math_show_latex = true;
+                    }
+                }
+                "focus-timer" => {
+                    app.focus.open = true;
+                }
+                "anki-import" => {
+                    app.perform_switch_nav(NavTab::Flashcards, cx);
+                    if let Ok(apkg) = std::env::var("ECENGINE_DEMO_APKG") {
+                        let p = PathBuf::from(apkg);
+                        if p.is_file() {
+                            if let Ok(preview) = app
+                                .services
+                                .db
+                                .call_blocking({
+                                    let p = p.clone();
+                                    move |conn| ecengine_core::import::anki::inspect_apkg_preview(&p, conn)
+                                })
+                            {
+                                app.anki_modal.open = true;
+                                app.anki_modal.source_path = Some(p);
+                                app.anki_modal.selected_subject = "EST".into();
+                                app.anki_modal.preview = Some(preview);
+                            }
+                        }
+                    }
+                }
                 "settings" => app.perform_switch_nav(NavTab::Settings, cx),
                 "printview" => {
                     app.perform_switch_nav(NavTab::LooksFam, cx);
-                    if let Some(d) = app.decks.first().cloned() {
+                    if let Some(d) = app
+                        .decks
+                        .iter()
+                        .find(|d| d.name.eq_ignore_ascii_case("AM and FM Modulation"))
+                        .or_else(|| app.decks.first())
+                        .cloned()
+                    {
                         app.export_deck_pdf(&d.id, &d.name, cx);
                     }
                 }
@@ -482,6 +556,7 @@ impl EcEngineApp {
 
     fn abort_active_session(&mut self) {
         self.services.tts.kill_all();
+        self.sound.stop_media();
         if self.nav == NavTab::Editor {
             self.editor.pending_reset_new = true;
         }
@@ -493,8 +568,13 @@ impl EcEngineApp {
 
     fn perform_switch_nav(&mut self, tab: NavTab, cx: &mut Context<Self>) {
         self.services.tts.kill_all();
+        self.sound.stop_media();
         if self.nav == NavTab::Gauntlet && tab != NavTab::Gauntlet {
-            self.sound.music_stop();
+            if self.gauntlet_is_active_run() {
+                self.gauntlet_abort_run();
+            } else {
+                self.sound.music_stop();
+            }
         }
         if self.nav == NavTab::Editor && tab != NavTab::Editor && self.editor.edit_deck_id.is_some()
         {
@@ -601,6 +681,7 @@ impl EcEngineApp {
             &self.flashcards.search_input,
             &self.analytics.tos_search_input,
             &self.analytics.inspector_search_input,
+            &self.analytics.card_search_input,
             &self.tos.search_input,
             &self.editor.title_input,
             &self.editor.desc_input,
@@ -639,6 +720,7 @@ impl EcEngineApp {
         multi_inputs
             .iter()
             .any(|inp| inp.read(cx).focus_handle(cx).is_focused(window))
+            || self.editor.is_any_math_focused(window)
     }
 
     fn handle_key_down(
@@ -713,15 +795,6 @@ impl EcEngineApp {
         }
 
         if key == "escape" {
-            if self.focus.open {
-                self.focus_close_drawer(cx);
-                return;
-            }
-            if self.open_context_menu.is_some() {
-                self.open_context_menu = None;
-                cx.notify();
-                return;
-            }
             if self.lightbox_image.is_some() {
                 self.lightbox_image = None;
                 cx.notify();
@@ -729,6 +802,29 @@ impl EcEngineApp {
             }
             if self.pending_nav.is_some() {
                 self.pending_nav = None;
+                cx.notify();
+                return;
+            }
+            if self.anki_modal.open {
+                if !self.anki_modal.importing {
+                    self.anki_modal.reset();
+                    cx.notify();
+                }
+                return;
+            }
+            if self.update_modal_open {
+                if !self.is_update_busy() {
+                    self.update_modal_open = false;
+                    cx.notify();
+                }
+                return;
+            }
+            if self.focus.open {
+                self.focus_close_drawer(cx);
+                return;
+            }
+            if self.open_context_menu.is_some() {
+                self.open_context_menu = None;
                 cx.notify();
                 return;
             }
@@ -780,7 +876,13 @@ impl EcEngineApp {
             }
         }
 
-        if self.pending_nav.is_some() {
+        // Block study hotkeys whenever any top-level modal or overlay is active
+        if self.pending_nav.is_some()
+            || self.update_modal_open
+            || self.anki_modal.open
+            || self.lightbox_image.is_some()
+            || self.focus.open
+        {
             return;
         }
 
@@ -1218,6 +1320,7 @@ impl EcEngineApp {
                 .id("leave-confirm-backdrop")
                 .absolute()
                 .inset_0()
+                .occlude()
                 .bg(rgba(0x000000_CC))
                 .flex()
                 .items_center()
@@ -1264,17 +1367,19 @@ impl EcEngineApp {
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(20.0))
-                                        .font_family(FONT_MONO)
+                                        .text_size(px(17.5))
+                                        .font_family(font_display())
                                         .font_weight(FontWeight::BOLD)
                                         .text_color(c(TEXT_PRIMARY))
+                                        .text_center()
                                         .child(modal_title),
                                 )
                                 .child(
                                     div()
                                         .w_full()
-                                        .text_sm()
-                                        .text_color(c(TEXT_MUTED))
+                                        .font_family(font_ui())
+                                        .text_size(px(14.5))
+                                        .text_color(c(TEXT_SECONDARY))
                                         .text_center()
                                         .child(session_label),
                                 )
@@ -1296,8 +1401,8 @@ impl EcEngineApp {
                                                 .flex()
                                                 .items_center()
                                                 .justify_center()
-                                                .text_sm()
-                                                .font_family(FONT_MONO)
+                                                .font_family(font_ui())
+                                                .text_size(px(14.5))
                                                 .font_weight(FontWeight::BOLD)
                                                 .text_color(c(0xFFFFFF_FF))
                                                 .cursor_pointer()
@@ -1334,6 +1439,7 @@ impl EcEngineApp {
                 .id("image-lightbox-backdrop")
                 .absolute()
                 .inset_0()
+                .occlude()
                 .bg(rgba(0x000000_CC))
                 .flex()
                 .items_center()
@@ -1396,6 +1502,726 @@ impl EcEngineApp {
                                 .justify_center()
                                 .child(crate::components::lightbox_image_view(path, 940.0)),
                         ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    pub fn is_update_busy(&self) -> bool {
+        matches!(
+            self.update_stage,
+            UpdateStage::Downloading { .. }
+                | UpdateStage::Verifying
+                | UpdateStage::Installing
+                | UpdateStage::Restarting
+        )
+    }
+
+    pub fn open_update_modal(&mut self, info: UpdateCheckResult, cx: &mut Context<Self>) {
+        self.update_modal_info = Some(info);
+        if !self.is_update_busy() {
+            self.update_stage = UpdateStage::Idle;
+        }
+        self.update_modal_open = true;
+        cx.notify();
+    }
+
+    pub fn start_self_update(&mut self, cx: &mut Context<Self>) {
+        if self.is_update_busy() {
+            return;
+        }
+        let Some(info) = self.update_modal_info.clone() else {
+            return;
+        };
+        self.update_seq = self.update_seq.wrapping_add(1);
+        let seq = self.update_seq;
+        let handle = UpdateHandle::new();
+        self.update_handle = Some(handle.clone());
+        self.update_stage = UpdateStage::Downloading {
+            asset_name: info
+                .latest_version
+                .as_deref()
+                .and_then(|v| select_platform_asset(&info.assets, v))
+                .map(|a| a.name.clone())
+                .unwrap_or_else(|| "release asset".into()),
+            downloaded: 0,
+            total: None,
+        };
+        cx.notify();
+
+        let rt = self.rt.clone();
+        let poll_handle = handle.clone();
+        // Progress poller updates the modal smoothly while download/verify/install runs
+        cx.spawn(async move |entity, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(100))
+                    .await;
+                let st = poll_handle.stage();
+                let done = matches!(
+                    st,
+                    UpdateStage::DownloadedToFolder { .. }
+                        | UpdateStage::Cancelled
+                        | UpdateStage::Failed(_)
+                        | UpdateStage::Restarting
+                );
+                let keep_polling = entity
+                    .update(cx, |app, cx| {
+                        if app.update_seq != seq {
+                            return false;
+                        }
+                        app.update_stage = st.clone();
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_polling || done {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        cx.spawn(async move |entity, cx| {
+            let task_handle = handle.clone();
+            let res = rt
+                .spawn(async move { download_and_install_update(info, task_handle).await })
+                .await;
+            let _ = entity.update(cx, |app, cx| {
+                if app.update_seq != seq {
+                    return;
+                }
+                app.update_handle = None;
+                match res {
+                    Ok(Ok(true)) => {
+                        handle.set_stage(UpdateStage::Restarting);
+                        app.update_stage = UpdateStage::Restarting;
+                        cx.notify();
+                        cx.quit();
+                    }
+                    Ok(Ok(false)) => {
+                        app.update_stage = handle.stage();
+                        cx.notify();
+                    }
+                    Ok(Err(err)) => {
+                        if matches!(handle.stage(), UpdateStage::Cancelled) {
+                            handle.set_stage(UpdateStage::Cancelled);
+                            app.update_stage = UpdateStage::Cancelled;
+                        } else {
+                            let failed = UpdateStage::Failed(err);
+                            handle.set_stage(failed.clone());
+                            app.update_stage = failed;
+                        }
+                        cx.notify();
+                    }
+                    Err(e) => {
+                        let failed = UpdateStage::Failed(format!("Update task failed: {e}"));
+                        handle.set_stage(failed.clone());
+                        app.update_stage = failed;
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn render_update_modal(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        if !self.update_modal_open {
+            return None;
+        }
+        let info = self.update_modal_info.as_ref()?;
+        let latest_ver = info
+            .latest_version
+            .clone()
+            .unwrap_or_else(|| "latest".into());
+        let current_ver = info.current_version.clone();
+        let release_url = info.release_url.clone();
+        let asset = select_platform_asset(&info.assets, &latest_ver).cloned();
+        let busy = self.is_update_busy();
+
+        // Parse cleaned release notes into structured Markdown blocks
+        let notes_lines = info
+            .release_notes
+            .as_deref()
+            .map(parse_release_note_lines)
+            .unwrap_or_default();
+
+        let mut notes_body = div().w_full().flex().flex_col().gap(px(8.0));
+        if notes_lines.is_empty() {
+            notes_body = notes_body.child(
+                div()
+                    .text_sm()
+                    .text_color(c(TEXT_MUTED))
+                    .child("Release notes were not included for this version. You can view full details on GitHub Releases."),
+            );
+        } else {
+            for line in notes_lines {
+                match line {
+                    ReleaseNoteLine::Heading(h) => {
+                        notes_body = notes_body.child(
+                            div()
+                                .pt(px(4.0))
+                                .text_xs()
+                                .font_family(FONT_MONO)
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(c(ACCENT))
+                                .child(h.to_uppercase()),
+                        );
+                    }
+                    ReleaseNoteLine::Bullet(b) => {
+                        notes_body = notes_body.child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_start()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .mt(px(7.0))
+                                        .size(px(5.0))
+                                        .rounded_full()
+                                        .bg(c(ACCENT))
+                                        .flex_shrink_0(),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(rich_text_block(&b, 13.0, c(TEXT_SECONDARY))),
+                                ),
+                        );
+                    }
+                    ReleaseNoteLine::Text(t) => {
+                        notes_body =
+                            notes_body.child(rich_text_block(&t, 13.0, c(TEXT_SECONDARY)));
+                    }
+                }
+            }
+        }
+
+        // Live progress / status panel shown when update starts, completes to folder, or fails
+        let status_panel: Option<gpui::AnyElement> = match &self.update_stage {
+            UpdateStage::Idle | UpdateStage::Cancelled => None,
+            UpdateStage::Downloading {
+                asset_name,
+                downloaded,
+                total,
+            } => {
+                let pct = total
+                    .filter(|&t| t > 0)
+                    .map(|t| ((*downloaded as f64 / t as f64) * 100.0).clamp(0.0, 100.0))
+                    .unwrap_or(0.0);
+                let progress_label = match total.filter(|&t| t > 0) {
+                    Some(t) => format!(
+                        "{} / {} ({pct:.0}%)",
+                        format_bytes(*downloaded),
+                        format_bytes(t)
+                    ),
+                    None => format!("{} downloaded", format_bytes(*downloaded)),
+                };
+                Some(
+                    div()
+                        .w_full()
+                        .p(px(12.0))
+                        .rounded(px(9.0))
+                        .bg(c(BG_SURFACE_ALT))
+                        .border_1()
+                        .border_color(c(BORDER_ACCENT))
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .font_family(FONT_MONO)
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(c(TEXT_PRIMARY))
+                                        .truncate()
+                                        .child(format!("Downloading {asset_name}...")),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_family(FONT_MONO)
+                                        .text_color(c(ACCENT))
+                                        .flex_shrink_0()
+                                        .child(progress_label),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(7.0))
+                                .rounded_full()
+                                .bg(c(BG_BUTTON_DARK))
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(relative((pct as f32 / 100.0).max(0.02)))
+                                        .rounded_full()
+                                        .bg(c(ACCENT))
+                                        .shadow(accent_glow_shadow()),
+                                ),
+                        )
+                        .into_any_element(),
+                )
+            }
+            UpdateStage::Verifying | UpdateStage::Installing | UpdateStage::Restarting => {
+                let msg = match self.update_stage {
+                    UpdateStage::Verifying => "Verifying SHA-256 checksum...",
+                    UpdateStage::Installing => "Installing update atomically...",
+                    UpdateStage::Restarting => "Launching updated ECEngine...",
+                    _ => "",
+                };
+                Some(
+                    div()
+                        .w_full()
+                        .p(px(12.0))
+                        .rounded(px(9.0))
+                        .bg(c(BG_SURFACE_ALT))
+                        .border_1()
+                        .border_color(c(BORDER_ACCENT))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(icon("shield", 15.0, c(ACCENT)))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_family(FONT_MONO)
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(c(ACCENT))
+                                .child(msg),
+                        )
+                        .into_any_element(),
+                )
+            }
+            UpdateStage::DownloadedToFolder { path, message } => {
+                let folder_path = path.clone();
+                Some(
+                    div()
+                        .w_full()
+                        .p(px(12.0))
+                        .rounded(px(9.0))
+                        .bg(c(ACCENT_TINT))
+                        .border_1()
+                        .border_color(c(BORDER_ACCENT))
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_family(FONT_MONO)
+                                .text_color(c(TEXT_PRIMARY))
+                                .child(message.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(lab_button(
+                                    "upd-open-folder",
+                                    "Open Folder",
+                                    Some("folder"),
+                                    BtnVariant::Primary,
+                                    cx.listener(move |_this, _, _, _cx| {
+                                        open_folder_containing(&folder_path);
+                                    }),
+                                ))
+                                .child(lab_button(
+                                    "upd-done-close",
+                                    "Close",
+                                    Some("x"),
+                                    BtnVariant::Secondary,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.update_modal_open = false;
+                                        this.update_stage = UpdateStage::Idle;
+                                        cx.notify();
+                                    }),
+                                )),
+                        )
+                        .into_any_element(),
+                )
+            }
+            UpdateStage::Failed(err) => {
+                let gh_url = release_url.clone();
+                Some(
+                    div()
+                        .w_full()
+                        .p(px(12.0))
+                        .rounded(px(9.0))
+                        .bg(c(DANGER_TINT))
+                        .border_1()
+                        .border_color(c(DANGER_BORDER))
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_family(FONT_MONO)
+                                .text_color(c(DANGER))
+                                .child(err.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(lab_button(
+                                    "upd-retry",
+                                    "Retry Update",
+                                    Some("refresh"),
+                                    BtnVariant::Primary,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.start_self_update(cx);
+                                    }),
+                                ))
+                                .when_some(gh_url, |this, url| {
+                                    this.child(lab_button(
+                                        "upd-err-github",
+                                        "Open GitHub Release",
+                                        Some("external-link"),
+                                        BtnVariant::Secondary,
+                                        cx.listener(move |_this, _, _, cx| {
+                                            cx.open_url(&url);
+                                        }),
+                                    ))
+                                }),
+                        )
+                        .into_any_element(),
+                )
+            }
+        };
+
+        let ver_for_skip = latest_ver.clone();
+        let footer: gpui::AnyElement = if busy {
+            let can_cancel = matches!(self.update_stage, UpdateStage::Downloading { .. });
+            div()
+                .w_full()
+                .px(px(20.0))
+                .py(px(14.0))
+                .border_t_1()
+                .border_color(c(BORDER_SUBTLE))
+                .bg(c(BG_SURFACE_ALT))
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_family(FONT_MONO)
+                        .text_color(c(TEXT_MUTED))
+                        .child("Please keep ECEngine open until installation completes."),
+                )
+                .when(can_cancel, |this| {
+                    this.child(lab_button(
+                        "upd-cancel-btn",
+                        "Cancel",
+                        Some("x"),
+                        BtnVariant::Secondary,
+                        cx.listener(|this, _, _, cx| {
+                            if let Some(ref h) = this.update_handle {
+                                h.cancel();
+                            }
+                            this.update_stage = UpdateStage::Cancelled;
+                            cx.notify();
+                        }),
+                    ))
+                })
+                .into_any_element()
+        } else {
+            let has_asset = asset.is_some();
+            let gh_fallback = release_url.clone();
+            div()
+                .w_full()
+                .px(px(20.0))
+                .py(px(14.0))
+                .border_t_1()
+                .border_color(c(BORDER_SUBTLE))
+                .bg(c(BG_SURFACE_ALT))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .child(lab_button(
+                    "upd-skip-ver",
+                    format!("Skip v{latest_ver}"),
+                    None,
+                    BtnVariant::Ghost,
+                    cx.listener(move |this, _, _, cx| {
+                        let patch = SettingsPatch {
+                            skipped_update_version: Some(Some(ver_for_skip.clone())),
+                            ..Default::default()
+                        };
+                        if this.services.config.update_settings(&patch).is_ok() {
+                            this.config = this.services.config.get_config();
+                        }
+                        this.update_modal_open = false;
+                        this.update_stage = UpdateStage::Idle;
+                        this.set_toast(
+                            format!("Skipped v{ver_for_skip} (re-check anytime in Settings)"),
+                            false,
+                            cx,
+                        );
+                    }),
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(lab_button(
+                            "upd-remind-later",
+                            "Remind Later",
+                            None,
+                            BtnVariant::Secondary,
+                            cx.listener(|this, _, _, cx| {
+                                this.update_modal_open = false;
+                                this.update_stage = UpdateStage::Idle;
+                                cx.notify();
+                            }),
+                        ))
+                        .child(if has_asset {
+                            lab_button(
+                                "upd-install-now",
+                                "Update Now",
+                                Some("download"),
+                                BtnVariant::SolidAccent,
+                                cx.listener(|this, _, _, cx| {
+                                    this.start_self_update(cx);
+                                }),
+                            )
+                            .into_any_element()
+                        } else if let Some(url) = gh_fallback {
+                            lab_button(
+                                "upd-open-gh",
+                                "Open Release Page",
+                                Some("external-link"),
+                                BtnVariant::SolidAccent,
+                                cx.listener(move |_this, _, _, cx| {
+                                    cx.open_url(&url);
+                                }),
+                            )
+                            .into_any_element()
+                        } else {
+                            div().into_any_element()
+                        }),
+                )
+                .into_any_element()
+        };
+
+        let asset_meta = asset
+            .as_ref()
+            .map(|a| {
+                if a.size > 0 {
+                    format!("{} · {}", a.name, format_bytes(a.size))
+                } else {
+                    a.name.clone()
+                }
+            });
+
+        Some(
+            div()
+                .id("update-modal-backdrop")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .bg(rgba(0x000000_CC))
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(px(24.0))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if !this.is_update_busy() {
+                        this.update_modal_open = false;
+                        cx.notify();
+                    }
+                }))
+                .child(
+                    div()
+                        .id("update-modal-dialog")
+                        .w_full()
+                        .max_w(px(580.0))
+                        .rounded(px(14.0))
+                        .bg(c(BG_SURFACE))
+                        .border_1()
+                        .border_color(c(BORDER_ACCENT))
+                        .shadow(card_shadows())
+                        .flex()
+                        .flex_col()
+                        .overflow_hidden()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        // Header
+                        .child(
+                            div()
+                                .w_full()
+                                .px(px(20.0))
+                                .py(px(16.0))
+                                .border_b_1()
+                                .border_color(c(BORDER_SUBTLE))
+                                .bg(c(BG_SURFACE_ALT))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(12.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(12.0))
+                                        .child(
+                                            div()
+                                                .size(px(38.0))
+                                                .rounded(px(10.0))
+                                                .bg(c(ACCENT_TINT))
+                                                .border_1()
+                                                .border_color(c(BORDER_ACCENT))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .flex_shrink_0()
+                                                .child(icon("download", 18.0, c(ACCENT))),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(3.0))
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_wrap()
+                                                        .items_center()
+                                                        .gap(px(8.0))
+                                                        .child(
+                                                            div()
+                                                                .font_family(font_display())
+                                                                .text_base()
+                                                                .font_weight(FontWeight::BOLD)
+                                                                .text_color(c(TEXT_PRIMARY))
+                                                                .child(format!(
+                                                                    "Update v{latest_ver} Available"
+                                                                )),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .px(px(7.0))
+                                                                .py(px(1.5))
+                                                                .rounded(px(5.0))
+                                                                .bg(c(ACCENT_TINT))
+                                                                .border_1()
+                                                                .border_color(c(BORDER_ACCENT))
+                                                                .font_family(FONT_MONO)
+                                                                .text_size(px(10.5))
+                                                                .font_weight(FontWeight::BOLD)
+                                                                .text_color(c(ACCENT))
+                                                                .child(format!(
+                                                                    "v{current_ver} → v{latest_ver}"
+                                                                )),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .font_family(FONT_MONO)
+                                                        .text_color(c(TEXT_MUTED))
+                                                        .child(asset_meta.unwrap_or_else(|| {
+                                                            "Do you want to update ECEngine now?"
+                                                                .into()
+                                                        })),
+                                                ),
+                                        ),
+                                )
+                                .when(!busy, |this| {
+                                    this.child(icon_button(
+                                        "upd-close-x",
+                                        "x",
+                                        false,
+                                        c(TEXT_PRIMARY),
+                                        cx.listener(|this, _, _, cx| {
+                                            this.update_modal_open = false;
+                                            cx.notify();
+                                        }),
+                                    ))
+                                }),
+                        )
+                        // Release Notes Body + Live Progress
+                        .child(
+                            div()
+                                .w_full()
+                                .p(px(20.0))
+                                .flex()
+                                .flex_col()
+                                .gap(px(12.0))
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_family(FONT_MONO)
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(c(TEXT_MUTED))
+                                                .child("RELEASE NOTES"),
+                                        )
+                                        .when_some(release_url, |this, url| {
+                                            this.child(
+                                                div()
+                                                    .id("upd-github-link")
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(4.0))
+                                                    .text_xs()
+                                                    .font_family(FONT_MONO)
+                                                    .text_color(c(TEXT_MUTED))
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.text_color(c(ACCENT)))
+                                                    .on_click(cx.listener(move |_this, _, _, cx| {
+                                                        cx.open_url(&url);
+                                                    }))
+                                                    .child("GitHub Release")
+                                                    .child(icon(
+                                                        "external-link",
+                                                        11.0,
+                                                        c(TEXT_MUTED),
+                                                    )),
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .max_h(px(300.0))
+                                        .rounded(px(9.0))
+                                        .bg(c(BG_SURFACE_ALT))
+                                        .border_1()
+                                        .border_color(c(BORDER_SUBTLE))
+                                        .overflow_y_scrollbar_isolated()
+                                        .p(px(14.0))
+                                        .child(notes_body),
+                                )
+                                .when_some(status_panel, |this, panel| this.child(panel)),
+                        )
+                        .child(footer),
                 )
                 .into_any_element(),
         )
@@ -1509,6 +2335,12 @@ impl Render for EcEngineApp {
         root = root.child(self.focus_drawer_view.clone());
         if let Some(toast) = self.render_toast(cx) {
             root = root.child(toast);
+        }
+        if let Some(update_modal) = self.render_update_modal(cx) {
+            root = root.child(update_modal);
+        }
+        if let Some(anki_modal) = self.render_anki_import_modal(cx) {
+            root = root.child(anki_modal);
         }
         if let Some(leave_modal) = self.render_leave_confirm_modal(cx) {
             root = root.child(leave_modal);

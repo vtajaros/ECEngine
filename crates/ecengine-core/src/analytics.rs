@@ -63,6 +63,10 @@ pub struct GetCardsByTosTopicInput {
     pub tos_topic_id: Option<String>,
     pub subject: Option<String>,
     pub is_unclassified: Option<bool>,
+    #[serde(default)]
+    pub is_classified: Option<bool>,
+    #[serde(default)]
+    pub card_type: Option<String>,
     pub search: Option<String>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
@@ -352,31 +356,47 @@ pub fn get_cards_by_tos_topic(
     conn: &Connection,
     payload: &GetCardsByTosTopicInput,
 ) -> Result<CardsByTosTopicResult> {
-    let limit = payload.limit.unwrap_or(50);
-    let offset = payload.offset.unwrap_or(0);
+    let limit = payload.limit.unwrap_or(50).clamp(1, 500);
+    let offset = payload.offset.unwrap_or(0).max(0);
 
     let mut where_clauses: Vec<String> = vec!["1=1".to_string()];
     let mut query_params: Vec<rusqlite::types::Value> = Vec::new();
 
     if let Some(sub) = payload.subject.as_deref().filter(|s| !s.is_empty() && *s != "ALL") {
-        let mut candidates = vec![sub.to_string()];
+        let mut candidates: Vec<String> = crate::db::subject_aliases(sub);
         if let Some(full) = code_to_full_subject(sub) {
-            candidates.push(full.to_string());
-            candidates.push(full.replace('&', "and"));
+            let amp = full.replace('&', "and");
+            if !candidates.iter().any(|c| c.eq_ignore_ascii_case(&amp)) {
+                candidates.push(amp);
+            }
         }
         let placeholders = vec!["?"; candidates.len()].join(", ");
-        where_clauses.push(format!("(t.subject IN ({placeholders}) OR UPPER(t.subject) LIKE ?)"));
+        where_clauses.push(format!("(t.subject COLLATE NOCASE IN ({placeholders}))"));
         for c in candidates {
             query_params.push(rusqlite::types::Value::Text(c));
         }
-        query_params.push(rusqlite::types::Value::Text(format!("%{sub}%")));
     }
 
     if payload.is_unclassified.unwrap_or(false) {
-        where_clauses.push("(c.tos_topic_id IS NULL OR c.tos_topic_id = '')".into());
-    } else if let Some(tid) = payload.tos_topic_id.as_deref().filter(|s| !s.is_empty()) {
-        where_clauses.push("c.tos_topic_id = ?".into());
-        query_params.push(rusqlite::types::Value::Text(tid.to_string()));
+        where_clauses.push("(c.tos_topic_id IS NULL OR TRIM(c.tos_topic_id) = '')".into());
+    } else {
+        if payload.is_classified.unwrap_or(false) {
+            where_clauses.push("(c.tos_topic_id IS NOT NULL AND TRIM(c.tos_topic_id) != '')".into());
+        }
+        if let Some(tid) = payload.tos_topic_id.as_deref().filter(|s| !s.is_empty()) {
+            where_clauses.push("c.tos_topic_id = ?".into());
+            query_params.push(rusqlite::types::Value::Text(tid.to_string()));
+        }
+    }
+
+    if let Some(ctype) = payload
+        .card_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("ALL"))
+    {
+        where_clauses.push("LOWER(c.type) = LOWER(?)".into());
+        query_params.push(rusqlite::types::Value::Text(ctype.to_string()));
     }
 
     if let Some(search) = payload.search.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
